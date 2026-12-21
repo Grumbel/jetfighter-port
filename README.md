@@ -6,41 +6,53 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # JetFighter II
 
 Reverse engineering workspace for Velocity's *JetFighter II: Advanced
-Tactical Fighter* (1991). The first piece is a Nix flake that unpacks the
-original floppy images and runs the game in DOSBox-X.
+Tactical Fighter*. A Nix flake unpacks a local copy of the game and runs
+it in DOSBox-X. The game files are not part of this repository and are
+never copied into the Nix store.
 
-The disk images are not part of this repository. Keep them in
-`../002753_jet_fighter_2/` (`disk1.img` and `disk2.img`). They are mounted
-read-only and are never copied into the Nix store.
+Two distributions are supported. The 1996 hard-disk package **v 1.05wp**
+is the one that reaches the cockpit. The 1991 floppy set reaches the
+menus, and Instant Flight on those disks returns to the main menu. The
+notes on both builds are in [docs/findings.md](docs/findings.md).
 
 ## Run
 
-From this directory:
+From this directory, with the v1.05wp tree at
+`../JetFighter-II-Advanced-Tactical-Fighter_DOS_EN/jetfighter-ii/`
+(`_f2.shr` plus `install.cfg`):
 
 ```sh
 nix run
 ```
 
-That unpacks the disks into `local/jf2/` on the first launch, then starts
-`JF2.EXE`. The game asks for a video mode on every start. The launcher
-answers VGA. Use `--video ask` to pick it yourself, or `--video ega` /
-`--video cga` for the other packs.
+The first launch extracts `_f2.shr` into `local/jf2-105/` and starts
+`JF2.EXE`. The startup video menu is answered with VGA. From the main
+menu, **8** is Instant Flight. `--instant` types that key about 16
+seconds after launch, which matches the default speed of 12000 cycles.
 
 ```sh
+nix run . -- --instant
 nix run . -- --video ask
-nix run . -- --cycles 20000
-nix run . -- /path/to/002753_jet_fighter_2
+nix run . -- --cycles 8000
+nix run . -- --shr /path/to/jetfighter-ii
 ```
 
 `nix develop` provides the same `jetfighter` command plus DOSBox-X, 7zz,
-mtools and Python.
+mtools, the SHR extractor and Python.
 
-`local/` holds the unpacked game, `ROSTER.DAT` and anything the game writes.
-It is gitignored. `--install-only` unpacks without starting DOSBox-X.
+`local/` holds the unpacked game, `ROSTER.DAT` and anything the game
+writes. It is gitignored. `--install-only` unpacks without starting
+DOSBox-X. v1.05wp goes to `local/jf2-105`. The floppy unpack goes to
+`local/jf2`. The two directories are not mixed.
 
-## Disks
+## Floppy disks
 
-Both images are 720K FAT12.
+```sh
+nix run . -- --source floppy
+```
+
+Default disk directory: `../002753_jet_fighter_2/` (`disk1.img` and
+`disk2.img`), mounted read-only. Both images are 720K FAT12.
 
 | Image | Files |
 | --- | --- |
@@ -51,4 +63,8 @@ Both images are 720K FAT12.
 self-extractors. `JF2.EXE` is a small launcher that runs `JF2A.EXE`. The
 floppy `INSTALL.EXE` is a packed stub, separate from those archives. The
 launcher unpacks the archives with 7zz instead of driving that stub.
-The title screen in VGA was checked under DOSBox-X after choosing mode 1.
+
+This build's flight programs are wrapped in a 386 prefetch decryptor.
+The launcher sets `cputype=386_prefetch` for it. After the decryptor the
+simulator still exits back to the main menu. Use the v1.05wp package to
+fly.
