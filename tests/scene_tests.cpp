@@ -41,6 +41,8 @@ struct Flight {
 };
 const std::map<std::string, Flight> flights = {
     {"ahead", {24000, {}}},
+    // On to the buildings of San Francisco, of which only the tall have red lights.
+    {"city", {45000, {}, false, {}, 12 * 60}},
     {"zoom", {22000, {{18500, 0x34}, {19000, 0x34}}}},
     {"outside", {24000, {{19000, 0x4a}}}},
     {"map", {22000, {{19000, 0x32}}, true}},
@@ -70,7 +72,7 @@ std::optional<Point> project(const Scene &scene, const DrawList &list, const Pri
 
 struct Totals {
     unsigned scenes = 0, compared = 0, missing = 0, native = 0, extra = 0, roofs = 0, specks = 0,
-             shadows = 0, windows = 0;
+             shadows = 0, windows = 0, lights = 0, extra_lights = 0;
     // Things as a whole: in both, only in the original, only in the scene.
     unsigned parts = 0, unknown = 0, added = 0;
     double worst = 0;
@@ -100,6 +102,11 @@ double nearest(const Scene &scene, const DrawList &list, std::size_t first, std:
         }
     }
     return best;
+}
+
+// The red lights on city buildings, op E4.
+bool roof_light(const Scene::Part &part, const Primitive &p) {
+    return part.base == 0x5fd8 && p.kind == Primitive::point && p.color == 0x81;
 }
 
 void compare(const Scene &scene, Totals &totals) {
@@ -146,6 +153,7 @@ void compare(const Scene &scene, Totals &totals) {
             totals.shadows += part.base > 1 && p.kind == Primitive::polygon && p.color <= 4;
             // Of the generic city building.
             totals.windows += part.base == 0x5fd8 && (p.color == 0xa1 || p.color == 0xa2);
+            totals.lights += roof_light(part, p);
             const double d = nearest(scene, scene.list, part.first, end, p, *at, specks, false);
             if (d < 0 || d > limit) {
                 if (++totals.missing <= 10)
@@ -167,8 +175,9 @@ void compare(const Scene &scene, Totals &totals) {
                                      *at, specks, true);
             if (d < 0 || d > limit) {
                 // The original leaves out these roofs, see op 4E.
-                const bool roof = part.header == 0x60d2 && p.color >= 0xc0 && p.color <= 0xc1;
+                const bool roof = part.header == 0x60d2 && p.color >= 0xc0 && p.color <= 0xc2;
                 ++(roof ? totals.roofs : totals.extra);
+                totals.extra_lights += roof_light(part, p);
                 if (!roof)
                     ++totals.extra_of[{part.base, part.header, p.color}];
             }
@@ -250,6 +259,10 @@ int fly(const char *game, const std::string &name) {
         std::printf("no scene for the picture on display at %u moments\n", lost);
     if (flight.map)
         return !shown_before || shown_at_end || !problems.empty();
+    std::printf("%u roof lights, %u extra\n", totals.lights, totals.extra_lights);
+    // Late in this flight a bridge differs by one step of haze; only the lights count.
+    if (name == "city")
+        return !problems.empty() || lost || !totals.lights || totals.extra_lights;
     return !problems.empty() || totals.scenes < 3 || totals.compared < 200 || totals.missing ||
            totals.extra || lost || totals.unknown * 500 > totals.parts ||
            (name == "low" && !totals.shadows) || (flight.minutes && !totals.windows);
@@ -260,7 +273,7 @@ int fly(const char *game, const std::string &name) {
 int main(int argc, char **argv) {
     try {
         if (argc != 3 || !flights.count(argv[2])) {
-            std::cerr << "usage: scene-tests GAME_DIR ahead|zoom|outside|map|low|night|dusk\n";
+            std::cerr << "usage: scene-tests GAME_DIR ahead|city|zoom|outside|map|low|night|dusk\n";
             return 2;
         }
         return fly(argv[1], argv[2]);

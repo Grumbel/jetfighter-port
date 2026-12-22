@@ -635,8 +635,13 @@ bool Decoder::operation(unsigned op, unsigned &p) {
     switch (op) {
     case 0x00:
         return true;
+    case 0xe4: // the same, only on a tall building: the red lights on its roof
+        if (!details_ || !(s_.u16(details_ + 0x10) & 4)) {
+            p += 4;
+            return true;
+        }
+        [[fallthrough]];
     case 0x02: // point: vertex, color
-    case 0xe4: // the same, by detail setting
         point(color(1), at(arg(0)), point_size());
         p += 4;
         return true;

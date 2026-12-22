@@ -264,7 +264,8 @@ Vertices are `v`, colors `c`. "Moved" means by the difference of two vertices.
 
 | Op | Arguments | Draws |
 | --- | --- | --- |
-| 02, E4, 74 | v, c | point |
+| 02, 74 | v, c | point |
+| E4 | v, c | the same, only on a tall building: the red lights on roofs, see below |
 | 04, 60, B0 | v, v, c | line |
 | 06 | | polygon |
 | 0C | count, 4 v, c | lines between two edges |
@@ -328,7 +329,8 @@ Vertices are v0 to v2 for the window, then its place in the next row and in the
 next column. E0 and E2 (145C:8664) are the same for a building farther away:
 points, with only v0 and the two places. Below a distance of 78 they have 2 by 2
 pixels and the next color. The parameters of a building are at 5538:[1160]: bit 2 of +10
-turns windows on, +28 (D0, E0) or +26 (D2, E2) is the number of rows and +24 that
+turns windows on, bit 4 marks a tall building, 5280 units and up, whose roof has the
+lights of E4 (145C:55F5), +28 (D0, E0) or +26 (D2, E2) is the number of rows and +24 that
 of columns plus one. 52 sets the three numbers.
 
 The word at 5538:1136 is the brightness of the sky; from D000 up no window is lit.

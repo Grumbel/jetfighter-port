@@ -144,7 +144,7 @@ the drawing of HUD and panel in [docs/cockpit.md](docs/cockpit.md).
 polygons and lines, `src/gl_view.cpp` draws them. With
 `cmake -DJF2_GAME_DIR=$PWD/local/jf2-105`, `ctest` also compares every model
 with what the original code draws.
-It also makes seven flights, two of them in the dark, and checks that the native view holds
+It also makes eight flights, two of them in the dark, and checks that the native view holds
 everything the original drew.
 
 ## Run in DOSBox-X
