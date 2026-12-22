@@ -429,7 +429,7 @@ such as smoke and tracers, are taken from the original renderer at work.
 | 5538:021C | a sixteenth of the distance, in 2^[21E] units |
 | 6538:316C | haze, added to every color |
 | 6538:30DC | the display page being drawn |
-| 471F:0AA8, 0B46 | bands of the sky and the haze above the ground: elevation, color |
+| 471F:0AA8, 0B46 | bands of the sky and of the ground: elevation, color |
 
 The emulated VGA remembers for every byte whether the world or something else
 wrote it last. Head-up display and panel are laid over the scene that way.
@@ -493,6 +493,11 @@ quarter cell by distance.
 The original keeps an object's distance for some pictures, so its level of detail and
 haze lag behind in fast flight. The scene uses the exact one. `scene-tests` compares
 with the original's.
+
+The ground is not terrain but bands of color below the horizon, from 65 (bare) to 6F
+(horizon) in even steps, by elevation. That is its haze. Terrain is painted over it
+in one color, 9F for water and 65 for land in water, so in the original water stays
+dark blue to the horizon. The native view mixes terrain with 6F by the same bands.
 
 ## Towards a native renderer
 

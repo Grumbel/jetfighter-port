@@ -111,6 +111,7 @@ the gamepad layout, `src/sdl_host.cpp` the window, sound and input.
 fills the window, whatever its shape, and follows when it is resized: a wide
 window shows more to the sides, a high one more sky. The instruments keep their
 4:3 shape in the middle. So do menus and the map, which stay pictures.
+Unlike in the original, water fades into the haze like the land does.
 `--gles` uses OpenGL ES 2.0, `--stereo` draws both eyes side by side. This is
 new and works with v1.05wp in VGA only.
 

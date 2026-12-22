@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "gl_view.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <numbers>
@@ -36,7 +37,9 @@ uniform mat4 u_matrix;
 uniform float u_point;
 uniform float u_bias;
 OUT vec4 v_color;
+OUT vec3 v_place;
 void main() {
+    v_place = a_position;
     gl_Position = u_matrix * vec4(a_position, 1.0);
     gl_Position.z -= u_bias * a_order * gl_Position.w;
     gl_PointSize = max(1.0, a_size * u_point);
@@ -44,8 +47,23 @@ void main() {
 }
 )";
 const char *fragment_source = R"(
-IN vec4 v_color;
-void main() { COLOR = v_color; }
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#endif
+IN vec4 v_color; // alpha 0: with haze
+IN vec3 v_place;
+uniform vec3 u_haze_color;
+uniform vec2 u_haze[16]; // from this tangent of the elevation on, this much
+void main() {
+    float haze = 0.0;
+    if (v_color.a < 0.5) {
+        float tangent = v_place.y / max(length(v_place.xz), 0.001);
+        for (int i = 0; i < 16; ++i)
+            if (tangent > u_haze[i].x)
+                haze = u_haze[i].y;
+    }
+    COLOR = vec4(mix(v_color.rgb, u_haze_color, haze), 1.0);
+}
 )";
 const char *picture_vertex_source = R"(
 IN vec2 a_position;
@@ -94,6 +112,8 @@ struct GlView::Gl {
     F(int, GetUniformLocation, unsigned, const char *)                                             \
     F(void, UniformMatrix4fv, int, int, unsigned char, const float *)                              \
     F(void, Uniform1f, int, float)                                                                 \
+    F(void, Uniform2fv, int, int, const float *)                                                   \
+    F(void, Uniform3fv, int, int, const float *)                                                   \
     F(void, GenBuffers, int, unsigned *)                                                           \
     F(void, DeleteBuffers, int, const unsigned *)                                                  \
     F(void, BindBuffer, unsigned, unsigned)                                                        \
@@ -179,6 +199,8 @@ GlView::GlView(GlLoader loader, bool gles) : gl_(new Gl(loader, gles)), gles_(gl
     u_matrix_ = gl_->GetUniformLocation(program_, "u_matrix");
     u_point_ = gl_->GetUniformLocation(program_, "u_point");
     u_bias_ = gl_->GetUniformLocation(program_, "u_bias");
+    u_haze_ = gl_->GetUniformLocation(program_, "u_haze");
+    u_haze_color_ = gl_->GetUniformLocation(program_, "u_haze_color");
     if (!gles_) {
         gl_->GenVertexArrays(1, &array_);
         gl_->BindVertexArray(array_);
@@ -211,6 +233,16 @@ void GlView::clear(int x, int y, int width, int height, std::array<float, 3> col
     gl_->Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 }
 
+void GlView::haze(std::array<std::uint8_t, 3> color, std::span<const HazeBand> bands) {
+    for (std::size_t c = 0; c < 3; ++c)
+        haze_color_[c] = float(color[c]) / 255;
+    haze_.fill(1e9f); // never reached
+    for (std::size_t i = 0; i < std::min(bands.size(), haze_.size() / 2); ++i) {
+        haze_[2 * i] = float(bands[i].tangent);
+        haze_[2 * i + 1] = float(bands[i].amount);
+    }
+}
+
 void GlView::add(unsigned mode, std::span<const Vertex> vertices) {
     if (batches_.empty() || batches_.back().mode != mode)
         batches_.push_back({mode, int(vertices_.size()), 0});
@@ -224,9 +256,10 @@ void GlView::upload(const DrawList &list, bool wireframe) {
     std::uint32_t order = 0;
     for (const Primitive &p : list.primitives) {
         const auto &rgb = palette_[p.color];
+        const std::uint8_t alpha = p.hazy ? 0 : 255;
         const auto vertex = [&](const Vec3 &v) {
             return Vertex{float(v.x), float(v.y), float(v.z), p.size,      rgb[0],
-                          rgb[1],     rgb[2],     255,        float(order)};
+                          rgb[1],     rgb[2],     alpha,      float(order)};
         };
         const Vec3 *v = list.vertices.data() + p.first;
         ++order;
@@ -293,6 +326,8 @@ void GlView::draw(int x, int y, int width, int height, const Mat4 &matrix, const
     gl_->UseProgram(program_);
     gl_->UniformMatrix4fv(u_matrix_, 1, 0, matrix.data());
     gl_->Uniform1f(u_point_, options.point_scale);
+    gl_->Uniform2fv(u_haze_, int(haze_.size() / 2), haze_.data());
+    gl_->Uniform3fv(u_haze_color_, 1, haze_color_.data());
     gl_->Uniform1f(u_bias_, options.depth_test ? 4e-7f : 0.0f);
     if (!gles_)
         gl_->BindVertexArray(array_);

@@ -127,6 +127,7 @@ void GlPresenter::draw(Machine &machine, const Scene *scene) {
                 palette[i][k] = std::uint8_t(c[k] << 2 | c[k] >> 4);
         }
         s.view->palette(palette);
+        s.view->haze(palette[0x6f], scene->haze);
         s.view->upload(scene->list, false);
         for (int eye = 0; eye < eyes; ++eye) {
             Rectangle r = s.picture(width / eyes, height);

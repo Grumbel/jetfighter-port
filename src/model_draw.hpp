@@ -39,7 +39,8 @@ struct Primitive {
     std::uint8_t color = 0;  // palette index
     std::uint16_t count = 0; // vertices, from first on
     std::uint32_t first = 0;
-    float size = 1; // point: side in pixels of a 320x176 view; disc: radius in units
+    float size = 1;    // point: side in pixels of a 320x176 view; disc: radius in units
+    bool hazy = false; // fades into the horizon, see GlView::haze
 };
 
 // Back to front: the format has no depth, each model sorts itself for the

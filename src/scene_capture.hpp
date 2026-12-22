@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "gl_view.hpp"
 #include "model_draw.hpp"
 #include <array>
 #include <cstdint>
@@ -24,6 +25,9 @@ struct Scene {
     Vec3 right_to_left{1, 0, 0}, up{0, 1, 0}, forward{0, 0, 1};
     // Tangents of half the picture's 320x176 pixels; zooming shrinks them.
     double tan_side = 128.0 / 168, tan_up = 128.0 / 252;
+    // Of the ground, towards palette color 6F. The original has it in bands of
+    // color below the horizon; terrain on top of them, such as water, has none.
+    std::vector<HazeBand> haze;
     double height = 0;      // of the eye above the ground, in units
     std::uint16_t page = 0; // the display start address it was drawn for
     std::uint64_t number = 0;

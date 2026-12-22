@@ -13,6 +13,10 @@ namespace jf2 {
 using GlProc = void (*)();
 using GlLoader = GlProc (*)(const char *name);
 
+struct HazeBand {
+    double tangent, amount; // from this elevation up to the next, 0 to 1
+};
+
 using Mat4 = std::array<float, 16>; // column-major, as OpenGL takes it
 
 // World to eye for an eye at a point, looking along forward. World and eye
@@ -35,6 +39,10 @@ class GlView {
 
     void palette(const std::array<std::array<std::uint8_t, 3>, 256> &colors) { palette_ = colors; }
     void clear(int x, int y, int width, int height, std::array<float, 3> color);
+
+    // The color of the horizon, and how far things with Primitive::hazy have
+    // turned into it by the tangent of their elevation, lowest first. At most 16.
+    void haze(std::array<std::uint8_t, 3> color, std::span<const HazeBand> bands);
 
     struct Options {
         bool wireframe = false;
@@ -75,7 +83,9 @@ class GlView {
     unsigned program_ = 0, buffer_ = 0, array_ = 0;
     unsigned picture_program_ = 0, texture_ = 0;
     std::vector<std::uint8_t> texels_;
-    int u_matrix_ = -1, u_point_ = -1, u_bias_ = -1;
+    int u_matrix_ = -1, u_point_ = -1, u_bias_ = -1, u_haze_ = -1, u_haze_color_ = -1;
+    std::array<float, 32> haze_{};
+    std::array<float, 3> haze_color_{};
     std::array<std::array<std::uint8_t, 3>, 256> palette_{};
     std::vector<Vertex> vertices_;
     std::vector<Batch> batches_;

@@ -261,8 +261,11 @@ struct SceneCapture::Impl {
             const int elevation = s16(sky_code, table + 4 * i);
             if (elevation < 0)
                 break;
-            fill((sign * elevation * scale + horizon) / 8192,
-                 first + (u16(sky_code, table + 4 * i + 2) & 0xff));
+            const unsigned color = u16(sky_code, table + 4 * i + 2) & 0xff;
+            // 65 is the bare ground, 6F the horizon, evenly mixed between.
+            if (!sky)
+                next.haze.push_back({previous, std::clamp((int(color) - 5) / 10.0, 0.0, 1.0)});
+            fill((sign * elevation * scale + horizon) / 8192, first + color);
             if (!elevation)
                 break;
         }
@@ -313,6 +316,7 @@ struct SceneCapture::Impl {
             }
         body(0x1966, 0x30, 0xf);
         body(0x1972, 0x8f, 0xb);
+        next.haze.clear();
         bands(false);
     }
 
@@ -326,6 +330,7 @@ struct SceneCapture::Impl {
             const std::size_t first = next.list.primitives.size();
             if (!polygon.covered) {
                 add(Primitive::polygon, polygon.color, polygon.vertices);
+                next.list.primitives.back().hazy = true;
                 ++next.stats.terrain;
             }
             if (record_original) {
