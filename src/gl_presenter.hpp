@@ -27,8 +27,8 @@ struct GlPresenterOptions {
 // fills the whole window, whatever its shape. Head-up display, panel and menus
 // stay the original's, in a picture of the original shape in the middle.
 // On a headset the scene surrounds the pilot instead, with the panel in front of
-// the seat and the head-up display far away, as a real one appears. Everything
-// else is shown on a screen. See docs/vr.md.
+// the seat and the head-up display far away, as a real one appears, except for
+// the frame of its glass. Everything else is shown on a screen. See docs/vr.md.
 class GlPresenter {
   public:
     explicit GlPresenter(const GlPresenterOptions &options);

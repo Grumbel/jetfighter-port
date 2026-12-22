@@ -70,6 +70,20 @@ std::optional<Point> project(const Scene &scene, const DrawList &list, const Pri
     return Point{sum.x / p.count, sum.y / p.count};
 }
 
+// The frame of the head-up display's glass is marked, and nothing within it, where
+// the symbols are. The outside views have none.
+bool glass_frame_right(const Machine &machine, bool in_seat) {
+    const auto layers = machine.layers();
+    unsigned frame = 0, within = 0;
+    for (int y = 0; y < 200; ++y)
+        for (int x = 0; x < 320; ++x)
+            if (layers[std::size_t(y * 320 + x)] == Vga::Layer::glass_frame) {
+                ++frame;
+                within += x > 84 && x < 234 && y > 46 && y < 113;
+            }
+    return in_seat ? frame > 200 && !within : !frame;
+}
+
 struct Totals {
     unsigned scenes = 0, compared = 0, missing = 0, native = 0, extra = 0, roofs = 0, specks = 0,
              shadows = 0, windows = 0, lights = 0, extra_lights = 0;
@@ -193,6 +207,7 @@ int fly(const char *game, const std::string &name) {
     Totals totals;
     bool shown_before = false, shown_at_end = false;
     unsigned lost = 0; // moments with a flight on display but no scene for it
+    unsigned frames_wrong = 0;
     std::vector<std::string> problems;
     {
         Drive drive(game, state);
@@ -234,6 +249,7 @@ int fly(const char *game, const std::string &name) {
             if (scene && t >= settled && scene->number >= seen + 5) {
                 seen = scene->number;
                 compare(*scene, totals);
+                frames_wrong += !glass_frame_right(machine, scene->in_seat);
             }
         }
         problems = capture.take_problems();
@@ -255,10 +271,14 @@ int fly(const char *game, const std::string &name) {
         std::printf("only in the original: model %04x header %04x: %u\n", key[0], key[1], count);
     for (const auto &[key, count] : totals.added_of)
         std::printf("only in the scene: model %04x header %04x: %u\n", key[0], key[1], count);
+    if (frames_wrong)
+        std::printf("frame of the head-up display wrong in %u scenes\n", frames_wrong);
     if (!flight.map && lost)
         std::printf("no scene for the picture on display at %u moments\n", lost);
     if (flight.map)
         return !shown_before || shown_at_end || !problems.empty();
+    if (frames_wrong)
+        return true;
     std::printf("%u roof lights, %u extra\n", totals.lights, totals.extra_lights);
     // Late in this flight a bridge differs by one step of haze; only the lights count.
     if (name == "city")

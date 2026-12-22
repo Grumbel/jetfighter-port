@@ -63,7 +63,8 @@ using Palette = std::array<std::array<std::uint8_t, 3>, 256>;
 // All that is needed of the machine to draw.
 struct Frame {
     std::vector<std::uint32_t> image;
-    std::vector<std::uint8_t> hole; // where the world is, with a scene
+    // With a scene, where the world is and the frame of the display's glass.
+    std::vector<std::uint8_t> hole, glass_frame;
     int columns = 0, rows = 0;
     Palette palette{};
     std::shared_ptr<const Scene> scene;
@@ -74,7 +75,13 @@ struct Frame {
           scene(std::move(of)) {
         if (!scene)
             return;
-        hole = machine.world_mask();
+        const auto layers = machine.layers();
+        hole.resize(layers.size());
+        glass_frame.resize(layers.size());
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            hole[i] = layers[i] == Vga::Layer::world;
+            glass_frame[i] = layers[i] == Vga::Layer::glass_frame;
+        }
         for (unsigned i = 0; i < 256; ++i) {
             const auto c = machine.vga().dac(std::uint8_t(i));
             for (unsigned k = 0; k < 3; ++k)
@@ -145,14 +152,15 @@ struct GlPresenter::Impl {
         const auto &image = frame.image;
         const int columns = frame.columns, rows = frame.rows;
         const std::size_t count = image.size();
-        // Holes of the head-up display and of the panel.
+        // Holes of the head-up display and of the panel, to which the frame of the
+        // display's glass belongs.
         std::vector<std::uint8_t> display, panel;
         if (scene) {
             upload(frame);
             display = panel = frame.hole;
             for (std::size_t i = 0; i < count; ++i) {
                 const int row = int(i) / columns - Scene::panel_top, column = int(i) % columns;
-                const bool in_panel = row >= int(scene->panel.size()) ||
+                const bool in_panel = frame.glass_frame[i] || row >= int(scene->panel.size()) ||
                                       (row >= 0 && column >= scene->panel[std::size_t(row)][0] &&
                                        column <= scene->panel[std::size_t(row)][1]);
                 (in_panel ? display : panel)[i] = 1;

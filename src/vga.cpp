@@ -245,7 +245,7 @@ std::uint8_t Vga::read(std::uint16_t offset) {
 void Vga::write(std::uint16_t offset, std::uint8_t value) {
     if (chain4()) {
         if (seq_[2] & (1 << (offset & 3)))
-            planes_[offset & 3][offset >> 2] = value, marks_[offset & 3][offset >> 2] = world_;
+            planes_[offset & 3][offset >> 2] = value, marks_[offset & 3][offset >> 2] = layer_;
         return;
     }
     const unsigned mode = gc_[5] & 3, rotate = gc_[3] & 7;
@@ -254,7 +254,7 @@ void Vga::write(std::uint16_t offset, std::uint8_t value) {
         if (!(seq_[2] & (1 << p)))
             continue;
         auto &target = planes_[p][offset];
-        marks_[p][offset] = world_;
+        marks_[p][offset] = layer_;
         if (mode == 1) {
             target = latch_[p];
             continue;
@@ -329,8 +329,8 @@ std::uint32_t Vga::rgb(unsigned index) const {
     return 0xff000000u | (expand(c[0]) << 16) | (expand(c[1]) << 8) | expand(c[2]);
 }
 
-std::vector<std::uint8_t> Vga::world_mask() const {
-    std::vector<std::uint8_t> out(std::size_t(width()) * std::size_t(height()));
+std::vector<Vga::Layer> Vga::layers() const {
+    std::vector<Layer> out(std::size_t(width()) * std::size_t(height()));
     if (mode_ != 0x13)
         return out;
     const unsigned pan = (attr_[0x13] >> 1) & 3;

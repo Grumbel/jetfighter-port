@@ -90,8 +90,8 @@ class Machine {
     int width() const { return vga_.width(); }
     int height() const { return vga_.height(); }
     unsigned video_mode() const { return vga_.mode(); }
-    // For each of the pixels: 1 if it shows the simulator's 3D view.
-    std::vector<std::uint8_t> world_mask() const { return vga_.world_mask(); }
+    // For each of the pixels, see SceneCapture.
+    std::vector<Vga::Layer> layers() const { return vga_.layers(); }
     std::vector<std::int16_t> take_audio(); // 48 kHz interleaved stereo
 
     std::vector<std::uint8_t> read(std::uint32_t address, std::size_t size) const;

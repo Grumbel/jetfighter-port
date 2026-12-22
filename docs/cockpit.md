@@ -24,6 +24,7 @@ captured scenes with the display has to keep three of them.
 | 3738:069C to 079D | sky, terrain and objects |
 | 42BC:3AFC, 395E | small things on the panel, among them the warning lamps |
 | 289A:95E4 | HUD |
+| 289A:A92F to A92E | within it, the frame of its glass |
 | 3738:5D71 | compass strip |
 | 289A:CBA4 | displays and other instruments |
 | 3738:5757 | artificial horizon |
@@ -40,7 +41,8 @@ row (left, right), for the rows from 77h down. They include the shift of
 the world every time.
 
 This is why the port can separate the layers exactly. Every byte of graphics
-memory remembers whether the world was the last to write it, and a panel drawn
+memory remembers whether the world, the frame of the HUD's glass or something else
+was the last to write it, and a panel drawn
 long ago still counts as panel.
 
 A collision paints the whole picture red for a moment. That is the game's own

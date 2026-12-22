@@ -43,11 +43,13 @@ class Vga {
     void start_address(std::uint16_t start);
     std::uint16_t start_address() const { return std::uint16_t(crtc_[0x0c] << 8 | crtc_[0x0d]); }
 
-    // While set, writes to graphics memory are remembered as belonging to
-    // the 3D view. A byte keeps its mark until it is written again.
-    void drawing_world(bool on) { world_ = on; }
-    // For each pixel of a mode 13h picture: 1 if the world drew it last.
-    std::vector<std::uint8_t> world_mask() const;
+    // What writes to graphics memory are remembered as belonging to: the 3D
+    // view, the frame of the head-up display's glass, or anything else. A byte
+    // keeps its mark until it is written again.
+    enum class Layer : std::uint8_t { other, world, glass_frame };
+    void drawing(Layer layer) { layer_ = layer; }
+    // For each pixel of a mode 13h picture: what drew it last.
+    std::vector<Layer> layers() const;
     void attribute(unsigned index, std::uint8_t value) { attr_[index & 31] = value; }
     std::uint8_t attribute(unsigned index) const { return attr_[index & 31]; }
     void dac(std::uint8_t index, std::uint8_t r, std::uint8_t g, std::uint8_t b);
@@ -69,8 +71,8 @@ class Vga {
     bool chain4() const { return seq_[4] & 8; }
     std::uint8_t mode_ = 3;
     std::array<std::array<std::uint8_t, 65536>, 4> planes_{};
-    std::array<std::array<std::uint8_t, 65536>, 4> marks_{};
-    bool world_ = false;
+    std::array<std::array<Layer, 65536>, 4> marks_{};
+    Layer layer_ = Layer::other;
     std::array<std::uint8_t, 4> latch_{};
     std::array<std::uint8_t, 256> seq_{}, gc_{}, crtc_{};
     std::array<std::uint8_t, 32> attr_{};

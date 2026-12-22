@@ -124,6 +124,8 @@ struct SceneCapture::Impl {
         on(frame_code, 0x079d, &Impl::on_end);
         on(frame_code, 0x07c3, &Impl::on_end);
         on(frame_code, 0x07df, &Impl::on_end);
+        on(math, 0xa92f, &Impl::on_glass_frame);
+        on(math, 0xa92e, &Impl::on_glass_frame_end);
     }
 
     // Before a flight's first picture; the game follows its clock from there.
@@ -220,7 +222,7 @@ struct SceneCapture::Impl {
         read_camera();
     }
     void on_end() {
-        machine.vga().drawing_world(false);
+        machine.vga().drawing(Vga::Layer::other);
         in_sky = false;
         if (!drawing)
             return;
@@ -232,6 +234,9 @@ struct SceneCapture::Impl {
         read_panel();
         std::swap(scenes[next.page >> 14], next);
     }
+    // The lines around the head-up display, in between its symbols.
+    void on_glass_frame() { machine.vga().drawing(Vga::Layer::glass_frame); }
+    void on_glass_frame_end() { machine.vga().drawing(Vga::Layer::other); }
     void add(Primitive::Kind kind, unsigned color, std::span<const Vec3> vertices,
              double size = 1) {
         add(next.list, kind, color, vertices, size);
@@ -328,7 +333,7 @@ struct SceneCapture::Impl {
             return;
         in_sky = true;
         // The panel is refreshed before this.
-        machine.vga().drawing_world(true);
+        machine.vga().drawing(Vga::Layer::world);
     }
     void on_sky_end() {
         if (!in_sky)
@@ -769,7 +774,7 @@ void SceneCapture::update() {
         return;
     if (s.base) {
         s.machine.clear_watches();
-        s.machine.vga().drawing_world(false);
+        s.machine.vga().drawing(Vga::Layer::other);
         s.scenes = {};
         s.drawing = s.precise_known = s.time_set = false;
     }

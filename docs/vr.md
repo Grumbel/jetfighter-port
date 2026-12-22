@@ -22,12 +22,14 @@ window needs the focus. It shows the middle of the left eye's picture.
 | World | around the scene's camera; one unit is 0.46 m, measured on the aircraft models |
 | Own aircraft | wings and tail as the game has them for its side views; what is ahead of the seat is left out, as are the canopy and the pilot's helmet |
 | Head-up display | infinitely far away, like a real one, so it stays on its targets |
+| Frame of the display's glass | with the panel, as part of the cockpit |
 | Instrument panel, status bar | 0.7 m ahead, covering the same part of the view as in the original |
 | Tub around the seat | the outer columns of the panel's picture, continued to the sides and back |
 | Menus, map, briefings | on a screen 2 m ahead |
 
 Display and panel are one picture in the game. The outline by which the game
-clips the world, see [cockpit.md](cockpit.md), tells them apart.
+clips the world, see [cockpit.md](cockpit.md), tells them apart. The frame of the
+glass is known by the code that draws it.
 
 The game's zoom has no effect on the world in the headset. The view keys work; the
 head then looks around from the direction they choose. The head can move half a

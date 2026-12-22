@@ -30,7 +30,8 @@ struct Scene {
     std::vector<HazeBand> haze;
     // Where the instrument panel is in the original's picture: from panel_top on
     // the first and last column of each row, all of them in the rows after that.
-    // Everything else over the world belongs to the head-up display.
+    // Everything else over the world belongs to the head-up display, of which
+    // Vga::Layer::glass_frame marks the frame.
     static constexpr int panel_top = 0x77;
     std::array<std::array<int, 2>, 43> panel{};
     bool in_seat = false;   // looking ahead from the pilot's seat
