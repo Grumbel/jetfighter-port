@@ -168,9 +168,11 @@ class Decoder {
     // 9E3D: light dots grow with the distance alone.
     void dot_at(unsigned color, const Vec3 &a) {
         const double d = length(a - view_.eye);
-        point(color, a, d < 0x180 ? 3 : d < 0x2c0 ? 2 : 1);
+        point(color, a, d < 0x180 ? large_dot : d < 0x2c0 ? medium_dot : small_dot);
     }
-    double point_size() const { return distance_ <= 0x30 ? 3 : distance_ <= 0x50 ? 2 : 1; }
+    double point_size() const { // 9F90
+        return distance_ <= 0x30 ? large_dot : distance_ <= 0x50 ? medium_dot : small_dot;
+    }
 
     void problem(const char *what, unsigned value) {
         if (result_.problems.size() > 8)
@@ -512,7 +514,7 @@ class Decoder {
                 if (near_limit >= distance_)
                     quad(color, q, q + f, q + h + f, q + h);
                 else
-                    point(color, q, small_limit < distance_ ? 1 : 3);
+                    point(color, q, small_limit < distance_ ? small_dot : large_dot);
             }
         }
     }
@@ -552,7 +554,7 @@ class Decoder {
                     continue;
                 const Vec3 o = a + down * row + along * i;
                 if (points) {
-                    point(color & 0xff, o, large ? 3 : 1);
+                    point(color & 0xff, o, large ? large_dot : small_dot);
                     continue;
                 }
                 const Vec3 window[] = {o, o + b, o + c, o + c - b};
@@ -639,7 +641,7 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         p += 4;
         return true;
     case 0x74:
-        point(color(1), at(arg(0)), 2);
+        point(color(1), at(arg(0)), medium_dot);
         p += 4;
         return true;
     case 0x04: // line: two vertices, color

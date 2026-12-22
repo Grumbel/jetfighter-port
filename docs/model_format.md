@@ -295,8 +295,9 @@ Vertices are `v`, colors `c`. "Moved" means by the difference of two vertices.
 | 08 | altitude, polygons | shadow of an aircraft, see below |
 
 A ball's size divided by its distance is the radius in pixels. In units the
-radius is `size / 2^shift / 105`. Points are 3 pixels wide up to a distance of
-48, 2 up to 80, then 1. For dots the limits are 384 and 704.
+radius is `size / 2^shift / 105`. Points are 2 by 2 pixels up to a
+distance of 48, 2 wide and 1 high up to 80 (145C:ABDF), then one pixel. For dots
+the limits are 384 and 704. 145C:9F8B only projects a point and draws nothing.
 
 CE and D4 are followed by polygons for each quadrant the sun can be in, 1Ch and
 38h bytes a set. They move the roof corners that make the shadow's outline to the
@@ -325,8 +326,8 @@ off. From the cockpit distant shadows are left out by the detail setting at
 D0 and D2 (145C:8857) repeat a parallelogram, the window, in rows and columns.
 Vertices are v0 to v2 for the window, then its place in the next row and in the
 next column. E0 and E2 (145C:8664) are the same for a building farther away:
-points, with only v0 and the two places. Below a distance of 78 they have 3 pixels
-and the next color. The parameters of a building are at 5538:[1160]: bit 2 of +10
+points, with only v0 and the two places. Below a distance of 78 they have 2 by 2
+pixels and the next color. The parameters of a building are at 5538:[1160]: bit 2 of +10
 turns windows on, +28 (D0, E0) or +26 (D2, E2) is the number of rows and +24 that
 of columns plus one. 52 sets the three numbers.
 
@@ -447,7 +448,7 @@ Between ground objects and solid ones the game scatters specks over the ground
 by 2048 units that repeats, out to 2 to 4 times 1024 units around the eye. There
 is a table for eyes up to 128 units high (4ACF:9118), one up to 224 (935A) and one
 above (953C). Each begins with the number of specks and the reach, then come x, z
-and a kind: dots of 1 or 2 pixels, or triangles of three sizes (-2, -4, -6;
+and a kind: dots of 1 or 2 by 1 pixels, or triangles of three sizes (-2, -4, -6;
 their shapes are at 96BE). Specks on water, color 9F, are light (24), all others
 dark (BA). Above 2048 units there are none.
 

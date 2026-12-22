@@ -108,8 +108,9 @@ struct SceneCapture::Impl {
         on(renderer, 0x1f95, &Impl::on_object_end);
         for (const unsigned end : {0x33d9u, 0x3638u, 0x3899u})
             on(renderer, end, &Impl::on_object_end);
-        for (const unsigned entry : {0xad45u, 0xa09bu, 0xa1c1u, 0x9f8bu, 0x9f90u, 0x9f96u, 0x9f9bu,
-                                     0x9fb4u, 0x9efau, 0x9e3du})
+        // Not 9F8B, which computes a place in the picture and draws nothing.
+        for (const unsigned entry :
+             {0xad45u, 0xa09bu, 0xa1c1u, 0x9f90u, 0x9f96u, 0x9f9bu, 0x9fb4u, 0x9efau, 0x9e3du})
             on(renderer, entry, &Impl::on_primitive);
         // The world is complete; head-up display and panel follow.
         on(frame_code, 0x079d, &Impl::on_end);
@@ -504,7 +505,7 @@ struct SceneCapture::Impl {
             const int kind = word(entries, i + 4);
             if (kind >= 0) {
                 const Vec3 v[] = {at};
-                add(Primitive::point, color, v, kind == 2 ? 2 : 1);
+                add(Primitive::point, color, v, kind == 2 ? medium_dot : small_dot);
             } else if (kind >= -6) {
                 const std::size_t shape = std::size_t(-kind / 2 - 1) * 24 + (close ? 12 : 0);
                 std::array<Vec3, 3> v;
@@ -559,7 +560,8 @@ struct SceneCapture::Impl {
         } else {
             const Vec3 v[] = {pixel(double(machine.cpu_register(UC_X86_REG_AX) & 0xffff),
                                     double(machine.cpu_register(UC_X86_REG_BX) & 0xffff))};
-            add(next.original, Primitive::point, color, v, entry == 0x20b5 ? 2 : 1);
+            add(next.original, Primitive::point, color, v,
+                entry == 0x20b5 ? medium_dot : small_dot);
         }
     }
 
@@ -606,7 +608,10 @@ struct SceneCapture::Impl {
                 add(list, Primitive::disc, color, v,
                     reg(UC_X86_REG_DI) * z / original_scale[0] / 160);
             else
-                add(list, Primitive::point, color, v, entry == 0x9f96 ? 2 : 1);
+                add(list, Primitive::point, color, v,
+                    entry == 0x9f96   ? large_dot
+                    : entry == 0x9f9b ? medium_dot
+                                      : small_dot);
         }
     }
 };

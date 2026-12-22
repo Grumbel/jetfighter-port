@@ -6,6 +6,7 @@
 #include "machine.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -106,8 +107,9 @@ void GlPresenter::draw(Machine &machine, const Scene *scene) {
             const double offset = s.options.stereo ? (eye ? 1 : -1) * 0.105 : 0;
             const Vec3 at = scene->right_to_left * -offset;
             GlView::Options look;
-            look.point_scale = float(rows / view_rows);
-            look.line_width = std::max(1.0f, look.point_scale / 2);
+            // An original pixel is not square, but has this area.
+            look.point_scale = float(std::sqrt(rows / view_rows * r.width / 320.0));
+            look.line_width = std::max(1.0f, float(rows / view_rows / 2));
             // Rows and columns count from the middle of pixels 159 and 87,
             // hence the small shift.
             const Mat4 matrix = multiply(

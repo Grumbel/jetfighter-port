@@ -5,6 +5,7 @@
 #include "model_data.hpp"
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <span>
 #include <string>
 #include <vector>
@@ -29,12 +30,16 @@ inline Vec3 normalize(const Vec3 &a) {
     return l > 0 ? a * (1 / l) : a;
 }
 
+// The original draws its dots 1x1, 2x1 or 2x2 pixels large in a 320x176 view.
+// As the side of a square of the same area:
+inline constexpr double small_dot = 1, medium_dot = std::numbers::sqrt2, large_dot = 2;
+
 struct Primitive {
     enum Kind : std::uint8_t { polygon, line, point, disc } kind = polygon;
     std::uint8_t color = 0;  // palette index
     std::uint16_t count = 0; // vertices, from first on
     std::uint32_t first = 0;
-    float size = 1; // point: pixels of a 320x176 view; disc: radius in units
+    float size = 1; // point: side in pixels of a 320x176 view; disc: radius in units
 };
 
 // Back to front: the format has no depth, each model sorts itself for the
