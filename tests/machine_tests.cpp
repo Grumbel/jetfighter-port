@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Runs small hand-assembled COM programs. No game data is involved.
+#include "gamepad.hpp"
 #include "machine.hpp"
 #include <cstdlib>
 #include <fstream>
@@ -164,7 +165,7 @@ void joystick() {
     auto axis = [&](std::uint8_t mask, double x, double y) {
         return run(box, {0xba, 0x01, 0x02, 0x31, 0xc9, 0xee, 0xec, 0xa8, mask, 0x74, 0x03,
                          0x41, 0xeb, 0xf8, 0xd1, 0xe9, 0x88, 0xc8, 0xb4, 0x4c, 0xcd, 0x21},
-                   [&](auto &m) { m.joystick = {true, x, y, {}}; });
+                   [&](auto &m) { m.joystick = {x, y, {}}; });
     };
     expect(axis(1, 0, 1) == 150, "joystick x center");
     expect(axis(2, 0, 1) == 225, "joystick y down");
@@ -172,10 +173,29 @@ void joystick() {
 
     // mov dx,201h; in al,dx; mov ah,4ch; int 21h
     const Bytes buttons{0xba, 0x01, 0x02, 0xec, 0xb4, 0x4c, 0xcd, 0x21};
-    expect(run(box, buttons) == 0xff, "no joystick");
-    expect((run(box, buttons, [](auto &m) { m.joystick = {true, 0, 0, {false, true}}; }) & 0x30) ==
-               0x10,
+    expect((run(box, buttons, [](auto &m) { m.joystick = {0, 0, {false, true}}; }) & 0x30) == 0x10,
            "second joystick button");
+}
+
+void gamepad() {
+    // mov ah,0; int 16h; mov al,ah; mov ah,4ch; int 21h: the scan code
+    Sandbox box;
+    const Bytes program{0xb4, 0x00, 0xcd, 0x16, 0x88, 0xe0, 0xb4, 0x4c, 0xcd, 0x21};
+    jf2::Gamepad pad;
+    auto press = [&](std::string_view token) {
+        return run(box, program, [&](auto &m) {
+            jf2::PadState state;
+            expect(state.set(token), "gamepad token");
+            pad.update(m, state, 0.01);
+            pad.update(m, {}, 0.01);
+        });
+    };
+    expect(press("b") == 0x01, "gamepad B is Esc in the menus");
+    expect(press("down") == 0x50, "gamepad D-pad is the arrow keys");
+    expect(press("a") == -1, "gamepad A is no key where the mouse works");
+    jf2::PadState state;
+    expect(state.set("lx=-50") && state.left_x == -0.5, "gamepad axis");
+    expect(!state.set("lx=101") && !state.set("lx=") && !state.set("q"), "bad gamepad token");
 }
 
 void exec_child() {
@@ -276,7 +296,7 @@ void pit_rate() {
 int main() {
     for (auto test :
          {exit_code, divide_fault, timer_hook, user_timer_hook, test_registers, parse_file_name,
-          keyboard, joystick, exec_child, state_overlay, video, planar_write, pit_rate})
+          keyboard, joystick, gamepad, exec_child, state_overlay, video, planar_write, pit_rate})
         try {
             test();
         } catch (const std::exception &error) {

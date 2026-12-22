@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+#include <array>
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+namespace jf2 {
+class Machine;
+
+enum class Pad : unsigned {
+    a,
+    b,
+    x,
+    y,
+    back,
+    start,
+    left_stick,
+    right_stick,
+    left_shoulder,
+    right_shoulder,
+    up,
+    down,
+    left,
+    right,
+    count
+};
+
+struct PadState {
+    std::array<bool, std::size_t(Pad::count)> buttons{};
+    // -1..1, right and down positive; triggers 0..1
+    double left_x = 0, left_y = 0, right_x = 0, right_y = 0;
+    double left_trigger = 0, right_trigger = 0;
+
+    bool operator[](Pad button) const { return buttons[std::size_t(button)]; }
+    // "a", "rb", "up", or an axis in percent as in "lx=50". False if unknown.
+    bool set(std::string_view token);
+};
+
+// Plays a gamepad into the machine: the left stick is the game's joystick,
+// everything else presses keys. What a button does depends on the screen.
+class Gamepad {
+  public:
+    void update(Machine &machine, const PadState &state, double seconds);
+    void release(Machine &machine);
+
+  private:
+    using Keys = std::vector<std::uint16_t>;
+    // Bound when the button goes down, so that changing the screen or
+    // letting go of RB first cannot leave a key stuck.
+    std::array<Keys, std::size_t(Pad::count)> bound_;
+    PadState previous_;
+    Keys held_;
+    void apply(Machine &machine, const Keys &keys);
+};
+
+} // namespace jf2

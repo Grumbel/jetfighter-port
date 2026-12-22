@@ -391,11 +391,24 @@ Offsets are in `VDATA.DAT`.
   scan code of Space and button 2 into that of Enter.
 * An absent stick counts to 1000, which the simulator scales to full right
   and down if the joystick is on.
-* JOYSTICK ON changes memory only. SAVE All Changes writes `JF2Z.DAT`, and
-  `JF2A.EXE` moves that into `ROSTER.DAT` after a regular exit.
+* `JF2A.EXE` copies the pilot's record to `JF2Z.DAT` before a flight,
+  `VDATA.EXE` reads it, updates it on a regular exit, and `JF2A.EXE` moves
+  it back into `ROSTER.DAT`. SAVE All Changes is not needed for that.
+* `ROSTER.DAT` is a 4-byte header and 8 records of 367 bytes. In a record,
+  byte 25 is the sound (0 PC speaker, 1 AdLib), bytes 337 to 362 the
+  joystick calibration, word 363 says that the block was saved, and word
+  365 is JOYSTICK ON. Without a saved block the joystick is off.
+* The joystick flag in memory is byte `DS:42A2`. The code that sets it
+  starts with `xor ax,ax`, the value for a pilot without a saved block.
+  The port replaces that instruction with `mov al,1` in memory when the
+  simulator opens `JF2Z.DAT`. A saved JOYSTICK OFF stays off.
+* With the joystick on and centered, the simulator falls through to the
+  keyboard, so the port always reports a stick.
+* `DS:2C06` is 0xFF while a menu or the pause is up and 0 in flight, in the
+  outside views and on the map. Bit 6 of `DS:2BE2` is clear during the
+  mission briefing. The gamepad layout switches on these two.
 * The AdLib detection at `0x2a968` checks the timer flags but returns 1 in
-  either case. The shipped `ROSTER.DAT` selects the PC speaker (byte 0x1D
-  is 0; AdLib is 1).
+  either case. The shipped `ROSTER.DAT` selects the PC speaker.
 
 ## Cockpit check
 

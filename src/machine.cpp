@@ -243,7 +243,7 @@ void Machine::install_rom() {
     write(linear(rom, 0xfff0), reset);
 
     // BIOS data area.
-    poke16(0x410, 0x0021 | (joystick.connected ? 0x1000 : 0)); // 80x25 color
+    poke16(0x410, 0x1021); // 80x25 color, joystick
     poke16(0x413, 640);
     poke16(0x41a, 0x1e);
     poke16(0x41c, 0x1e);
@@ -435,7 +435,7 @@ void Machine::host_service(unsigned number) {
         int10();
         break;
     case 0x11:
-        reg(UC_X86_REG_AX, peek16(0x410) | (joystick.connected ? 0x1000 : 0));
+        reg(UC_X86_REG_AX, peek16(0x410));
         break;
     case 0x12:
         reg(UC_X86_REG_AX, peek16(0x413));
@@ -525,8 +525,6 @@ std::uint8_t Machine::port_in8(std::uint16_t port) {
     case 0x64:
         return 0x14 | (keyboard_full_ ? 1 : 0);
     case 0x201: {
-        if (!joystick.connected)
-            return 0xff;
         // Each axis is a one-shot whose length follows the stick. Software
         // times it by counting reads, so count reads as well: the result then
         // does not depend on the emulated speed. The range is the one that
@@ -603,6 +601,42 @@ void Machine::move_mouse(double x, double y) {
     mouse_.motion_y += ny - mouse_.y;
     mouse_.x = nx;
     mouse_.y = ny;
+}
+
+void Machine::nudge_mouse(double dx, double dy) {
+    const double rows = vga_.text_mode() ? 200 : vga_.height();
+    nudge_x_ += dx * 640;
+    nudge_y_ += dy * rows;
+    const double x = std::trunc(nudge_x_), y = std::trunc(nudge_y_);
+    nudge_x_ -= x;
+    nudge_y_ -= y;
+    move_mouse((mouse_.x + x + 0.5) / 640, (mouse_.y + y + 0.5) / rows);
+}
+
+Screen Machine::screen() const {
+    if (!simulator_data_)
+        return Screen::main_menu;
+    // 2C06h is set while a menu or the pause stops the world, and bit 6 of
+    // 2BE2h once the briefing is over.
+    return peek8(simulator_data_ + 0x2c06) || !(peek8(simulator_data_ + 0x2be2) & 0x40)
+               ? Screen::panel
+               : Screen::flight;
+}
+
+// Called when the simulator is about to load the pilot's settings.
+void Machine::prepare_simulator() {
+    // xor ax,ax; test word [4528h],-1; je +3; mov ax,[452Ah]; mov [42A2h],al
+    constexpr std::uint8_t code[]{0x33, 0xc0, 0xf7, 0x06, 0x28, 0x45, 0xff, 0xff,
+                                  0x74, 0x03, 0xa1, 0x2a, 0x45, 0xa2, 0xa2, 0x42};
+    const auto memory = read(0, 0xa0000);
+    const auto found = std::search(memory.begin(), memory.end(), std::begin(code), std::end(code));
+    if (found == memory.end())
+        return;
+    simulator_data_ = reg(UC_X86_REG_DS) * 16u;
+    // The joystick is off for a pilot who never saved a setting. Turn the
+    // first instruction into "mov al,1" to have it on instead.
+    constexpr std::uint8_t on[]{0xb0, 0x01};
+    write(std::uint32_t(found - memory.begin()), on);
 }
 
 void Machine::mouse_button(unsigned index, bool down) {

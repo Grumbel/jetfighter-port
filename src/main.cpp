@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "gamepad.hpp"
 #include "machine.hpp"
 #include "png.hpp"
 #ifdef JF2_SDL
@@ -15,6 +16,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -43,6 +45,8 @@ Diagnostics:
   --key MS:KEY[:HOLD]   press KEY at MS for HOLD milliseconds (default 100)
   --stick MS:X,Y[,B]    from MS on, hold a joystick at X,Y (percent, right and
                         down positive) with button B (1, 2 or 12) pressed
+  --pad MS:STATE        from MS on, hold a gamepad in STATE: buttons and axes in
+                        percent joined by +, as in rb+up+lx=-50, or "none"
   --screenshot MS:FILE  write a PNG
   --dump MS:FILE        write the 640K of conventional memory
   --wav FILE            record the sound output
@@ -59,6 +63,7 @@ struct Options {
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
     std::multimap<std::uint64_t, std::string> screenshots, dumps;
     std::multimap<std::uint64_t, jf2::Joystick> sticks;
+    std::multimap<std::uint64_t, jf2::PadState> pads;
 };
 
 struct UsageError : std::runtime_error {
@@ -94,7 +99,20 @@ jf2::Joystick stick(const std::string &text) {
     if (fields < 2 || std::size_t(used) != text.size() || std::abs(x) > 100 || std::abs(y) > 100 ||
         (buttons != 0 && buttons != 1 && buttons != 2 && buttons != 12))
         throw UsageError("expected X,Y or X,Y,BUTTONS, got '" + text + "'");
-    return {true, x / 100.0, y / 100.0, {buttons == 1 || buttons == 12, buttons >= 2}};
+    return {x / 100.0, y / 100.0, {buttons == 1 || buttons == 12, buttons >= 2}};
+}
+
+jf2::PadState pad(std::string_view text) {
+    jf2::PadState state;
+    while (text != "none") {
+        const auto plus = text.find('+');
+        if (!state.set(text.substr(0, plus)))
+            throw UsageError("unknown gamepad state: '" + std::string(text) + "'");
+        if (plus == text.npos)
+            break;
+        text.remove_prefix(plus + 1);
+    }
+    return state;
 }
 
 Options parse(int argc, char **argv) {
@@ -141,6 +159,9 @@ Options parse(int argc, char **argv) {
         } else if (arg == "--stick") {
             const auto [at, position] = timed(value());
             options.sticks.emplace(at, stick(position));
+        } else if (arg == "--pad") {
+            const auto [at, state] = timed(value());
+            options.pads.emplace(at, pad(state));
         } else if (arg == "--joystick")
             options.joystick = value();
         else if (arg == "--screenshot")
@@ -160,8 +181,8 @@ Options parse(int argc, char **argv) {
     }
     if (options.game.empty())
         throw UsageError("missing GAME_DIRECTORY");
-    if (!options.sticks.empty() && !options.headless)
-        throw UsageError("--stick needs --headless");
+    if (!(options.sticks.empty() && options.pads.empty()) && !options.headless)
+        throw UsageError("--stick and --pad need --headless");
     if (options.headless && !options.run_ms)
         throw UsageError("--headless needs --run-ms");
     if (options.state.empty()) {
@@ -197,8 +218,26 @@ void write_wav(const std::string &path, std::span<const std::int16_t> samples) {
     write_file(path, out);
 }
 
+// The game comes set to the PC speaker. As long as nobody has changed the
+// roster, make that AdLib, for its pilot and for the free places.
+void default_to_adlib(const Options &options, jf2::Drive &drive) {
+    constexpr std::size_t header = 4, record = 367, pilots = 8, sound = 25;
+    std::vector<std::uint8_t> roster;
+    try {
+        roster = jf2::Drive(options.game, {}).load("ROSTER.DAT");
+        if (roster.size() != header + pilots * record || drive.load("ROSTER.DAT") != roster)
+            return;
+    } catch (const jf2::DosError &) {
+        return; // no roster, nothing to set
+    }
+    for (std::size_t i = 0; i < pilots; ++i)
+        roster[header + i * record + sound] = 1;
+    write_file((options.state / "ROSTER.DAT").string(), roster);
+}
+
 int run(Options options) {
     jf2::Drive drive(options.game, options.state);
+    default_to_adlib(options, drive);
     jf2::Machine::Config config;
     config.cycles_per_ms = options.cycles;
     config.trace = options.trace;
@@ -224,6 +263,8 @@ int run(Options options) {
 #endif
     machine.start(options.program, options.arguments);
 
+    jf2::Gamepad scripted;
+    std::optional<jf2::PadState> pad;
     std::vector<std::int16_t> recording;
     using Clock = std::chrono::steady_clock;
     auto origin = Clock::now();
@@ -244,6 +285,12 @@ int run(Options options) {
             machine.joystick = options.sticks.begin()->second;
             options.sticks.erase(options.sticks.begin());
         }
+        while (!options.pads.empty() && options.pads.begin()->first <= now) {
+            pad = options.pads.begin()->second;
+            options.pads.erase(options.pads.begin());
+        }
+        if (pad)
+            scripted.update(machine, *pad, jf2::Vga::frame_us / 1e6);
         for (auto &[at, path] : options.screenshots)
             if (at <= now && !path.empty()) {
                 write_file(path, jf2::encode_png(unsigned(machine.width()),

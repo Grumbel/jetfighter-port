@@ -144,9 +144,47 @@ The game knows one joystick with two buttons (p. 200).
 | Button 1 | Fire, like `Space` (p. 54) |
 | Button 2 | Next weapon, like `Enter` (*game*) |
 
-The keypad keeps working while the joystick is on. The pilot that comes
-with the game has the joystick switched off; the
-[README](../README.md#joystick) tells how to turn it on for good.
+The keyboard keeps working while the joystick is on.
+
+## Gamepad
+
+This layout is the port's own. Except for the left stick, the pad presses
+the keys listed here. Buttons are named as on an Xbox pad.
+
+| Control | In flight | With RB held |
+| --- | --- | --- |
+| Left stick | Roll, nose down / up | Up / down: zoom in / out (`.` `,`) |
+| Right stick up / down | Throttle up / down (`+` `-`) | Look up / down (keypad `3` `.`) |
+| Right stick left / right | Yaw (`Z` `X`) | Look left / right (keypad `7` `9`) |
+| LT / RT | Yaw left / right (`Z` `X`) | the same |
+| A | Fire (`Space`) | Look forward (keypad `5`) |
+| B | Radar range (`R`) | |
+| X | Next weapon (`Enter`) | Look behind (keypad `1`) |
+| Y | Next target (`T`) | Full power, at 100% again for the afterburner (`0`) |
+| LB | Missile view (`F9`) | |
+| Back | Map (`M`) | Pause (`P`) |
+| Start | Menu (`Esc`) | Eject (`Ctrl`+`E`) |
+| Left stick click | Chaff (`C`) | Outside view (keypad `-`) |
+| Right stick click | Flare (`F`) | Tower view (keypad `*`) |
+| D-pad up | Speed brakes (`Backspace`) | HUD (`H`) |
+| D-pad down | Landing gear (`G`) | Wheel brakes (`B`) |
+| D-pad left | Arrestor hook (`A`) | Left display (`F1`) |
+| D-pad right | ECM (`J`) | Right display (`F2`) |
+
+While RB is held the left stick does not fly.
+
+| Control | In menus, briefing and pause |
+| --- | --- |
+| Left stick | Mouse pointer (main menu only) |
+| D-pad | Arrow keys |
+| A | Click in the main menu, `Enter` in the simulator |
+| X | `Enter` |
+| B | `Esc` |
+| Start | `Enter` in the main menu, `Esc` in the simulator |
+| Y | `Y`, to answer questions |
+| Back | `P`, ends the pause |
+| LB / RB | `PgUp` / `PgDn` |
+| Right stick up / down | `+` / `-` (simulator only) |
 
 ## Where the sources disagree
 

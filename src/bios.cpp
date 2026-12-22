@@ -401,11 +401,6 @@ void Machine::int10() {
 void Machine::int15() {
     switch (reg8(UC_X86_REG_AH)) {
     case 0x84: {
-        if (!joystick.connected) {
-            for (int id : {UC_X86_REG_AX, UC_X86_REG_BX, UC_X86_REG_CX, UC_X86_REG_DX})
-                reg(id, 0);
-            break;
-        }
         if (reg(UC_X86_REG_DX) == 0)
             reg8(UC_X86_REG_AL, std::uint8_t(0xc0 | (joystick.buttons[0] ? 0 : 0x10) |
                                              (joystick.buttons[1] ? 0 : 0x20)));

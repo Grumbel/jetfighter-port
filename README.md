@@ -45,35 +45,35 @@ The game directory is only read. Files the game writes, such as
 All keys are listed in [docs/keys.md](docs/keys.md). In short: the numeric
 keypad steers, `1` to `0` set the throttle, `Esc` opens the in-flight menu.
 
-### Joystick
+### Gamepad and joystick
 
-The port uses the left stick and the first two buttons (A and B) of a
-gamepad, or the first two axes and buttons of another joystick. Gamepads
-are preferred, because some keyboards also register as joysticks. Button
-1 fires, button 2 selects the weapon.
+A gamepad works without any setup, also when plugged in later. The left
+stick flies, the right stick is throttle and rudder, A fires, X and Y
+choose weapon and target, Start opens the menu, and holding RB gives the
+buttons a second function. In the main menu the left stick moves the mouse
+pointer and A clicks. The full table is in
+[docs/keys.md](docs/keys.md#gamepad).
 
-The game's own pilot has the joystick switched off. To turn it on for good:
+Of any other joystick the port uses the first two axes and buttons.
+Gamepads are preferred, because some keyboards also register as joysticks;
+`--joystick NAME` overrides that.
 
-1. In flight, press `Esc`, `Enter`, choose JOYSTICK SETTINGS, then
-   JOYSTICK ON, and press `Esc` until the menu is gone.
-2. Press `Esc`, `J`, choose SAVE All Changes and press `Enter` (the screen
-   does not react), then choose RESUME PLAY.
-3. Leave through EXIT TO DOS in the `Esc` menu. Closing the window loses
-   the setting.
-
-The setting belongs to the pilot. No calibration is needed; the emulated
-stick matches the game's built-in range.
+The game's joystick setting is on for a pilot who never saved a different
+one. It can be switched in flight with `Esc`, `Enter`, JOYSTICK SETTINGS
+and is saved when leaving through EXIT TO DOS. No calibration is needed;
+the emulated stick matches the game's built-in range.
 
 ### Sound
 
-PC speaker and AdLib are emulated, Sound Blaster is not. The menu music is
-always AdLib. In flight the game starts with the PC speaker; for AdLib
-choose it in Setup / Options, 1-USER PREFERENCES, key `2`, or in flight
-with `Esc`, `O`. This is also saved when leaving through EXIT TO DOS.
+PC speaker and AdLib are emulated, Sound Blaster is not. The port selects
+AdLib. It does so by writing a changed copy of `ROSTER.DAT` to the state
+directory, as long as the one there is missing or still the original. To
+use the PC speaker, choose it in Setup / Options, 1-USER PREFERENCES, key
+`2`, or in flight with `Esc`, `O`, and leave through EXIT TO DOS.
 
 For scripted runs without a display, `--headless --run-ms MS` takes timed
-`--key`, `--stick`, `--screenshot`, `--wav`, `--dump` and `--trace` options; see
-`--help`. Build from source inside `nix develop`:
+`--key`, `--pad`, `--stick`, `--screenshot`, `--wav`, `--dump` and `--trace`
+options; see `--help`. Build from source inside `nix develop`:
 
 ```sh
 cmake -S . -B build && cmake --build build
@@ -81,8 +81,8 @@ ctest --test-dir build
 ```
 
 `src/machine.cpp` is the CPU, ports and interrupts, `src/bios.cpp` and
-`src/dos.cpp` the services, `src/vga.cpp` the display, `src/sdl_host.cpp`
-the window, sound and input.
+`src/dos.cpp` the services, `src/vga.cpp` the display, `src/gamepad.cpp`
+the gamepad layout, `src/sdl_host.cpp` the window, sound and input.
 
 ## Run in DOSBox-X
 

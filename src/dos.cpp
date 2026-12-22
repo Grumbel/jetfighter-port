@@ -163,6 +163,7 @@ void Machine::execute(std::string_view program, std::string_view tail,
                       std::uint16_t parent_environment) {
     const auto name = Drive::normalize(program);
     const auto file = drive_.load(program);
+    simulator_data_ = 0;
     const bool mz = file.size() >= 28 &&
                     ((file[0] == 'M' && file[1] == 'Z') || (file[0] == 'Z' && file[1] == 'M'));
     std::size_t header = 0, image = file.size();
@@ -688,6 +689,8 @@ void Machine::dos_call(unsigned function) {
     case 0x3d: {
         const auto name = read_string(ds_dx);
         reg(UC_X86_REG_AX, std::uint16_t(new_handle(drive_.open(name, al), name, al & 7)));
+        if (program_.ends_with("DATA.EXE") && Drive::normalize(name) == "JF2Z.DAT")
+            prepare_simulator();
         success();
         break;
     }

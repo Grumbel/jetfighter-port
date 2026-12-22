@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "sdl_host.hpp"
+#include "gamepad.hpp"
 #include "machine.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -165,6 +166,7 @@ struct SdlHost::Impl {
     SDL_AudioStream *audio = nullptr;
     SDL_Joystick *joystick = nullptr;
     SDL_Gamepad *gamepad = nullptr; // set as well when it is a known gamepad
+    Gamepad player;
     std::string joystick_name;
     std::set<std::uint16_t> held;
     int width = 0, height = 0;
@@ -204,20 +206,33 @@ struct SdlHost::Impl {
             SDL_Log("No joystick matches '%s'", joystick_name.c_str());
     }
 
-    Joystick read_joystick() const {
-        Joystick state{true, 0, 0, {}};
-        if (gamepad) {
-            state.x = thumbstick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX));
-            state.y = thumbstick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY));
-            state.buttons[0] = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
-            state.buttons[1] = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST);
-        } else {
-            state.x = SDL_GetJoystickAxis(joystick, 0) / 32768.0;
-            state.y = SDL_GetJoystickAxis(joystick, 1) / 32768.0;
-            for (int i = 0; i < 2; ++i)
-                state.buttons[i] = SDL_GetJoystickButton(joystick, i);
-        }
+    PadState read_gamepad() const {
+        constexpr SDL_GamepadButton buttons[]{
+            SDL_GAMEPAD_BUTTON_SOUTH,         SDL_GAMEPAD_BUTTON_EAST,
+            SDL_GAMEPAD_BUTTON_WEST,          SDL_GAMEPAD_BUTTON_NORTH,
+            SDL_GAMEPAD_BUTTON_BACK,          SDL_GAMEPAD_BUTTON_START,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK,    SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+            SDL_GAMEPAD_BUTTON_DPAD_UP,       SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+            SDL_GAMEPAD_BUTTON_DPAD_LEFT,     SDL_GAMEPAD_BUTTON_DPAD_RIGHT};
+        static_assert(std::size(buttons) == std::size_t(Pad::count));
+        PadState state;
+        for (std::size_t i = 0; i < std::size(buttons); ++i)
+            state.buttons[i] = SDL_GetGamepadButton(gamepad, buttons[i]);
+        auto axis = [&](SDL_GamepadAxis which) { return SDL_GetGamepadAxis(gamepad, which); };
+        state.left_x = thumbstick(axis(SDL_GAMEPAD_AXIS_LEFTX));
+        state.left_y = thumbstick(axis(SDL_GAMEPAD_AXIS_LEFTY));
+        state.right_x = thumbstick(axis(SDL_GAMEPAD_AXIS_RIGHTX));
+        state.right_y = thumbstick(axis(SDL_GAMEPAD_AXIS_RIGHTY));
+        state.left_trigger = axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0;
+        state.right_trigger = axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0;
         return state;
+    }
+
+    Joystick read_joystick() const {
+        return {SDL_GetJoystickAxis(joystick, 0) / 32768.0,
+                SDL_GetJoystickAxis(joystick, 1) / 32768.0,
+                {SDL_GetJoystickButton(joystick, 0), SDL_GetJoystickButton(joystick, 1)}};
     }
 
     // The guest runs on the system clock and the sound card on its own. Hold
@@ -331,12 +346,13 @@ bool SdlHost::poll(Machine &machine) {
             break;
         }
     }
-    // The game takes a missing joystick for full deflection. Once it has seen
-    // one, leave a centered stick behind when a wireless pad drops out.
-    if (s.joystick)
-        machine.joystick = s.read_joystick();
-    else
-        machine.joystick = {machine.joystick.connected, 0, 0, {}};
+    if (s.gamepad) {
+        s.player.update(machine, s.read_gamepad(), Vga::frame_us / 1e6);
+    } else {
+        s.player.release(machine);
+        if (s.joystick)
+            machine.joystick = s.read_joystick();
+    }
     return true;
 }
 

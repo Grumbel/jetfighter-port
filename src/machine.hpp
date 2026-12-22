@@ -21,10 +21,18 @@
 
 namespace jf2 {
 
+// Always plugged in: the game treats a missing joystick as full deflection,
+// while a centered one leaves the keyboard in control.
 struct Joystick {
-    bool connected = false;
     double x = 0, y = 0; // -1..1
     bool buttons[2]{};
+};
+
+// What the player is looking at, as far as input is concerned.
+enum class Screen {
+    main_menu, // JF2A.EXE, which uses the mouse
+    panel,     // the simulator's menus, briefing and pause
+    flight,
 };
 
 struct MouseState {
@@ -69,7 +77,9 @@ class Machine {
     std::uint64_t now_us() const { return clock_ * 1000000 / Pit::frequency; }
     void key(std::uint16_t code, bool down);
     void move_mouse(double x, double y); // 0..1 across the screen
+    void nudge_mouse(double dx, double dy);
     void mouse_button(unsigned index, bool down);
+    Screen screen() const;
     Joystick joystick;
 
     std::vector<std::uint32_t> pixels();
@@ -113,6 +123,7 @@ class Machine {
     void fail(const std::string &message);
     template <class F> void guarded(F &&function);
     void install_rom();
+    void prepare_simulator();
 
     // Flags seen by the caller of a host service live in its INT frame.
     void frame_flag(std::uint16_t flag, bool value);
@@ -196,7 +207,9 @@ class Machine {
     std::uint8_t keyboard_data_ = 0;
     bool keyboard_full_ = false;
     std::uint64_t keyboard_next_ = 0;
-    unsigned joystick_reads_ = 1000; // since the axes were triggered
+    unsigned joystick_reads_ = 1000;   // since the axes were triggered
+    std::uint32_t simulator_data_ = 0; // address of its data segment, while it runs
+    double nudge_x_ = 0, nudge_y_ = 0; // less than a pixel so far
     bool extended_ = false;
     std::vector<std::int16_t> speaker_;
 
