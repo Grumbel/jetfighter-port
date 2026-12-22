@@ -48,6 +48,10 @@ std::vector<std::string> mission_names(std::span<const std::uint8_t> file);
 // that of v1.05wp.
 std::vector<std::uint8_t> hand_over(const FlightSetup &setup, std::span<const std::uint8_t> roster);
 
+// The byte the menu leaves at 0000:0500. The simulator quits if it does not
+// fit the hour on the clock.
+constexpr std::uint8_t start_mark(int hour) { return std::uint8_t(0x42 + hour); }
+
 // Goes through the simulator's own menu or briefing until the flight begins.
 class FlightStarter {
   public:

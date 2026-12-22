@@ -430,9 +430,10 @@ int run(Options options) {
 #endif
     machine.start(options.program, options.arguments);
     if (starter) {
-        // The menu leaves this mark, without which the simulator quits, and
-        // ends with the code for a flight in VGA.
-        machine.poke16(0x500, 0x4e);
+        std::tm now{};
+        ::localtime_r(&config.start_time, &now);
+        machine.poke16(0x500, jf2::start_mark(now.tm_hour));
+        // The menu's exit code for a flight in VGA.
         machine.skip_program("JF2A.EXE", 0x93);
     }
     std::optional<jf2::SceneCapture> capture;

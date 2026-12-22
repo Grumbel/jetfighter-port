@@ -248,6 +248,7 @@ void flight_setup() {
                data[0x30] == (675 & 255) && data[0x31] == 675 >> 8 && data[0x34] == 25 &&
                data[0x72] == 137 && data[343] == 366 % 251,
            "JF2Z.DAT");
+    expect(jf2::start_mark(12) == 0x4e && jf2::start_mark(14) == 0x50, "mark for the hour");
     roster.pop_back();
     expect(jf2::hand_over(setup, roster).empty(), "roster of another version");
 }

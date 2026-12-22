@@ -380,8 +380,9 @@ been tried.
 
 ## From the menu to the flight in v1.05wp
 
-`JF2A.EXE` writes `JF2Z.DAT`, sets the byte at `0000:0500` to 4E and exits with
-93h. Without that byte `VDATA.EXE` quits with 90h, which is what happens when it
+`JF2A.EXE` writes `JF2Z.DAT`, sets the byte at `0000:0500` to 42h plus the hour
+of the DOS clock and exits with 93h. If that byte does not fit the hour,
+`VDATA.EXE` quits with 90h, which is what happens when it
 is started by itself. The port does the same for `--mission` and the like, and
 `JF2A.EXE` runs only after the flight.
 
