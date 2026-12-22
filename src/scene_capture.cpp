@@ -242,16 +242,27 @@ struct SceneCapture::Impl {
             add(Primitive::polygon, color, v);
         }
     }
+    // Closes the hole that the rings leave straight above or below.
+    void lid(double tangent, unsigned color) {
+        std::array<Vec3, sky_sides> v;
+        for (int i = 0; i < sky_sides; ++i) {
+            const double a = 2 * std::numbers::pi * i / sky_sides;
+            v[std::size_t(i)] = Vec3{std::sin(a), tangent, std::cos(a)} * sky_distance;
+        }
+        add(Primitive::polygon, color, v);
+    }
     // 471F:1167. Bands of color above (sky) or below the horizon (ground).
     void bands(bool sky) {
         const bool graded = u8(stack, sky ? 0x445a : 0x445b);
         const unsigned first = sky ? 0x40 : 0x60;
         const double scale = u16(view, sky ? 0x368 : 0x36a) / 256.0, sign = sky ? 1 : -1;
         const double horizon = s16(vars, 0x88) / 4.0;
-        constexpr double top = 40; // a steep cone closes the sphere
+        constexpr double top = 40; // up to here rings, then a lid
         const unsigned table = u16(sky_code, sky ? 0x11ad : 0x11a2);
         double previous = sign * top;
         const auto fill = [&](double edge, unsigned color) {
+            if (previous == sign * top)
+                lid(previous, color);
             ring(std::min(previous, edge), std::max(previous, edge), color);
             previous = edge;
         };
