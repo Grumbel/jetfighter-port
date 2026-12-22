@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdio>
 #include <map>
+#include <numbers>
 #include <span>
 
 // Native version of the simulator's model interpreter (code segment 145C of
@@ -513,6 +514,11 @@ class Decoder {
     std::map<unsigned, Vec3> moved_; // raw vertices replaced by a list
     const std::size_t first_primitive_ = list_.primitives.size();
     bool keep_going_ = false, failed_ = false;
+    double cos_ = 1, sin_ = 0; // of the last part turned
+    void turn_to(double degrees) {
+        cos_ = std::cos(degrees * std::numbers::pi / 180);
+        sin_ = std::sin(degrees * std::numbers::pi / 180);
+    }
     unsigned cursor_ = 0;
 };
 
@@ -848,9 +854,9 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         p += 2 + (view_.gear >= 3 && view_.gear <= 6 ? arg(0) : 0);
         return true;
     case 0x66:
-        p += 2;
-        return true; // skips when the engine is out
-    case 0x68: {     // a hinged panel: shift, edge, vertex
+        p += 2 + (view_.engine_out ? arg(0) : 0);
+        return true;
+    case 0x68: { // a hinged panel: shift, edge, vertex
         const Vec3 d = at(arg(2)) - at(arg(1));
         const unsigned a = arg(3);
         const double half = std::ldexp(1.0, -int(arg(0) & 0xff));
@@ -869,8 +875,8 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         return true;
     }
     case 0x6c:
-        p += 2;
-        return true; // one operation less with the canopy closed
+        p += view_.canopy_closed ? 2 : 0;
+        return true; // one operation less
     case 0x6e: {     // polygons behind each other: table, offsets
         const unsigned table = p + arg(0);
         p += 2;
@@ -927,7 +933,7 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         return finish_polygon(p, references, {v.data(), 4});
     }
     case 0x8c: { // one of 40 steps of an explosion, by its age
-        const unsigned age = view_.frame & 0x7f;
+        const unsigned age = unsigned(view_.age < 0 ? int(view_.frame & 0x7f) : view_.age) & 0xff;
         const int phase = int(age & 7) - 1;
         p += 2 + (phase <= 0 ? 0u : phase <= 2 ? 0x86u : phase <= 4 ? 0x10cu : 0x192u);
         if (age < 12)
@@ -942,11 +948,14 @@ bool Decoder::operation(unsigned op, unsigned &p) {
     case 0x9a:
         return true;
     case 0xae:
-        p += 2 + arg(0);
-        return true; // only in replays
+        p += 2 + (view_.outside ? 0 : arg(0));
+        return true; // only seen from outside views
     case 0xa2:
     case 0xa4: { // turn about the y axis: vertex, pivot, result, its mirror image
-        const Vec3 q = raw(arg(1)) + raw(arg(0));
+        if (op == 0xa2)
+            turn_to(view_.sweep_angle);
+        const Vec3 r = raw(arg(0));
+        const Vec3 q = raw(arg(1)) + Vec3{cos_ * r.x + sin_ * r.z, r.y, cos_ * r.z - sin_ * r.x};
         const Vec3 one{q.x, raw(arg(2)).y, q.z}, other{-q.x, raw(arg(3)).y, q.z};
         moved_[arg(2)] = one;
         moved_[arg(3)] = other;
@@ -957,7 +966,11 @@ bool Decoder::operation(unsigned op, unsigned &p) {
     case 0xa8:
     case 0xaa:
     case 0xac: {
-        const Vec3 q = raw(arg(1)) + raw(arg(0)), turned{raw(arg(2)).x, q.y, q.z};
+        if (op == 0xa6 || op == 0xaa)
+            turn_to(op == 0xa6 ? view_.gear_angle : view_.hook_angle);
+        const Vec3 r = raw(arg(0));
+        const Vec3 q = raw(arg(1)) + Vec3{r.x, cos_ * r.y + sin_ * r.z, cos_ * r.z - sin_ * r.y};
+        const Vec3 turned{raw(arg(2)).x, q.y, q.z};
         moved_[arg(2)] = turned;
         p += 6;
         return true;
@@ -1107,6 +1120,12 @@ int select_lod(const Model &model, double distance) {
     return -1;
 }
 
+double detail_distance(const Model &model, const ModelView &view) {
+    if (view.detail_distance >= 0)
+        return view.detail_distance;
+    return length(view.eye) / (model.flat ? 16 : 8); // 3B0F, 0389 and 50F8
+}
+
 std::string lod_info(const Segment &s, const Model &model, unsigned lod) {
     const Lod &l = model.lods.at(lod);
     char text[128];
@@ -1124,7 +1143,7 @@ std::string lod_info(const Segment &s, const Model &model, unsigned lod) {
 DecodeResult decode_model(const Segment &segment, const Model &model, const ModelView &view,
                           int lod, const Vec3 &position, DrawList &list) {
     DecodeResult result;
-    double distance = view.detail_distance < 0 ? length(view.eye) : view.detail_distance;
+    double distance = detail_distance(model, view);
     if (lod < 0)
         lod = select_lod(model, distance);
     else if (lod < int(model.lods.size())) {

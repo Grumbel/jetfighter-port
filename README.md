@@ -85,6 +85,13 @@ ctest --test-dir build
 `src/dos.cpp` the services, `src/vga.cpp` the display, `src/gamepad.cpp`
 the gamepad layout, `src/sdl_host.cpp` the window, sound and input.
 
+## Native 3D view
+
+`jetfighter-port --native local/jf2-105` draws the world of a flight with OpenGL
+3.3 at the window's resolution; the original's instruments stay on top.
+`--gles` uses OpenGL ES 2.0, `--stereo` draws both eyes side by side. This is
+new and works with v1.05wp in VGA only.
+
 ## Model viewer
 
 `jetfighter-viewer` shows the 3D models and map tiles of v1.05wp with native

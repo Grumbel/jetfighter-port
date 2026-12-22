@@ -28,21 +28,22 @@ target_include_directories(jf2_machine SYSTEM PRIVATE third_party/font8x8)
 target_compile_options(jf2_machine PRIVATE -Wall -Wextra)
 target_link_libraries(jf2_machine PUBLIC PkgConfig::UNICORN PRIVATE nuked_opl3)
 
+# The 3D models, read by native code. Rendering needs no GL at build time.
+add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp src/scene_capture.cpp)
+target_compile_options(jf2_models PRIVATE -Wall -Wextra)
+target_link_libraries(jf2_models PUBLIC jf2_machine)
+
 add_executable(jetfighter-port src/main.cpp)
 target_compile_options(jetfighter-port PRIVATE -Wall -Wextra)
-target_link_libraries(jetfighter-port PRIVATE jf2_machine)
+target_link_libraries(jetfighter-port PRIVATE jf2_models)
 if(JF2_WITH_SDL)
   find_package(SDL3 REQUIRED CONFIG)
-  target_sources(jetfighter-port PRIVATE src/sdl_host.cpp)
+  target_sources(jetfighter-port PRIVATE src/sdl_host.cpp src/gl_presenter.cpp src/gl_view.cpp)
   target_compile_definitions(jetfighter-port PRIVATE JF2_SDL)
   target_link_libraries(jetfighter-port PRIVATE SDL3::SDL3)
 endif()
 install(TARGETS jetfighter-port RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-# The 3D models, read by native code. Rendering needs no GL at build time.
-add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp)
-target_compile_options(jf2_models PRIVATE -Wall -Wextra)
-target_link_libraries(jf2_models PUBLIC jf2_machine)
 if(JF2_WITH_SDL)
   add_executable(jetfighter-viewer src/viewer.cpp src/gl_view.cpp)
   target_compile_options(jetfighter-viewer PRIVATE -Wall -Wextra)

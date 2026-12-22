@@ -623,6 +623,27 @@ Screen Machine::screen() const {
                : Screen::flight;
 }
 
+void Machine::watch(std::uint32_t address, std::function<void()> callback) {
+    auto &w = *watches_.emplace_back(new Watch{this, std::move(callback), 0});
+    check(uc_hook_add(
+        uc_, &w.hook, UC_HOOK_CODE,
+        reinterpret_cast<void *>(+[](uc_engine *, std::uint64_t, std::uint32_t, void *watch) {
+            auto &entry = *static_cast<Watch *>(watch);
+            if (entry.machine->failure_.empty())
+                entry.machine->guarded(entry.callback);
+        }),
+        &w, address, address));
+    // Code that was already translated does not know about the watch.
+    check(uc_ctl_flush_tb(uc_));
+}
+
+void Machine::clear_watches() {
+    for (const auto &w : watches_)
+        check(uc_hook_del(uc_, w->hook));
+    check(uc_ctl_flush_tb(uc_));
+    watches_.clear();
+}
+
 // Called when the simulator is about to load the pilot's settings.
 void Machine::prepare_simulator() {
     // xor ax,ax; test word [4528h],-1; je +3; mov ax,[452Ah]; mov [42A2h],al

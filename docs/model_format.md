@@ -130,7 +130,8 @@ decoded. The viewer draws ground objects first and the rest from far to near.
 
 ## Level of detail
 
-`D` is the distance to the object. In zoomed views the game scales it by
+`D` is an eighth of the distance to a solid object and a sixteenth of that to
+a ground object (145C:3B0F, 0389, 50F8). In zoomed views the game scales it by
 `zoom/128`. A model's list for solid objects:
 
 | Entry | Meaning |
@@ -359,6 +360,29 @@ aircraft: gear position 0, in daylight, with the engine on.
 
 Configure with `-DJF2_GAME_DIR=/path/to/local/jf2-105` to have `ctest` run it.
 
+## A running flight
+
+`src/scene_capture.cpp` watches the original renderer and rebuilds its picture
+from the same objects in the same order. `jetfighter-port --native` shows it.
+
+| Address | Content or moment |
+| --- | --- |
+| 3738:0652, 069C, 079D | a picture begins, its sky begins, the world is complete |
+| 145C:27B8 | a terrain polygon is about to be transformed |
+| 145C:0470, 5184 | the level of a solid, a ground object has been chosen |
+| 289A:153D | sines and cosines of the view, more precise than the matrix |
+| 7B7E:0012 | view matrix, 1/256, rows scaled by 168, 252 and 128 |
+| 7B7E:0084 | minus the eye's position, x y z, 32 bits, high word first, 1/256 unit |
+| 5538:0200, 0206 | the object's position in 2^[21E] units: whole, and as 0084 |
+| 5538:00A4 | the object's record in 7B7E: +62 kind, +7C gear, +92 orientation (1/16384) |
+| 5538:021C | a sixteenth of the distance, in 2^[21E] units |
+| 6538:316C | haze, added to every color |
+| 6538:30DC | the display page being drawn |
+| 471F:0AA8, 0B46 | bands of the sky and the haze above the ground: elevation, color |
+
+The emulated VGA remembers for every byte whether the world or something else
+wrote it last. Head-up display and panel are laid over the scene that way.
+
 ## Towards a native renderer
 
 - `decode_model` turns a model into a `DrawList` of world space primitives
@@ -375,6 +399,6 @@ Configure with `-DJF2_GAME_DIR=/path/to/local/jf2-105` to have `ctest` run it.
   With `--depth` the order between objects no longer matters, but surfaces in
   the same plane, such as runway markings, fight for it.
 
-Still missing: the scenes of a running flight (camera, moving objects, and
-the drawing order of objects), joints, haze, shadows, dot patterns, sky,
-cockpit and text.
+Still missing: joints, shadows, dot patterns, darkness at night in a running
+flight, movement between the game's own pictures, and OpenXR. The game leaves
+out objects outside its own view, which a wider one would show.

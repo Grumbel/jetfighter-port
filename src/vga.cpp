@@ -245,7 +245,7 @@ std::uint8_t Vga::read(std::uint16_t offset) {
 void Vga::write(std::uint16_t offset, std::uint8_t value) {
     if (chain4()) {
         if (seq_[2] & (1 << (offset & 3)))
-            planes_[offset & 3][offset >> 2] = value;
+            planes_[offset & 3][offset >> 2] = value, marks_[offset & 3][offset >> 2] = world_;
         return;
     }
     const unsigned mode = gc_[5] & 3, rotate = gc_[3] & 7;
@@ -254,6 +254,7 @@ void Vga::write(std::uint16_t offset, std::uint8_t value) {
         if (!(seq_[2] & (1 << p)))
             continue;
         auto &target = planes_[p][offset];
+        marks_[p][offset] = world_;
         if (mode == 1) {
             target = latch_[p];
             continue;
@@ -326,6 +327,19 @@ std::uint32_t Vga::rgb(unsigned index) const {
     const auto &c = dac_[index & dac_mask_];
     auto expand = [](unsigned v) { return (v << 2) | (v >> 4); };
     return 0xff000000u | (expand(c[0]) << 16) | (expand(c[1]) << 8) | expand(c[2]);
+}
+
+std::vector<std::uint8_t> Vga::world_mask() const {
+    std::vector<std::uint8_t> out(std::size_t(width()) * std::size_t(height()));
+    if (mode_ != 0x13)
+        return out;
+    const unsigned pan = (attr_[0x13] >> 1) & 3;
+    for (unsigned y = 0; y < 200; ++y) {
+        const unsigned row = start_address() + y * crtc_[0x13] * 2;
+        for (unsigned x = 0; x < 320; ++x)
+            out[y * 320 + x] = marks_[(x + pan) & 3][(row + (x + pan) / 4) & 0xffff];
+    }
+    return out;
 }
 
 std::vector<std::uint32_t> Vga::pixels(std::span<const std::uint8_t> text) const {

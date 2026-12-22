@@ -1,0 +1,486 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "scene_capture.hpp"
+#include "machine.hpp"
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <unicorn/unicorn.h>
+
+// docs/model_format.md, "A running flight", describes the variables and code
+// addresses. All are for v1.05wp; the segments keep their distances wherever
+// DOS loads the program.
+
+namespace jf2 {
+namespace {
+
+// Segments relative to the simulator's variables at 7B7E.
+constexpr int vars = 0x7b7e;
+constexpr std::uint32_t at(int segment, unsigned offset) { // relative to vars
+    return std::uint32_t((segment - vars) * 16 + int(offset));
+}
+constexpr int renderer = 0x145c, frame_code = 0x3738, math = 0x289a, sky_code = 0x471f,
+              view = 0x4acf, data = 0x5538, raster = 0x6538, terrain = 0x6a31, stack = 0x7b79;
+
+using Row = std::array<double, 3>;
+using Rows = std::array<Row, 3>;
+
+Vec3 vec(const Row &r) { return {r[0], r[1], r[2]}; }
+Vec3 times(const Rows &m, const Vec3 &v) {
+    return {dot(vec(m[0]), v), dot(vec(m[1]), v), dot(vec(m[2]), v)};
+}
+Vec3 transposed_times(const Rows &m, const Vec3 &v) {
+    return vec(m[0]) * v.x + vec(m[1]) * v.y + vec(m[2]) * v.z;
+}
+
+// The scales the original puts into its view matrix, in 1/256.
+constexpr double scale_x = 168, scale_y = 252, scale_z = 128;
+
+} // namespace
+
+struct SceneCapture::Impl {
+    explicit Impl(Machine &m) : machine(m) {}
+
+    Machine &machine;
+    std::uint32_t base = 0; // the variables, 0: nothing is watched
+    Scene next;
+    std::array<Scene, 2> scenes; // of the two display pages
+    std::uint64_t count = 0;
+    Rows camera{}, precise{};
+    std::array<double, 3> original_scale{1, 1, 1}; // of the view matrix
+    enum class Source { other, terrain, object } source = Source::other;
+    bool precise_known = false, in_sky = false, drawing = false;
+    std::vector<std::string> problems;
+
+    // ---- memory --------------------------------------------------------
+    std::uint32_t address(int segment, unsigned offset) const { return base + at(segment, offset); }
+    std::vector<std::uint8_t> bytes(int segment, unsigned offset, std::size_t size) const {
+        return machine.read(address(segment, offset), size);
+    }
+    std::uint8_t u8(int segment, unsigned offset) const { return bytes(segment, offset, 1)[0]; }
+    std::uint16_t u16(int segment, unsigned offset) const {
+        const auto b = bytes(segment, offset, 2);
+        return std::uint16_t(b[0] | b[1] << 8);
+    }
+    std::int16_t s16(int segment, unsigned offset) const {
+        return std::int16_t(u16(segment, offset));
+    }
+    // 32 bits as the game keeps them, high word first.
+    std::int32_t s32(int segment, unsigned offset) const {
+        return std::int32_t(std::uint32_t(u16(segment, offset)) << 16 | u16(segment, offset + 2));
+    }
+    Rows rows(int segment, unsigned offset, double scale) const {
+        Rows m;
+        for (unsigned i = 0; i < 9; ++i)
+            m[i / 3][i % 3] = s16(segment, offset + 2 * i) / scale;
+        return m;
+    }
+
+    void install() {
+        const auto on = [&](int segment, unsigned offset, void (Impl::*handler)()) {
+            const auto installed = base;
+            machine.watch(address(segment, offset), [this, handler, installed] {
+                // Another program may run at these addresses by now.
+                if (machine.simulator_data() == installed)
+                    (this->*handler)();
+            });
+        };
+        on(math, 0x153d, &Impl::on_view_angles);
+        on(frame_code, 0x0652, &Impl::on_begin);
+        on(frame_code, 0x069c, &Impl::on_sky);
+        on(frame_code, 0x06a1, &Impl::on_sky_end);
+        on(renderer, 0x31ad, &Impl::on_terrain_end);
+        on(renderer, 0x27b8, &Impl::on_terrain);
+        on(renderer, 0x0470, &Impl::on_solid);
+        on(renderer, 0x5184, &Impl::on_flat);
+        for (const unsigned end : {0x33d9u, 0x3638u, 0x3899u})
+            on(renderer, end, &Impl::on_object_end);
+        for (const unsigned entry : {0xad45u, 0xa09bu, 0xa1c1u, 0x9f8bu, 0x9f90u, 0x9f96u, 0x9f9bu,
+                                     0x9fb4u, 0x9efau, 0x9e3du})
+            on(renderer, entry, &Impl::on_primitive);
+        // The world is complete; head-up display and panel follow.
+        on(frame_code, 0x079d, &Impl::on_end);
+        on(frame_code, 0x07c3, &Impl::on_end);
+        on(frame_code, 0x07df, &Impl::on_end);
+    }
+
+    // ---- camera --------------------------------------------------------
+    // The game computes the view matrix with 8 bits after the point, too
+    // coarse for a steady picture. Its sines and cosines have 14.
+    void on_view_angles() {
+        if (machine.cpu_register(UC_X86_REG_DI) != 0x12)
+            return;
+        const auto value = [&](unsigned i) { return s16(vars, 0x2f20 + i) / 16384.0; };
+        const auto reg = [&](int id) { return std::int16_t(machine.cpu_register(id)) / 16384.0; };
+        const double sp = value(0), cp = reg(UC_X86_REG_BP), sy = value(4), cy = value(6),
+                     sr = reg(UC_X86_REG_AX), cr = reg(UC_X86_REG_DX);
+        precise = {Row{sy * sp * sr + cy * cr, -cp * sr, sy * cr - cy * sp * sr},
+                   Row{cy * sr - sy * sp * cr, cp * cr, cy * sp * cr + sy * sr},
+                   Row{-sy * cp, -sp, cy * cp}};
+        precise_known = true;
+    }
+    static double difference(const Rows &a, const Rows &b) {
+        double most = 0;
+        for (unsigned i = 0; i < 9; ++i)
+            most = std::max(most, std::abs(a[i / 3][i % 3] - b[i / 3][i % 3]));
+        return most;
+    }
+    void read_camera() {
+        Rows used = rows(vars, 0x12, 256);
+        std::array<double, 3> scales{};
+        for (unsigned i = 0; i < 3; ++i) {
+            scales[i] = std::max(length(vec(used[i])), 1e-3);
+            for (double &v : used[i])
+                v /= scales[i];
+        }
+        // Zooming changes the scales. Unzoomed they are known precisely.
+        next.tan_side = scales[2] / scales[0];
+        next.tan_up = scales[2] / scales[1];
+        if (std::abs(next.tan_side * scale_x / scale_z - 1) < 0.03) {
+            next.tan_side = scale_z / scale_x;
+            next.tan_up = scale_z / scale_y;
+        }
+        original_scale = scales;
+        next.stats.camera_error = precise_known ? difference(precise, used) : 1;
+        camera = next.stats.camera_error < 0.03 ? precise : used;
+        // Make up for the rounding.
+        const Vec3 f = normalize(vec(camera[2]));
+        const Vec3 l = normalize(cross(vec(camera[1]), f)), u = cross(f, l);
+        camera = {Row{l.x, l.y, l.z}, Row{u.x, u.y, u.z}, Row{f.x, f.y, f.z}};
+        next.right_to_left = l;
+        next.up = u;
+        next.forward = f;
+        next.height = -s32(vars, 0x88) / 256.0;
+    }
+
+    // ---- picture -------------------------------------------------------
+    void on_begin() {
+        next.list.clear();
+        next.stats = {};
+        next.valid = false;
+        drawing = true;
+        source = Source::other;
+        read_camera();
+    }
+    void on_end() {
+        machine.vga().drawing_world(false);
+        in_sky = false;
+        if (!drawing)
+            return;
+        drawing = false;
+        next.number = ++count;
+        next.page = u16(raster, 0x30dc);
+        Scene &slot = next.page == scenes[0].page ? scenes[0] : scenes[1];
+        std::swap(slot, next);
+        // Keep both pages apart whichever comes first.
+        if (scenes[0].page == scenes[1].page)
+            (&slot == &scenes[0] ? scenes[1] : scenes[0]).valid = false;
+    }
+    void add(Primitive::Kind kind, unsigned color, std::span<const Vec3> vertices,
+             double size = 1) {
+        Primitive p;
+        p.kind = kind;
+        p.color = std::uint8_t(color);
+        p.count = std::uint16_t(vertices.size());
+        p.first = std::uint32_t(next.list.vertices.size());
+        p.size = float(size);
+        next.list.vertices.insert(next.list.vertices.end(), vertices.begin(), vertices.end());
+        next.list.primitives.push_back(p);
+    }
+
+    // ---- sky -----------------------------------------------------------
+    static constexpr double sky_distance = 3e6;
+    static constexpr int sky_sides = 48;
+    void ring(double low, double high, unsigned color) { // tangents of the elevation
+        for (int i = 0; i < sky_sides; ++i) {
+            const auto corner = [&](int k, double tangent) {
+                const double a = 2 * std::numbers::pi * k / sky_sides;
+                return Vec3{std::sin(a), tangent, std::cos(a)} * sky_distance;
+            };
+            const Vec3 v[] = {corner(i, low), corner(i + 1, low), corner(i + 1, high),
+                              corner(i, high)};
+            add(Primitive::polygon, color, v);
+        }
+    }
+    // 471F:1167. Bands of color above (sky) or below the horizon (ground).
+    void bands(bool sky) {
+        const bool graded = u8(stack, sky ? 0x445a : 0x445b);
+        const unsigned first = sky ? 0x40 : 0x60;
+        const double scale = u16(view, sky ? 0x368 : 0x36a) / 256.0, sign = sky ? 1 : -1;
+        const double horizon = s16(vars, 0x88) / 4.0;
+        constexpr double top = 40; // a steep cone closes the sphere
+        const unsigned table = u16(sky_code, sky ? 0x11ad : 0x11a2);
+        double previous = sign * top;
+        const auto fill = [&](double edge, unsigned color) {
+            ring(std::min(previous, edge), std::max(previous, edge), color);
+            previous = edge;
+        };
+        if (!graded || table < 0xa00 || table > 0xc00)
+            return fill(horizon / 8192, first + (sky ? 0x15 : 5));
+        for (unsigned i = 0; i < 16; ++i) {
+            const int elevation = s16(sky_code, table + 4 * i);
+            if (elevation < 0)
+                break;
+            fill((sign * elevation * scale + horizon) / 8192,
+                 first + (u16(sky_code, table + 4 * i + 2) & 0xff));
+            if (!elevation)
+                break;
+        }
+    }
+    Vec3 sky_vector(int segment, unsigned offset) const {
+        return normalize({double(s16(segment, offset)), double(s16(segment, offset + 2)),
+                          double(s16(segment, offset + 4))});
+    }
+    // 471F:1B42: sun and moon are balls of a size in pixels.
+    void body(unsigned offset, unsigned color, int size) {
+        const double grown = std::max<double>(u16(sky_code, 0xa72), 0xb000) / 65536;
+        const double tangent = size * grown / 160 * next.tan_side;
+        const Vec3 v[] = {sky_vector(sky_code, offset) * sky_distance};
+        const Vec3 d = normalize(v[0]);
+        const Vec3 a = normalize(cross(d, std::abs(d.y) < 0.9 ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
+        const Vec3 b = cross(d, a);
+        std::array<Vec3, 32> rim;
+        for (std::size_t i = 0; i < rim.size(); ++i) {
+            const double t = 2 * std::numbers::pi * double(i) / double(rim.size());
+            rim[i] = v[0] + (a * std::cos(t) + b * std::sin(t)) * (tangent * sky_distance);
+        }
+        add(Primitive::polygon, color, rim);
+    }
+    void on_sky() {
+        if (!drawing)
+            return;
+        in_sky = true;
+        // The panel is refreshed before this.
+        machine.vga().drawing_world(true);
+    }
+    void on_sky_end() {
+        if (!in_sky)
+            return;
+        in_sky = false;
+        next.valid = true;
+        bands(true);
+        if (u8(stack, 0x2c8a) == 0 && u8(view, 0xb88))
+            for (unsigned i = 0; i < 200; ++i) {
+                const unsigned star = 0x8e06 + 6 * i;
+                if (!s16(view, star) && !s16(view, star + 2) && !s16(view, star + 4))
+                    break;
+                const Vec3 v[] = {sky_vector(view, star) * sky_distance};
+                add(Primitive::point, 3, v);
+            }
+        body(0x1966, 0x30, 0xf);
+        body(0x1972, 0x8f, 0xb);
+        bands(false);
+    }
+
+    // ---- terrain -------------------------------------------------------
+    // 145C:27B8 is about to transform a polygon: SI at its vertices, CX with
+    // their number. Near tiles count in 16 units, far ones in 256.
+    void on_terrain() {
+        if (!drawing)
+            return;
+        source = Source::terrain;
+        const bool near = u8(terrain, 0x1690);
+        const double unit = near ? 16 : 256;
+        const unsigned number = machine.cpu_register(UC_X86_REG_CX) & 0xff;
+        if (number < 3 || number > 18)
+            return;
+        const auto origin = [&](unsigned whole, unsigned position) {
+            const std::uint32_t eye =
+                u16(terrain, position) | std::uint32_t(u16(terrain, position + 2)) << 16;
+            const std::uint32_t rest = (0u - eye) << (near ? 4 : 0) & 0xffff;
+            return s16(terrain, whole) + rest / 65536.0;
+        };
+        const double x = origin(0x1675, 0x1622), z = origin(0x1679, 0x162a);
+        const auto raw = machine.read(std::uint32_t(machine.cpu_register(UC_X86_REG_DS)) * 16 +
+                                          machine.cpu_register(UC_X86_REG_SI),
+                                      number * 4);
+        std::array<Vec3, 18> v;
+        for (unsigned i = 0; i < number; ++i) {
+            const auto word = [&](unsigned k) {
+                return double(std::int16_t(raw[4 * i + 2 * k] | raw[4 * i + 2 * k + 1] << 8));
+            };
+            v[i] = {(word(0) + x) * unit, -next.height, (word(1) + z) * unit};
+        }
+        add(Primitive::polygon, u8(terrain, 0xb2), {v.data(), number});
+        ++next.stats.terrain;
+    }
+    void on_terrain_end() { source = Source::other; }
+
+    // ---- objects -------------------------------------------------------
+    void on_object_end() { source = Source::other; }
+    void on_solid() {
+        const unsigned ax = machine.cpu_register(UC_X86_REG_AX);
+        object(false, u16(data, 0x1066) + (ax & 0x1fff));
+    }
+    void on_flat() { object(true, machine.cpu_register(UC_X86_REG_DI)); }
+
+    void object(bool flat, unsigned header) {
+        if (!drawing)
+            return;
+        source = Source::object;
+        ++next.stats.objects;
+        Segment segment;
+        const auto memory = bytes(data, 0, 0x10000);
+        std::copy(memory.begin(), memory.end(), segment.data());
+
+        Model model;
+        model.name = "object";
+        model.flat = flat;
+        model.base = segment.u16(0x1066);
+        model.file_base = segment.u16(0x1068);
+        const std::uint16_t stream = machine.cpu_register(UC_X86_REG_SI);
+        model.lods = {{0, std::uint16_t(header), stream}};
+
+        const double scale = std::ldexp(1.0, segment.u8(0x21e) & 15);
+        const auto wide = [&](unsigned o) {
+            return std::int32_t(std::uint32_t(segment.u16(o)) << 16 | segment.u16(o + 2)) / 256.0;
+        };
+        Vec3 position{wide(0x84) + wide(0x206) * scale, wide(0x88) + wide(0x20a) * scale,
+                      wide(0x8c) + wide(0x20e) * scale};
+        if (flat)
+            position = {segment.s16(0x96) + segment.s16(0x200) * scale, wide(0x88),
+                        segment.s16(0x98) + segment.s16(0x204) * scale};
+
+        const unsigned record = segment.u16(0xa4);
+        Rows turn{Row{1, 0, 0}, Row{0, 1, 0}, Row{0, 0, 1}};
+        const bool turns = !flat && segment.u8(header + 7) & 1;
+        if (turns) {
+            turn = rows(vars, record + 0x92, 16384);
+            // 09C8: parts of the player's own aircraft seen from its seat are
+            // placed relative to the eye.
+            if (segment.u8(0x10c8) & 1) {
+                const Vec3 seat{0, double(segment.s16(0x10ac)), double(segment.s16(0x10ae))};
+                const double shrink = std::ldexp(1.0, -(segment.u8(header + 6) & 15));
+                position = times(turn, seat * -shrink);
+            }
+        }
+
+        ModelView look;
+        look.eye = transposed_times(turn, position * -1);
+        look.detail_distance = flat ? 0 : 1;
+        // 0380 and 50FB: doubled for solid objects, scaled by the zoom.
+        const double distance = segment.u16(0x21c) * scale;
+        look.detail_distance =
+            segment.u8(0xb4) ? distance : distance * segment.u16(0x7e) / (flat ? 128 : 64);
+        look.sunlight =
+            transposed_times(turn, {double(segment.s16(0x1128)), double(segment.s16(0x1126)),
+                                    double(segment.s16(0x1124))});
+        look.night = lights_on();
+        look.darkness = 0;
+        const unsigned gear = u8(vars, record + 0x7c);
+        look.gear = gear & 15;
+        look.gear_angle = std::min((gear & 0x70) << 6, 0x1c20u) / 80.0;
+        look.sweep_angle = s16(vars, 0x2bdc) / 80.0;
+        look.hook_angle = std::min((u8(vars, 0x2d7e) & 0x7f) * 1024u, 0xe10u) / 80.0;
+        look.canopy_closed = (gear & 0x70) < 0x60;
+        look.engine_out = u8(vars, record + 2) & 8;
+        look.outside = u8(vars, 0xaf);
+        look.frame = u16(stack, 0x2c86);
+        look.age = s16(vars, 0x2510 + (segment.u16(0xaa) << 5) + 4) >> 2;
+
+        DrawList &list = next.list;
+        const std::size_t first = list.vertices.size(), begin = list.primitives.size();
+        const auto result = decode_model(segment, model, look, 0, {}, list);
+        for (const std::string &p : result.problems)
+            if (problems.size() < 100)
+                problems.push_back(p);
+        for (std::size_t i = first; i < list.vertices.size(); ++i)
+            list.vertices[i] = times(turn, list.vertices[i]) + position;
+        // 03A0: distance bleaches colors by up to four steps.
+        if (segment.u8(0x10da) & 0x10) {
+            const unsigned haze = u8(raster, 0x316c);
+            for (std::size_t i = begin; i < list.primitives.size(); ++i)
+                list.primitives[i].color = std::uint8_t(list.primitives[i].color + haze);
+        }
+    }
+    bool lights_on() const { // 22:00 to 6:00
+        const std::uint32_t time = u16(vars, 0x2ff4) | std::uint32_t(u16(vars, 0x2ff6)) << 16;
+        return time >= 79200 || time < 21600;
+    }
+
+    // ---- everything else, 145C:9E3D-AD45 -------------------------------
+    // Smoke, tracers and the like have no list of their own. They arrive
+    // here transformed to the original's view, from where they can be turned
+    // back. How far away they are is lost when the game has enlarged them.
+    void on_primitive() {
+        if (!drawing || in_sky || source != Source::other)
+            return;
+        const unsigned entry = (std::uint32_t(machine.cpu_register(UC_X86_REG_CS)) * 16 +
+                                machine.cpu_register(UC_X86_REG_IP)) -
+                               address(renderer, 0);
+        const int ds = int(machine.cpu_register(UC_X86_REG_DS)) - int(base / 16) + vars;
+        const auto back = [&](double x, double y, double z) {
+            return transposed_times(
+                camera, {x / original_scale[0], y / original_scale[1], z / original_scale[2]});
+        };
+        const auto stored = [&](unsigned o) {
+            return back(s16(ds, o), s16(ds, o + 2), s16(ds, o + 4));
+        };
+        const unsigned color = u8(ds, 0xb2) + u8(raster, 0x316c);
+        ++next.stats.other;
+        if (entry == 0xad45) {
+            const int number = s16(ds, 0x41a);
+            if (number < 3 || number > 40)
+                return;
+            std::vector<Vec3> v;
+            for (int i = 0; i < number; ++i)
+                v.push_back(stored(unsigned(0x41c + 6 * i)));
+            add(Primitive::polygon, color, v);
+        } else if (entry == 0xa09b || entry == 0xa1c1) {
+            const Vec3 v[] = {stored(0x282), stored(0x288)};
+            add(Primitive::line, color, v);
+        } else {
+            const auto reg = [&](int id) { return double(std::int16_t(machine.cpu_register(id))); };
+            const double z = reg(UC_X86_REG_DX);
+            const Vec3 v[] = {back(reg(UC_X86_REG_AX), reg(UC_X86_REG_BX), z)};
+            if (z <= 0)
+                return;
+            // 9EFA has the radius in pixels in DI.
+            if (entry == 0x9efa)
+                add(Primitive::disc, color, v, reg(UC_X86_REG_DI) * z / original_scale[0] / 160);
+            else
+                add(Primitive::point, color, v, entry == 0x9f96 ? 2 : 1);
+        }
+    }
+};
+
+SceneCapture::SceneCapture(Machine &machine) : impl_(std::make_unique<Impl>(machine)) {}
+SceneCapture::~SceneCapture() {
+    if (impl_->base)
+        impl_->machine.clear_watches();
+}
+
+void SceneCapture::update() {
+    Impl &s = *impl_;
+    if (s.base == s.machine.simulator_data())
+        return;
+    if (s.base) {
+        s.machine.clear_watches();
+        s.machine.vga().drawing_world(false);
+        s.scenes = {};
+        s.drawing = s.precise_known = false;
+    }
+    s.base = s.machine.simulator_data();
+    if (!s.base)
+        return;
+    // Only this build has the renderer at these places.
+    const auto code = s.bytes(renderer, 0x0470, 4);
+    if (code == std::vector<std::uint8_t>{0x25, 0xff, 0x1f, 0x8b})
+        s.install();
+}
+
+const Scene *SceneCapture::shown() const {
+    const Impl &s = *impl_;
+    if (!s.base || s.machine.vga().mode() != 0x13)
+        return nullptr;
+    const auto start = s.machine.vga().start_address();
+    for (const Scene &scene : s.scenes)
+        if (scene.valid && scene.page == start)
+            return &scene;
+    return nullptr;
+}
+
+std::vector<std::string> SceneCapture::take_problems() { return std::move(impl_->problems); }
+
+} // namespace jf2

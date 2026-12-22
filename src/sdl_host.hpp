@@ -9,9 +9,11 @@
 
 namespace jf2 {
 class Machine;
+struct Scene;
 
 struct HostOptions {
     bool fullscreen = false, mute = false, square_pixels = false;
+    bool native = false, gles = false, stereo = false; // see GlPresenter
     std::string joystick; // part of a name, "none", or empty for the default
 };
 
@@ -24,7 +26,8 @@ class SdlHost {
     SdlHost(const SdlHost &) = delete;
     SdlHost &operator=(const SdlHost &) = delete;
     bool poll(Machine &machine); // false when the user closed the window
-    void present(Machine &machine, std::span<const std::int16_t> audio);
+    // The scene, if there is one, needs HostOptions::native.
+    void present(Machine &machine, std::span<const std::int16_t> audio, const Scene *scene);
 
   private:
     struct Impl;

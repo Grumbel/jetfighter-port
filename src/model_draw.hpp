@@ -50,14 +50,19 @@ struct DrawList {
 // What a model's drawing program asks about the outside world.
 struct ModelView {
     Vec3 eye; // relative to the model's origin
-    // Distance to compare with level of detail thresholds, in units. The
-    // zoomed views of the game scale it. Negative: the eye's distance.
+    // What to compare with the thresholds of levels and distance bands.
+    // Negative: as in an unzoomed view, an eighth of the eye's distance for
+    // solid objects and a sixteenth for those on the ground.
     double detail_distance = -1;
     Vec3 sunlight{0.5, -0.7, 0.5}; // the direction it travels in
     double darkness = 0;           // 0 day .. 1 night
     bool night = false;            // runway and window lights
     unsigned gear = 0;             // 0 .. 6, position of gear and flaps
     unsigned frame = 0;            // animation counter, 18.2 per second
+    int age = -1;                  // of an explosion; negative: take frame
+    // Moving parts of aircraft, in degrees.
+    double gear_angle = 0, sweep_angle = 0, hook_angle = 0;
+    bool canopy_closed = true, engine_out = false, outside = false;
 };
 
 struct DecodeResult {
@@ -66,6 +71,7 @@ struct DecodeResult {
 };
 
 int select_lod(const Model &model, double detail_distance); // -1: too far away
+double detail_distance(const Model &model, const ModelView &view);
 std::string lod_info(const Segment &segment, const Model &model, unsigned lod);
 
 // Appends the model to list, moved by position. lod -1 selects by distance;

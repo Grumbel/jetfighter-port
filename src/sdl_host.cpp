@@ -3,6 +3,7 @@
 
 #include "sdl_host.hpp"
 #include "gamepad.hpp"
+#include "gl_presenter.hpp"
 #include "machine.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -163,6 +164,7 @@ struct SdlHost::Impl {
     SDL_Window *window = nullptr;
     SDL_Renderer *renderer = nullptr;
     SDL_Texture *texture = nullptr;
+    std::unique_ptr<GlPresenter> native; // in place of the two above
     SDL_AudioStream *audio = nullptr;
     SDL_Joystick *joystick = nullptr;
     SDL_Gamepad *gamepad = nullptr; // set as well when it is a known gamepad
@@ -255,7 +257,10 @@ struct SdlHost::Impl {
         SDL_DestroyAudioStream(audio);
         SDL_DestroyTexture(texture);
         SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(window);
+        if (native)
+            native.reset(); // owns the window
+        else
+            SDL_DestroyWindow(window);
         SDL_Quit();
     }
 };
@@ -268,10 +273,21 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     impl_->square = options.square_pixels;
     impl_->joystick_name = options.joystick;
     impl_->fullscreen = options.fullscreen;
-    checked(SDL_CreateWindowAndRenderer("JetFighter II", 960, options.square_pixels ? 600 : 720,
-                                        SDL_WINDOW_RESIZABLE |
-                                            (options.fullscreen ? SDL_WINDOW_FULLSCREEN : 0),
-                                        &impl_->window, &impl_->renderer));
+    if (options.native) {
+        GlPresenterOptions gl;
+        gl.gles = options.gles;
+        gl.stereo = options.stereo;
+        gl.fullscreen = options.fullscreen;
+        gl.square_pixels = options.square_pixels;
+        gl.width = options.stereo ? 1600 : 960;
+        gl.height = options.square_pixels || options.stereo ? 600 : 720;
+        impl_->native = std::make_unique<GlPresenter>(gl);
+        impl_->window = impl_->native->window();
+    } else
+        checked(SDL_CreateWindowAndRenderer("JetFighter II", 960, options.square_pixels ? 600 : 720,
+                                            SDL_WINDOW_RESIZABLE |
+                                                (options.fullscreen ? SDL_WINDOW_FULLSCREEN : 0),
+                                            &impl_->window, &impl_->renderer));
     if (options.mute)
         return;
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, sample_rate};
@@ -322,6 +338,18 @@ bool SdlHost::poll(Machine &machine) {
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP: {
+            if (s.native) {
+                const bool moved = event.type == SDL_EVENT_MOUSE_MOTION;
+                float x = moved ? event.motion.x : event.button.x;
+                float y = moved ? event.motion.y : event.button.y;
+                s.native->locate(x, y);
+                machine.move_mouse(x, y);
+                if (!moved && event.button.button <= 3) {
+                    constexpr unsigned index[]{0, 0, 2, 1};
+                    machine.mouse_button(index[event.button.button], event.button.down);
+                }
+                break;
+            }
             if (!s.width)
                 break;
             SDL_ConvertEventToRenderCoordinates(s.renderer, &event);
@@ -356,8 +384,15 @@ bool SdlHost::poll(Machine &machine) {
     return true;
 }
 
-void SdlHost::present(Machine &machine, std::span<const std::int16_t> audio) {
+void SdlHost::present(Machine &machine, std::span<const std::int16_t> audio, const Scene *scene) {
     auto &s = *impl_;
+    if (s.native) {
+        s.native->draw(machine, scene);
+        s.native->swap();
+        if (s.audio && !audio.empty())
+            s.play(audio);
+        return;
+    }
     const auto image = machine.pixels();
     if (!s.texture || s.width != machine.width() || s.height != machine.height()) {
         SDL_DestroyTexture(s.texture);

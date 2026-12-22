@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <ctime>
 #include <deque>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <span>
@@ -86,10 +88,22 @@ class Machine {
     int width() const { return vga_.width(); }
     int height() const { return vga_.height(); }
     unsigned video_mode() const { return vga_.mode(); }
+    // For each of the pixels: 1 if it shows the simulator's 3D view.
+    std::vector<std::uint8_t> world_mask() const { return vga_.world_mask(); }
     std::vector<std::int16_t> take_audio(); // 48 kHz interleaved stereo
 
     std::vector<std::uint8_t> read(std::uint32_t address, std::size_t size) const;
     std::string describe_cpu() const;
+
+    // For looking into the simulator while it runs. The address of its data
+    // segment is 0 while it does not.
+    std::uint32_t simulator_data() const { return simulator_data_; }
+    // Calls back just before the instruction at a linear address runs. Not
+    // to be used from within a callback.
+    void watch(std::uint32_t address, std::function<void()> callback);
+    void clear_watches();
+    std::uint16_t cpu_register(int unicorn_id) const { return reg(unicorn_id); }
+    Vga &vga() { return vga_; }
 
   private:
     // cpu and hardware, machine.cpp
@@ -184,6 +198,12 @@ class Machine {
     std::uint16_t take_bios_key();
     std::tm guest_time() const;
 
+    struct Watch {
+        Machine *machine;
+        std::function<void()> callback;
+        uc_hook hook;
+    };
+    std::vector<std::unique_ptr<Watch>> watches_;
     uc_engine *uc_ = nullptr;
     Drive &drive_;
     Config config_;

@@ -48,6 +48,11 @@ class GlView {
     void draw(int x, int y, int width, int height, const Mat4 &view_projection,
               const Options &options);
 
+    // A picture over what was drawn, in XRGB8888. Where hole is not 0, what
+    // is below stays visible.
+    void draw_picture(int x, int y, int width, int height, std::span<const std::uint32_t> pixels,
+                      std::span<const std::uint8_t> hole, int columns, int rows);
+
     // The rectangle's pixels, top row first.
     std::vector<std::uint32_t> read_pixels(int width, int height);
 
@@ -63,9 +68,13 @@ class GlView {
         int first, count;
     };
     void add(unsigned mode, std::span<const Vertex> vertices);
+    unsigned link(const char *vertex, const char *fragment,
+                  std::span<const char *const> attributes);
     Gl *gl_;
     bool gles_;
     unsigned program_ = 0, buffer_ = 0, array_ = 0;
+    unsigned picture_program_ = 0, texture_ = 0;
+    std::vector<std::uint8_t> texels_;
     int u_matrix_ = -1, u_point_ = -1, u_bias_ = -1;
     std::array<std::array<std::uint8_t, 3>, 256> palette_{};
     std::vector<Vertex> vertices_;

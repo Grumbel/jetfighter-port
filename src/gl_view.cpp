@@ -22,6 +22,10 @@ constexpr unsigned GL_ARRAY_BUFFER = 0x8892, GL_STREAM_DRAW = 0x88e0;
 constexpr unsigned GL_FRAGMENT_SHADER = 0x8b30, GL_VERTEX_SHADER = 0x8b31;
 constexpr unsigned GL_COMPILE_STATUS = 0x8b81, GL_LINK_STATUS = 0x8b82;
 constexpr unsigned GL_PROGRAM_POINT_SIZE = 0x8642;
+constexpr unsigned GL_TRIANGLE_STRIP = 5, GL_TEXTURE_2D = 0xde1, GL_NEAREST = 0x2600;
+constexpr unsigned GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801;
+constexpr unsigned GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803;
+constexpr unsigned GL_CLAMP_TO_EDGE = 0x812f, GL_TEXTURE0 = 0x84c0;
 
 const char *vertex_source = R"(
 IN vec3 a_position;
@@ -42,6 +46,24 @@ void main() {
 const char *fragment_source = R"(
 IN vec4 v_color;
 void main() { COLOR = v_color; }
+)";
+const char *picture_vertex_source = R"(
+IN vec2 a_position;
+OUT vec2 v_place;
+void main() {
+    v_place = vec2(a_position.x + 1.0, 1.0 - a_position.y) * 0.5;
+    gl_Position = vec4(a_position, 0.0, 1.0);
+}
+)";
+const char *picture_fragment_source = R"(
+IN vec2 v_place;
+uniform sampler2D u_picture;
+void main() {
+    vec4 color = SAMPLE(u_picture, v_place);
+    if (color.a < 0.5)
+        discard;
+    COLOR = color;
+}
 )";
 } // namespace
 
@@ -79,6 +101,13 @@ struct GlView::Gl {
     F(void, EnableVertexAttribArray, unsigned)                                                     \
     F(void, VertexAttribPointer, unsigned, int, unsigned, unsigned char, int, const void *)        \
     F(void, DrawArrays, unsigned, int, int)                                                        \
+    F(void, DisableVertexAttribArray, unsigned)                                                    \
+    F(void, GenTextures, int, unsigned *)                                                          \
+    F(void, DeleteTextures, int, const unsigned *)                                                 \
+    F(void, ActiveTexture, unsigned)                                                               \
+    F(void, BindTexture, unsigned, unsigned)                                                       \
+    F(void, TexParameteri, unsigned, unsigned, int)                                                \
+    F(void, TexImage2D, unsigned, int, int, int, int, int, unsigned, unsigned, const void *)       \
     F(void, ReadPixels, int, int, int, int, unsigned, unsigned, void *)
 #define JF2_GL_CORE_FUNCTIONS(F)                                                                   \
     F(void, GenVertexArrays, int, unsigned *)                                                      \
@@ -117,28 +146,36 @@ struct GlView::Gl {
     }
 };
 
-GlView::GlView(GlLoader loader, bool gles) : gl_(new Gl(loader, gles)), gles_(gles) {
+unsigned GlView::link(const char *vertex_text, const char *fragment_text,
+                      std::span<const char *const> attributes) {
     const std::string core = "#version 330 core\n", es = "#version 100\n";
-    const std::string vertex = gles ? es + "#define IN attribute\n#define OUT varying\n"
-                                    : core + "#define IN in\n#define OUT out\n";
+    const std::string vertex = gles_ ? es + "#define IN attribute\n#define OUT varying\n"
+                                     : core + "#define IN in\n#define OUT out\n";
     const std::string fragment =
-        gles ? es + "precision mediump float;\n#define IN varying\n#define COLOR gl_FragColor\n"
-             : core + "#define IN in\nout vec4 COLOR;\n";
-    const unsigned v = gl_->compile(GL_VERTEX_SHADER, vertex + vertex_source);
-    const unsigned f = gl_->compile(GL_FRAGMENT_SHADER, fragment + fragment_source);
-    program_ = gl_->CreateProgram();
-    gl_->AttachShader(program_, v);
-    gl_->AttachShader(program_, f);
-    const char *attributes[] = {"a_position", "a_size", "a_color", "a_order"};
-    for (unsigned i = 0; i < 4; ++i)
-        gl_->BindAttribLocation(program_, i, attributes[i]);
-    gl_->LinkProgram(program_);
+        gles_ ? es + "precision mediump float;\n#define IN varying\n#define COLOR gl_FragColor\n"
+                     "#define SAMPLE texture2D\n"
+              : core + "#define IN in\n#define SAMPLE texture\nout vec4 COLOR;\n";
+    const unsigned v = gl_->compile(GL_VERTEX_SHADER, vertex + vertex_text);
+    const unsigned f = gl_->compile(GL_FRAGMENT_SHADER, fragment + fragment_text);
+    const unsigned program = gl_->CreateProgram();
+    gl_->AttachShader(program, v);
+    gl_->AttachShader(program, f);
+    for (unsigned i = 0; i < attributes.size(); ++i)
+        gl_->BindAttribLocation(program, i, attributes[i]);
+    gl_->LinkProgram(program);
     int ok = 0;
-    gl_->GetProgramiv(program_, GL_LINK_STATUS, &ok);
+    gl_->GetProgramiv(program, GL_LINK_STATUS, &ok);
     if (!ok)
         throw std::runtime_error("shader program does not link");
     gl_->DeleteShader(v);
     gl_->DeleteShader(f);
+    return program;
+}
+
+GlView::GlView(GlLoader loader, bool gles) : gl_(new Gl(loader, gles)), gles_(gles) {
+    const char *const attributes[] = {"a_position", "a_size", "a_color", "a_order"};
+    program_ = link(vertex_source, fragment_source, attributes);
+    picture_program_ = link(picture_vertex_source, picture_fragment_source, {attributes, 1});
     u_matrix_ = gl_->GetUniformLocation(program_, "u_matrix");
     u_point_ = gl_->GetUniformLocation(program_, "u_point");
     u_bias_ = gl_->GetUniformLocation(program_, "u_bias");
@@ -148,6 +185,12 @@ GlView::GlView(GlLoader loader, bool gles) : gl_(new Gl(loader, gles)), gles_(gl
         gl_->Enable(GL_PROGRAM_POINT_SIZE);
     }
     gl_->GenBuffers(1, &buffer_);
+    gl_->GenTextures(1, &texture_);
+    gl_->BindTexture(GL_TEXTURE_2D, texture_);
+    gl_->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl_->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    gl_->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl_->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
 GlView::~GlView() {
@@ -155,6 +198,8 @@ GlView::~GlView() {
     if (!gles_)
         gl_->DeleteVertexArrays(1, &array_);
     gl_->DeleteProgram(program_);
+    gl_->DeleteProgram(picture_program_);
+    gl_->DeleteTextures(1, &texture_);
     delete gl_;
 }
 
@@ -264,6 +309,41 @@ void GlView::draw(int x, int y, int width, int height, const Mat4 &matrix, const
     attribute(3, 1, GL_FLOAT, false, offsetof(Vertex, order));
     for (const Batch &batch : batches_)
         gl_->DrawArrays(batch.mode, batch.first, batch.count);
+}
+
+void GlView::draw_picture(int x, int y, int width, int height,
+                          std::span<const std::uint32_t> pixels, std::span<const std::uint8_t> hole,
+                          int columns, int rows) {
+    const std::size_t count = std::size_t(columns) * std::size_t(rows);
+    if (pixels.size() < count || (!hole.empty() && hole.size() < count))
+        throw std::invalid_argument("the picture is too small");
+    texels_.resize(count * 4);
+    for (std::size_t i = 0; i < count; ++i) {
+        texels_[4 * i] = std::uint8_t(pixels[i] >> 16);
+        texels_[4 * i + 1] = std::uint8_t(pixels[i] >> 8);
+        texels_[4 * i + 2] = std::uint8_t(pixels[i]);
+        texels_[4 * i + 3] = !hole.empty() && hole[i] ? 0 : 255;
+    }
+    gl_->Viewport(x, y, width, height);
+    gl_->Enable(GL_SCISSOR_TEST);
+    gl_->Scissor(x, y, width, height);
+    gl_->Disable(GL_DEPTH_TEST);
+    gl_->UseProgram(picture_program_); // its sampler is at texture unit 0
+    gl_->ActiveTexture(GL_TEXTURE0);
+    gl_->BindTexture(GL_TEXTURE_2D, texture_);
+    gl_->TexImage2D(GL_TEXTURE_2D, 0, int(GL_RGBA), columns, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                    texels_.data());
+    if (!gles_)
+        gl_->BindVertexArray(array_);
+    static constexpr float corners[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    gl_->BindBuffer(GL_ARRAY_BUFFER, buffer_);
+    gl_->BufferData(GL_ARRAY_BUFFER, sizeof corners, corners, GL_STREAM_DRAW);
+    gl_->EnableVertexAttribArray(0);
+    gl_->VertexAttribPointer(0, 2, GL_FLOAT, 0, 0, nullptr);
+    for (unsigned i = 1; i < 4; ++i)
+        gl_->DisableVertexAttribArray(i);
+    gl_->DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    batches_.clear(); // the buffer no longer holds them
 }
 
 std::vector<std::uint32_t> GlView::read_pixels(int width, int height) {

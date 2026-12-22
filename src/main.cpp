@@ -4,8 +4,11 @@
 #include "gamepad.hpp"
 #include "machine.hpp"
 #include "png.hpp"
+#include "scene_capture.hpp"
 #ifdef JF2_SDL
+#include "gl_presenter.hpp"
 #include "sdl_host.hpp"
+#include <SDL3/SDL.h>
 #endif
 #include <algorithm>
 #include <charconv>
@@ -33,6 +36,10 @@ the BIOS and the PC hardware replaced by SDL3.
   --cycles N            instructions per millisecond (default 12000)
   --state-dir DIR       where the game's own writes go
                         (default $XDG_STATE_HOME/jetfighter-port)
+  --native              draw the 3D view with OpenGL 3.3 at the window's
+                        resolution instead of showing the original's
+  --gles                the same with OpenGL ES 2.0
+  --stereo              the same for two eyes, side by side
   --fullscreen          start in full screen (Alt+Enter toggles)
   --square-pixels       do not stretch 320x200 to 4:3
   --mute                no sound
@@ -48,6 +55,8 @@ Diagnostics:
   --pad MS:STATE        from MS on, hold a gamepad in STATE: buttons and axes in
                         percent joined by +, as in rb+up+lx=-50, or "none"
   --screenshot MS:FILE  write a PNG
+  --native-shot MS:FILE write a PNG of what --native shows
+  --scene-stats         report on the scenes behind --native at the end
   --dump MS:FILE        write the 640K of conventional memory
   --wav FILE            record the sound output
   --trace               log DOS calls to stderr
@@ -60,8 +69,9 @@ struct Options {
     unsigned cycles = 12000;
     std::uint64_t run_ms = 0;
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
+    bool native = false, gles = false, stereo = false, scene_stats = false;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
-    std::multimap<std::uint64_t, std::string> screenshots, dumps;
+    std::multimap<std::uint64_t, std::string> screenshots, native_shots, dumps;
     std::multimap<std::uint64_t, jf2::Joystick> sticks;
     std::multimap<std::uint64_t, jf2::PadState> pads;
 };
@@ -140,6 +150,16 @@ Options parse(int argc, char **argv) {
             options.state = value();
         else if (arg == "--fullscreen")
             options.fullscreen = true;
+        else if (arg == "--native")
+            options.native = true;
+        else if (arg == "--gles")
+            options.native = options.gles = true;
+        else if (arg == "--stereo")
+            options.native = options.stereo = true;
+        else if (arg == "--scene-stats")
+            options.scene_stats = true;
+        else if (arg == "--native-shot")
+            options.native_shots.insert(timed(value()));
         else if (arg == "--square-pixels")
             options.square = true;
         else if (arg == "--mute")
@@ -256,21 +276,48 @@ int run(Options options) {
     std::unique_ptr<jf2::SdlHost> host;
     if (!options.headless)
         host = std::make_unique<jf2::SdlHost>(
-            jf2::HostOptions{options.fullscreen, options.mute, options.square, options.joystick});
+            jf2::HostOptions{options.fullscreen, options.mute, options.square, options.native,
+                             options.gles, options.stereo, options.joystick});
+    struct Video { // for pictures without a window
+        Video() {
+            if (!SDL_Init(SDL_INIT_VIDEO))
+                throw std::runtime_error(SDL_GetError());
+        }
+        ~Video() { SDL_Quit(); }
+    };
+    std::optional<Video> video;
+    std::unique_ptr<jf2::GlPresenter> offscreen;
+    if (!options.native_shots.empty()) {
+        if (!host)
+            video.emplace();
+        jf2::GlPresenterOptions gl;
+        gl.gles = options.gles;
+        gl.stereo = options.stereo;
+        gl.hidden = true;
+        gl.square_pixels = options.square;
+        gl.width = options.stereo ? 1920 : 960;
+        gl.height = options.square ? 600 : 720;
+        offscreen = std::make_unique<jf2::GlPresenter>(gl);
+    }
 #else
     if (!options.headless)
         throw std::runtime_error("built without SDL3; only --headless is available");
 #endif
     machine.start(options.program, options.arguments);
+    std::optional<jf2::SceneCapture> capture;
+    if (options.native || options.scene_stats || !options.native_shots.empty())
+        capture.emplace(machine);
+    std::uint64_t scenes = 0, last_scene = 0, imprecise = 0;
 
     jf2::Gamepad scripted;
     std::optional<jf2::PadState> pad;
     std::vector<std::int16_t> recording;
     using Clock = std::chrono::steady_clock;
     auto origin = Clock::now();
-    const std::uint64_t end = options.run_ms ? options.run_ms * 1000 : ~0ull;
+    // The machine's clock is coarser than a microsecond and may stop one short.
+    const std::uint64_t end = options.run_ms ? options.run_ms * 1000 - 1 : ~0ull;
     std::uint64_t frame = 0;
-    while (!machine.exited() && machine.now_us() < end) {
+    while (!machine.exited() && machine.now_us() + 1 < end) {
 #ifdef JF2_SDL
         if (host && !host->poll(machine))
             break;
@@ -297,6 +344,16 @@ int run(Options options) {
                                                  unsigned(machine.height()), machine.pixels()));
                 path.clear();
             }
+#ifdef JF2_SDL
+        for (auto &[at, path] : options.native_shots)
+            if (at <= now && !path.empty()) {
+                int width = 0, height = 0;
+                offscreen->draw(machine, capture->shown());
+                const auto picture = offscreen->pixels(width, height);
+                write_file(path, jf2::encode_png(unsigned(width), unsigned(height), picture));
+                path.clear();
+            }
+#endif
         for (auto &[at, path] : options.dumps)
             if (at <= now && !path.empty()) {
                 write_file(path, machine.read(0, 0xa0000));
@@ -308,12 +365,25 @@ int run(Options options) {
         // is when a frame is complete for guests that draw in the blank.
         const auto target = ++frame * jf2::Vga::frame_us + jf2::Vga::frame_us * 400 / 449;
         machine.run_until(std::min<std::uint64_t>(target, end));
+        if (capture)
+            capture->update();
+        const jf2::Scene *scene = capture ? capture->shown() : nullptr;
+        if (options.scene_stats && scene && scene->number != last_scene) {
+            last_scene = scene->number;
+            imprecise += scene->stats.camera_error >= 0.03;
+            if (scenes++ % 50 == 0)
+                std::cerr << "scene " << scene->number << " at " << machine.now_us() / 1000
+                          << " ms: " << scene->stats.objects << " objects, " << scene->stats.terrain
+                          << " terrain polygons, " << scene->stats.other << " others, "
+                          << scene->list.primitives.size() << " primitives, camera error "
+                          << scene->stats.camera_error << '\n';
+        }
         const auto audio = machine.take_audio();
         if (!options.wav.empty())
             recording.insert(recording.end(), audio.begin(), audio.end());
 #ifdef JF2_SDL
         if (host) {
-            host->present(machine, audio);
+            host->present(machine, audio, scene);
             const auto due = origin + std::chrono::microseconds(machine.now_us());
             if (Clock::now() < due)
                 std::this_thread::sleep_until(due);
@@ -321,6 +391,11 @@ int run(Options options) {
                 origin = Clock::now() - std::chrono::microseconds(machine.now_us());
         }
 #endif
+    }
+    if (options.scene_stats) {
+        std::cerr << scenes << " scenes, " << imprecise << " without a precise camera\n";
+        for (const std::string &problem : capture->take_problems())
+            std::cerr << "problem: " << problem << '\n';
     }
     if (!options.wav.empty())
         write_wav(options.wav, recording);
