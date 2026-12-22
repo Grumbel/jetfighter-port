@@ -137,6 +137,7 @@ int fly(const char *game, const std::string &name) {
     std::filesystem::create_directories(state);
     Totals totals;
     bool shown_before = false, shown_at_end = false;
+    unsigned lost = 0; // moments with a flight on display but no scene for it
     std::vector<std::string> problems;
     {
         Drive drive(game, state);
@@ -170,6 +171,7 @@ int fly(const char *game, const std::string &name) {
             const Scene *scene = capture.shown();
             shown_at_end = scene != nullptr;
             shown_before |= shown_at_end;
+            lost += shown_before && !shown_at_end;
             if (scene && t >= settled && scene->number >= seen + 5) {
                 seen = scene->number;
                 compare(*scene, totals);
@@ -187,10 +189,12 @@ int fly(const char *game, const std::string &name) {
     for (const auto &[key, count] : totals.extra_of)
         std::printf("extra: model %04x header %04x color %02x: %u\n", key[0], key[1], key[2],
                     count);
+    if (!flight.map && lost)
+        std::printf("no scene for the picture on display at %u moments\n", lost);
     if (flight.map)
         return !shown_before || shown_at_end || !problems.empty();
     return !problems.empty() || totals.scenes < 3 || totals.compared < 200 || totals.missing ||
-           totals.extra;
+           totals.extra || lost;
 }
 
 } // namespace

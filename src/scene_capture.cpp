@@ -46,7 +46,9 @@ struct SceneCapture::Impl {
     const bool &record_original;
     std::uint32_t base = 0; // the variables, 0: nothing is watched
     Scene next;
-    std::array<Scene, 2> scenes; // of the two display pages
+    // The game draws in turn to pages 0000, 4000 and 8000 and may be done with
+    // the next picture while the one before is still on display.
+    std::array<Scene, 4> scenes;
     std::uint64_t count = 0;
     Rows camera{}, precise{};
     std::array<double, 3> original_scale{1, 1, 1}; // of the view matrix
@@ -175,11 +177,7 @@ struct SceneCapture::Impl {
         drawing = false;
         next.number = ++count;
         next.page = u16(raster, 0x30dc);
-        Scene &slot = next.page == scenes[0].page ? scenes[0] : scenes[1];
-        std::swap(slot, next);
-        // Keep both pages apart whichever comes first.
-        if (scenes[0].page == scenes[1].page)
-            (&slot == &scenes[0] ? scenes[1] : scenes[0]).valid = false;
+        std::swap(scenes[next.page >> 14], next);
     }
     void add(Primitive::Kind kind, unsigned color, std::span<const Vec3> vertices,
              double size = 1) {
