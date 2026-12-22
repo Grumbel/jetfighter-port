@@ -16,8 +16,8 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <vector>
 #include <unicorn/unicorn.h>
+#include <vector>
 
 namespace jf2 {
 

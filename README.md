@@ -5,17 +5,60 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # JetFighter II
 
-Reverse engineering workspace for Velocity's *JetFighter II: Advanced
-Tactical Fighter*. A Nix flake unpacks a local copy of the game and runs
-it in DOSBox-X. The game files are not part of this repository and are
-never copied into the Nix store.
+Linux port of Velocity's *JetFighter II: Advanced Tactical Fighter*, in
+its first stage: `jetfighter-port` runs the original program files on an
+emulated CPU (Unicorn), with DOS, the BIOS and the PC hardware replaced
+by host code and SDL3. No part of the game itself is native code yet.
+
+The Nix flake also unpacks a local copy of the game and can run it in
+DOSBox-X for comparison. The game files are not part of this repository
+and are never copied into the Nix store.
 
 Two distributions are supported. The 1996 hard-disk package **v 1.05wp**
 is the one that reaches the cockpit. The 1991 floppy set reaches the
 menus, and Instant Flight on those disks returns to the main menu. The
 notes on both builds are in [docs/findings.md](docs/findings.md).
 
-## Run
+## Run the port
+
+The port takes an unpacked v1.05wp directory. Unpack it once, then start:
+
+```sh
+nix run . -- --install-only
+nix run .#port -- local/jf2-105
+```
+
+| Option | Effect |
+| --- | --- |
+| `--instant` | Select Instant Flight from the main menu |
+| `--fullscreen` | Start fullscreen; Alt+Enter toggles it |
+| `--square-pixels` | 16:10 picture instead of the original 4:3 |
+| `--cycles N` | Emulated speed in instructions per millisecond, default 12000 |
+| `--state-dir DIR` | Where the game's writes go |
+| `--mute` | No sound |
+
+The game directory is only read. Files the game writes, such as
+`ROSTER.DAT`, go to `$XDG_STATE_HOME/jetfighter-port` (by default
+`~/.local/state/jetfighter-port`) and take precedence over the originals.
+
+The game's own keys are listed in its `NOTES.TXT`: the numeric keypad
+steers, `1` to `0` set the throttle, `Esc` opens the in-flight menu.
+Mouse, joystick, PC speaker and AdLib are emulated. Sound Blaster is not.
+
+For scripted runs without a display, `--headless --run-ms MS` takes timed
+`--key`, `--screenshot`, `--wav`, `--dump` and `--trace` options; see
+`--help`. Build from source inside `nix develop`:
+
+```sh
+cmake -S . -B build && cmake --build build
+ctest --test-dir build
+```
+
+`src/machine.cpp` is the CPU, ports and interrupts, `src/bios.cpp` and
+`src/dos.cpp` the services, `src/vga.cpp` the display, `src/sdl_host.cpp`
+the window, sound and input.
+
+## Run in DOSBox-X
 
 From this directory, with the v1.05wp tree at
 `../JetFighter-II-Advanced-Tactical-Fighter_DOS_EN/jetfighter-ii/`

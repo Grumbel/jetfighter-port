@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 {
-  description = "JetFighter II reverse engineering tools";
+  description = "JetFighter II port and reverse engineering tools";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -92,6 +92,8 @@
           extractShr = self.packages.${system}.extractShr;
         in {
           jetfighter = launcher;
+          # Building the port also runs its machine tests.
+          port = self.packages.${system}.port;
           help = pkgs.runCommand "jetfighter-help" {
             nativeBuildInputs = [ launcher ];
           } ''
@@ -148,6 +150,8 @@
                   printf '%s\n' \
                     'JetFighter II' \
                     '=============' \
+                    '  cmake -S . -B build && cmake --build build && ctest --test-dir build' \
+                    '  build/jetfighter-port local/jf2-105' \
                     '  jetfighter                       v1.05wp in DOSBox-X when _f2.shr is present' \
                     '  jetfighter --instant             VGA, then Instant Flight' \
                     '  jetfighter --source floppy       1991 disk images' \

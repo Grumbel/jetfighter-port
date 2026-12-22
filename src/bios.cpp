@@ -62,8 +62,8 @@ void Machine::set_cursor(unsigned column, unsigned row, unsigned page) {
 void Machine::put_character(std::uint8_t character, std::optional<std::uint8_t> attribute,
                             unsigned column, unsigned row, unsigned page) {
     if (vga_.text_mode()) {
-        const auto at = text_base + ((page * vga_.page_size() +
-                                      (row * vga_.columns() + column) * 2) & 0x7fff);
+        const auto at =
+            text_base + ((page * vga_.page_size() + (row * vga_.columns() + column) * 2) & 0x7fff);
         poke8(at, character);
         if (attribute)
             poke8(at + 1, *attribute);
@@ -499,13 +499,27 @@ void Machine::bios_keyboard() {
     auto flags = peek8(0x417);
     unsigned held = 0, toggle = 0;
     switch (scan) {
-    case 0x36: held = 1; break;
-    case 0x2a: held = 2; break;
-    case 0x1d: held = 4; break;
-    case 0x38: held = 8; break;
-    case 0x46: toggle = 0x10; break;
-    case 0x45: toggle = 0x20; break;
-    case 0x3a: toggle = 0x40; break;
+    case 0x36:
+        held = 1;
+        break;
+    case 0x2a:
+        held = 2;
+        break;
+    case 0x1d:
+        held = 4;
+        break;
+    case 0x38:
+        held = 8;
+        break;
+    case 0x46:
+        toggle = 0x10;
+        break;
+    case 0x45:
+        toggle = 0x20;
+        break;
+    case 0x3a:
+        toggle = 0x40;
+        break;
     }
     if (held) {
         if (!(extended && held < 4)) // fake shifts around extended keys
@@ -632,7 +646,14 @@ void Machine::int33() {
         reg(UC_X86_REG_CX, std::uint16_t(std::exchange(mouse_.motion_x, 0)));
         reg(UC_X86_REG_DX, std::uint16_t(std::exchange(mouse_.motion_y, 0)));
         break;
-    case 0x09: case 0x0a: case 0x0f: case 0x10: case 0x13: case 0x1a: case 0x1c: case 0x1d:
+    case 0x09:
+    case 0x0a:
+    case 0x0f:
+    case 0x10:
+    case 0x13:
+    case 0x1a:
+    case 0x1c:
+    case 0x1d:
         break; // cursor shapes and speeds
     default:
         log_once("unhandled mouse service");

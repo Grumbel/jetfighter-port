@@ -15,8 +15,8 @@ namespace {
 // do not depend on address wrap-around. MCBs live in guest memory.
 constexpr std::uint16_t arena = 0x1000, arena_end = 0xa000;
 constexpr std::array<int, 14> saved_registers{
-    UC_X86_REG_AX, UC_X86_REG_BX, UC_X86_REG_CX, UC_X86_REG_DX, UC_X86_REG_SI,
-    UC_X86_REG_DI, UC_X86_REG_BP, UC_X86_REG_SP, UC_X86_REG_DS, UC_X86_REG_ES,
+    UC_X86_REG_AX, UC_X86_REG_BX, UC_X86_REG_CX, UC_X86_REG_DX,   UC_X86_REG_SI,
+    UC_X86_REG_DI, UC_X86_REG_BP, UC_X86_REG_SP, UC_X86_REG_DS,   UC_X86_REG_ES,
     UC_X86_REG_SS, UC_X86_REG_CS, UC_X86_REG_IP, UC_X86_REG_FLAGS};
 
 std::uint16_t word(std::span<const std::uint8_t> data, std::size_t offset) {
@@ -67,8 +67,7 @@ std::uint16_t Machine::allocate(std::uint16_t paragraphs, std::uint16_t owner,
             largest = std::max(largest, size);
             const unsigned strategy = allocation_strategy_ & 3;
             if (size >= paragraphs &&
-                (!best || strategy == 2 ||
-                 (strategy == 1 && size < peek16(best * 16u + 3))))
+                (!best || strategy == 2 || (strategy == 1 && size < peek16(best * 16u + 3))))
                 best = mcb;
         }
         if (peek8(at) == 'Z')
@@ -164,8 +163,8 @@ void Machine::execute(std::string_view program, std::string_view tail,
                       std::uint16_t parent_environment) {
     const auto name = Drive::normalize(program);
     const auto file = drive_.load(program);
-    const bool mz = file.size() >= 28 && ((file[0] == 'M' && file[1] == 'Z') ||
-                                          (file[0] == 'Z' && file[1] == 'M'));
+    const bool mz = file.size() >= 28 &&
+                    ((file[0] == 'M' && file[1] == 'Z') || (file[0] == 'Z' && file[1] == 'M'));
     std::size_t header = 0, image = file.size();
     unsigned minimum = 0x1000, maximum = 0xffff;
     if (mz) {
@@ -176,9 +175,8 @@ void Machine::execute(std::string_view program, std::string_view tail,
             throw DosError(11, "invalid MZ header in " + name);
         image = std::min(length, file.size()) - header;
         minimum = 16 + unsigned(image + 15) / 16 + word(file, 10);
-        maximum = std::max<unsigned>(minimum, std::min<unsigned>(
-                                                  0xffff, 16 + unsigned(image + 15) / 16 +
-                                                              word(file, 12)));
+        maximum = std::max<unsigned>(
+            minimum, std::min<unsigned>(0xffff, 16 + unsigned(image + 15) / 16 + word(file, 12)));
     } else if (image > 0xfe00)
         throw DosError(11, "COM image is too large: " + name);
 
@@ -261,8 +259,8 @@ void Machine::execute(std::string_view program, std::string_view tail,
     reg(UC_X86_REG_CS, cs);
     reg(UC_X86_REG_IP, ip);
     if (config_.trace)
-        std::cerr << "EXEC " << name << " \"" << tail << "\" PSP " << std::hex << block
-                  << std::dec << '\n';
+        std::cerr << "EXEC " << name << " \"" << tail << "\" PSP " << std::hex << block << std::dec
+                  << '\n';
 }
 
 void Machine::start(std::string_view program, std::string_view tail) {
@@ -302,7 +300,9 @@ void Machine::terminate(std::uint8_t code, unsigned reason, std::uint16_t keep) 
     // A program may have switched to a PSP of its own (AH=26h and AH=50h).
     // Free what belongs to either one.
     const std::uint16_t first_psp = parents_.empty() ? psp_ : parents_.back().child_psp;
-    auto owned = [&](std::uint16_t owner) { return owner && (owner == psp_ || owner == first_psp); };
+    auto owned = [&](std::uint16_t owner) {
+        return owner && (owner == psp_ || owner == first_psp);
+    };
     for (std::size_t i = 5; i < handles_.size(); ++i)
         if (owned(handles_[i].owner))
             close_handle(handles_[i]);
@@ -430,9 +430,10 @@ void Machine::int21() {
             std::cerr << line << describe_cpu();
             if (function == 0x3c || function == 0x3d || function == 0x41 || function == 0x4b ||
                 function == 0x4e)
-                std::cerr << " \""
-                          << read_string(linear(reg(UC_X86_REG_DS), reg(UC_X86_REG_DX))).substr(0, 64)
-                          << '"';
+                std::cerr
+                    << " \""
+                    << read_string(linear(reg(UC_X86_REG_DS), reg(UC_X86_REG_DX))).substr(0, 64)
+                    << '"';
             std::cerr << '\n';
         }
     }
@@ -569,6 +570,60 @@ void Machine::dos_call(unsigned function) {
             poke16(dx * 16u + 0x0a + i * 2, peek16(0x22 * 4 + i * 2));
         break;
     }
+    case 0x29: { // parse a file name at DS:SI into the FCB at ES:DI
+        constexpr std::string_view separators = ":.;,=+\t ";
+        const auto segment = reg(UC_X86_REG_DS);
+        const auto fcb = linear(reg(UC_X86_REG_ES), reg(UC_X86_REG_DI));
+        auto si = reg(UC_X86_REG_SI);
+        auto at = [&](unsigned ahead = 0) {
+            return char(peek8(linear(segment, std::uint16_t(si + ahead))));
+        };
+        auto ends = [&](char c) {
+            return static_cast<unsigned char>(c) <= ' ' || separators.find(c) != separators.npos ||
+                   std::string_view("<>|/\\\"[]").find(c) != std::string_view::npos;
+        };
+        bool wildcard = false, bad_drive = false;
+        // An absent field is blanked unless its bit in AL says to keep it.
+        auto field = [&](unsigned offset, unsigned size, bool present, unsigned keep) {
+            if (!present && (al & keep))
+                return;
+            unsigned n = 0;
+            for (; present && !ends(at()); ++si) {
+                if (n >= size)
+                    continue;
+                if (at() == '*') {
+                    for (; n < size; ++n)
+                        poke8(fcb + offset + n, '?');
+                    wildcard = true;
+                    continue;
+                }
+                wildcard |= at() == '?';
+                const char c = at();
+                poke8(fcb + offset + n++, std::uint8_t(c >= 'a' && c <= 'z' ? c - 32 : c));
+            }
+            for (; n < size; ++n)
+                poke8(fcb + offset + n, ' ');
+        };
+        while (at() == ' ' || at() == '\t')
+            ++si;
+        if ((al & 1) && at() && separators.find(at()) != separators.npos)
+            for (++si; at() == ' ' || at() == '\t';)
+                ++si;
+        if (!ends(at()) && at(1) == ':') {
+            const auto drive = (at() | 32) - 'a' + 1;
+            bad_drive = drive != 3; // the game directory is C:
+            poke8(fcb, std::uint8_t(drive));
+            si += 2;
+        } else if (!(al & 2))
+            poke8(fcb, 0);
+        field(1, 8, !ends(at()), 4);
+        const bool dot = at() == '.';
+        si += dot;
+        field(9, 3, dot, 8);
+        reg(UC_X86_REG_SI, si);
+        reg8(UC_X86_REG_AL, bad_drive ? 0xff : wildcard);
+        break;
+    }
     case 0x2a: {
         const auto now = guest_time();
         reg(UC_X86_REG_CX, std::uint16_t(now.tm_year + 1900));
@@ -686,7 +741,9 @@ void Machine::dos_call(unsigned function) {
             if (al > 2)
                 throw DosError(1, "invalid seek");
             position = ::lseek(entry.fd, al ? off_t(offset) : off_t(std::uint32_t(offset)),
-                               al == 0 ? SEEK_SET : al == 1 ? SEEK_CUR : SEEK_END);
+                               al == 0   ? SEEK_SET
+                               : al == 1 ? SEEK_CUR
+                                         : SEEK_END);
             if (position < 0)
                 throw DosError(25, "seek failed");
         }

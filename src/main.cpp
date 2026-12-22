@@ -254,8 +254,8 @@ int run(Options options) {
     if (options.headless) {
         const double wall = std::chrono::duration<double>(Clock::now() - origin).count();
         std::cerr << "ran " << double(machine.now_us()) / 1e6 << " s in " << wall << " s, mode "
-                  << std::hex << machine.video_mode() << std::dec << ", "
-                  << machine.describe_cpu() << '\n';
+                  << std::hex << machine.video_mode() << std::dec << ", " << machine.describe_cpu()
+                  << '\n';
     }
     return machine.exited() ? int(machine.exit_code()) : 0;
 }

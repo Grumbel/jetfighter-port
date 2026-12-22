@@ -48,7 +48,9 @@ class Vga {
     void cga_color(std::uint8_t value) { cga_color_ = value; }
     std::uint8_t cga_color() const { return cga_color_; }
     void glyph(unsigned character, std::span<const std::uint8_t, 8> rows);
-    std::span<const std::uint8_t, 8> glyph(unsigned character) const { return font_[character & 255]; }
+    std::span<const std::uint8_t, 8> glyph(unsigned character) const {
+        return font_[character & 255];
+    }
 
     // ARGB8888. text is the 32K at B8000.
     std::vector<std::uint32_t> pixels(std::span<const std::uint8_t> text) const;

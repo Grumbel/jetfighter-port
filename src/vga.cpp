@@ -18,14 +18,13 @@ std::array<std::array<std::uint8_t, 3>, 256> default_palette() {
                   std::uint8_t((i & 1 ? 42 : 0) + bright)};
     }
     dac[6][1] = 21; // brown
-    constexpr std::uint8_t gray[16]{0,  5,  8,  11, 14, 17, 20, 24,
-                                    28, 32, 36, 40, 45, 50, 56, 63};
+    constexpr std::uint8_t gray[16]{0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63};
     for (unsigned i = 0; i < 16; ++i)
         dac[16 + i] = {gray[i], gray[i], gray[i]};
     constexpr std::uint8_t ramps[9][5]{
-        {0, 16, 31, 47, 63},   {31, 39, 47, 55, 63},  {45, 49, 54, 58, 63},
-        {0, 7, 14, 21, 28},    {14, 17, 21, 24, 28},  {20, 22, 24, 26, 28},
-        {0, 4, 8, 12, 16},     {8, 10, 12, 14, 16},   {11, 12, 13, 15, 16}};
+        {0, 16, 31, 47, 63}, {31, 39, 47, 55, 63}, {45, 49, 54, 58, 63},
+        {0, 7, 14, 21, 28},  {14, 17, 21, 24, 28}, {20, 22, 24, 26, 28},
+        {0, 4, 8, 12, 16},   {8, 10, 12, 14, 16},  {11, 12, 13, 15, 16}};
     for (unsigned group = 0; group < 9; ++group)
         for (unsigned hue = 0; hue < 24; ++hue) {
             const auto *ramp = ramps[group];
@@ -109,8 +108,13 @@ unsigned Vga::cell_height() const {
     return text_mode() || mode_ == 0x12 ? 16 : mode_ == 0x10 ? 14 : 8;
 }
 unsigned Vga::page_size() const {
-    return mode_ <= 1 ? 2048 : text_mode() ? 4096 : cga_mode() ? 16384 : mode_ == 0x0d ? 8192
-           : mode_ == 0x0e ? 16384 : mode_ == 0x10 ? 32768 : 65536;
+    return mode_ <= 1      ? 2048
+           : text_mode()   ? 4096
+           : cga_mode()    ? 16384
+           : mode_ == 0x0d ? 8192
+           : mode_ == 0x0e ? 16384
+           : mode_ == 0x10 ? 32768
+                           : 65536;
 }
 
 bool Vga::handles_port(std::uint16_t port) const {
@@ -255,9 +259,9 @@ void Vga::write(std::uint16_t offset, std::uint8_t value) {
             continue;
         }
         const std::uint8_t set = gc_[0] & (1 << p) ? 255 : 0;
-        std::uint8_t source = mode == 2                              ? (value & (1 << p) ? 255 : 0)
+        std::uint8_t source = mode == 2                          ? (value & (1 << p) ? 255 : 0)
                               : mode == 3 || (gc_[1] & (1 << p)) ? set
-                                                                     : rotated;
+                                                                 : rotated;
         const std::uint8_t mask = mode == 3 ? gc_[8] & rotated : gc_[8];
         switch ((gc_[3] >> 3) & 3) {
         case 1:
@@ -372,13 +376,15 @@ std::vector<std::uint32_t> Vga::pixels(std::span<const std::uint8_t> text) const
     }
     // Line compare restarts scanout at address 0. 200-line modes are scanned
     // twice, so the register counts doubled lines there.
-    const unsigned compare = (crtc_[0x18] | (crtc_[7] & 0x10 ? 0x100 : 0) |
-                              (crtc_[9] & 0x40 ? 0x200 : 0)) / (h == 200 ? 2 : 1);
+    const unsigned compare =
+        (crtc_[0x18] | (crtc_[7] & 0x10 ? 0x100 : 0) | (crtc_[9] & 0x40 ? 0x200 : 0)) /
+        (h == 200 ? 2 : 1);
     for (unsigned y = 0; y < h; ++y) {
         const bool split = y > compare;
         const unsigned base = split ? 0 : start, line = split ? y - compare - 1 : y;
         if (mode_ == 0x13) {
-            const unsigned row = base + line * crtc_[0x13] * 2, pan = split ? 0 : (attr_[0x13] >> 1) & 3;
+            const unsigned row = base + line * crtc_[0x13] * 2,
+                           pan = split ? 0 : (attr_[0x13] >> 1) & 3;
             for (unsigned x = 0; x < w; ++x)
                 out[y * w + x] = palette[planes_[(x + pan) & 3][(row + (x + pan) / 4) & 0xffff]];
         } else {

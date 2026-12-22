@@ -54,10 +54,10 @@ Machine::Machine(Drive &drive, Config config) : drive_(drive), config_(config) {
                           }),
                           this, 1, 0));
         check(uc_hook_add(uc_, &hook, UC_HOOK_BLOCK,
-                          reinterpret_cast<void *>(
-                              +[](uc_engine *, std::uint64_t address, std::uint32_t size, void *self) {
-                                  static_cast<Machine *>(self)->on_block(address, size);
-                              }),
+                          reinterpret_cast<void *>(+[](uc_engine *, std::uint64_t address,
+                                                       std::uint32_t size, void *self) {
+                              static_cast<Machine *>(self)->on_block(address, size);
+                          }),
                           this, 1, 0));
         check(uc_hook_add(uc_, &hook, UC_HOOK_INSN_INVALID,
                           reinterpret_cast<void *>(+[](uc_engine *, void *self) -> bool {
@@ -202,13 +202,14 @@ void Machine::install_rom() {
                 rows[y] |= ((font8x8_basic[c][y] >> bit) & 1) << (7 - bit);
         // CP437 shades, blocks and box lines. A line character is described
         // by the arms it has: up 1, down 2, left 4, right 8.
-        constexpr std::uint8_t arms[]{3,  7, 7,  7,  6,  6,  7,  3,  6,  5,  5,  5,  6,  9,  13, 14,
-                                      11, 12, 15, 11, 11, 9,  10, 13, 14, 11, 12, 15, 13, 13, 14, 14,
-                                      9,  9,  10, 10, 15, 15, 5,  10};
+        constexpr std::uint8_t arms[]{3,  7,  7,  7,  6,  6,  7,  3,  6,  5,  5,  5,  6,  9,
+                                      13, 14, 11, 12, 15, 11, 11, 9,  10, 13, 14, 11, 12, 15,
+                                      13, 13, 14, 14, 9,  9,  10, 10, 15, 15, 5,  10};
         if (c >= 0xb0 && c <= 0xb2)
             for (unsigned y = 0; y < 8; ++y)
-                rows[y] = c == 0xb0 ? (y & 1 ? 0x88 : 0x22) : c == 0xb1 ? (y & 1 ? 0xaa : 0x55)
-                                                                        : (y & 1 ? 0x77 : 0xdd);
+                rows[y] = c == 0xb0   ? (y & 1 ? 0x88 : 0x22)
+                          : c == 0xb1 ? (y & 1 ? 0xaa : 0x55)
+                                      : (y & 1 ? 0x77 : 0xdd);
         else if (c >= 0xb3 && c <= 0xda) {
             const unsigned arm = arms[c - 0xb3];
             for (unsigned y = 0; y < 8; ++y)
@@ -216,13 +217,14 @@ void Machine::install_rom() {
                           (y == 3 ? (arm & 4 ? 0xf8 : 0) | (arm & 8 ? 0x1f : 0) : 0);
         } else if (c >= 0xdb && c <= 0xdf)
             for (unsigned y = 0; y < 8; ++y)
-                rows[y] = c == 0xdb                  ? 255
-                          : c == 0xdc                ? (y >= 4 ? 255 : 0)
-                          : c == 0xdd                ? 0xf0
-                          : c == 0xde                ? 0x0f
-                                                     : (y < 4 ? 255 : 0);
+                rows[y] = c == 0xdb   ? 255
+                          : c == 0xdc ? (y >= 4 ? 255 : 0)
+                          : c == 0xdd ? 0xf0
+                          : c == 0xde ? 0x0f
+                                      : (y < 4 ? 255 : 0);
         vga_.glyph(c, rows);
-        const auto at = c < 128 ? linear(rom, font_offset) + c * 8 : linear(rom, 0x4000) + (c - 128) * 8;
+        const auto at =
+            c < 128 ? linear(rom, font_offset) + c * 8 : linear(rom, 0x4000) + (c - 128) * 8;
         write(at, rows);
         write(linear(rom, 0x5000) + c * 8, rows);
         std::array<std::uint8_t, 14> tall14{};
@@ -288,8 +290,8 @@ bool Machine::block_interrupt_shadow() const {
     if (uc_mem_read(uc_, last_block_ + last_size_ - count, tail + 4 - count, count) != UC_ERR_OK)
         return false;
     return tail[3] == 0x17 || (tail[2] == 0x8e && (tail[3] & 0xf8) == 0xd0) ||
-           (tail[1] == 0x8e && (tail[2] & 0xf8) == 0x50) ||
-           (tail[0] == 0x8e && tail[1] == 0x16) || (tail[0] == 0x8e && (tail[1] & 0xf8) == 0x90);
+           (tail[1] == 0x8e && (tail[2] & 0xf8) == 0x50) || (tail[0] == 0x8e && tail[1] == 0x16) ||
+           (tail[0] == 0x8e && (tail[1] & 0xf8) == 0x90);
 }
 
 void Machine::poll_interrupts() {
@@ -334,8 +336,8 @@ void Machine::run_until(std::uint64_t target_us) {
             std::string bytes;
             for (auto byte : read(linear(reg(UC_X86_REG_CS), reg(UC_X86_REG_IP)), 16))
                 bytes += " " + hex(byte, 2);
-            throw std::runtime_error(std::string("guest stopped: ") + uc_strerror(status) +
-                                     " at " + describe_cpu() + " code" + bytes);
+            throw std::runtime_error(std::string("guest stopped: ") + uc_strerror(status) + " at " +
+                                     describe_cpu() + " code" + bytes);
         }
         if (idle_ && cycles_ < budget_)
             cycles_ = budget_;
@@ -465,9 +467,24 @@ void Machine::host_service(unsigned number) {
     case 0x33:
         int33();
         break;
-    case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x07:
-    case 0x0a: case 0x0b: case 0x0c: case 0x0d: case 0x0e: case 0x0f:
-    case 0x1b: case 0x1c: case 0x23: case 0x70: case 0x74: case 0x75:
+    case 0x01:
+    case 0x02:
+    case 0x03:
+    case 0x04:
+    case 0x05:
+    case 0x07:
+    case 0x0a:
+    case 0x0b:
+    case 0x0c:
+    case 0x0d:
+    case 0x0e:
+    case 0x0f:
+    case 0x1b:
+    case 0x1c:
+    case 0x23:
+    case 0x70:
+    case 0x74:
+    case 0x75:
         break;
     default:
         log_once("unhandled INT " + hex(number, 2) + " AX=" + hex(reg(UC_X86_REG_AX)));

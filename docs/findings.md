@@ -349,6 +349,32 @@ members and stops on the end of the file. `blast.c` and `blast.h` keep
 Adler's license. `extract_shr.c` is GPL-3.0-or-later, same as the rest
 of this repo.
 
+## The v1.05wp wrapper checks the machine it runs on
+
+`VDATA.EXE` has no prefetch stub, but it is still an encrypted wrapper
+around `VDATA.DAT`. These facts come from an instruction trace under
+`jetfighter-port`. Offsets are in the COM segment.
+
+* It hooks INT 8, INT 1Ch and INT 1, and single-steps parts of itself
+  through the trap flag.
+* `cs:[0407]` counts checkpoints. The decryption at `0x833` covers
+  `0x14BA`-`0x19DD` and uses that counter, less `0x26`, as key material.
+  The other half of the key is the byte at `0x14B3`.
+* The result must have the byte sum `0xE019`. If not, the wrapper prints
+  `FATAL ERROR: 2` and hangs with interrupts off at `0x0F23`.
+* INT 1Ch has to arrive through the guest's vector when the BIOS timer
+  handler raises it. The port first answered it in the host, so the
+  hooked handler never ran, and the wrapper stopped with error 2.
+* The simulator later executes `MOV EBX,TR6` (`0F 24 F3`). QEMU, and so
+  Unicorn, has no test registers; the port emulates them as plain
+  storage. This fits the old DOSBox report about `TRx` opcodes.
+
+Under the port, v1.05wp did not show the video card menu: the title was
+up within 0.4 seconds with no key pressed, and sending 2 or 3 instead of
+1 still ended in `VDATA.EXE`. The floppy build was not run on the port.
+`JF2A.EXE` contains the switches `/CGA`, `/EGA` and `/VGA`; they have not
+been tried.
+
 ## Cockpit check
 
 DOSBox-X, `machine=svga_s3`, `memsize=16`, `core=normal`,

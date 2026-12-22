@@ -29,7 +29,7 @@ std::uint16_t bios_key(std::uint8_t scan, bool extended, const Shifts &s) {
         if (s.alt)
             return extended ? (scan + 0x50) << 8 : 0;
         if (s.ctrl) {
-            constexpr std::uint8_t codes[]{0x77, 0x8d, 0x84, 0, 0x73, 0x8f, 0x74,
+            constexpr std::uint8_t codes[]{0x77, 0x8d, 0x84, 0,    0x73, 0x8f, 0x74,
                                            0,    0x75, 0x91, 0x76, 0x92, 0x93};
             return codes[scan - 0x47] << 8;
         }
@@ -56,17 +56,28 @@ std::uint16_t bios_key(std::uint8_t scan, bool extended, const Shifts &s) {
         if (letter)
             return (scan << 8) | (c & 31);
         switch (scan) {
-        case 0x01: return 0x011b;
-        case 0x03: return 0x0300;
-        case 0x07: return 0x071e;
-        case 0x0c: return 0x0c1f;
-        case 0x0e: return 0x0e7f;
-        case 0x1a: return 0x1a1b;
-        case 0x1b: return 0x1b1d;
-        case 0x1c: return 0x1c0a;
-        case 0x2b: return 0x2b1c;
-        case 0x39: return 0x3920;
-        default: return 0;
+        case 0x01:
+            return 0x011b;
+        case 0x03:
+            return 0x0300;
+        case 0x07:
+            return 0x071e;
+        case 0x0c:
+            return 0x0c1f;
+        case 0x0e:
+            return 0x0e7f;
+        case 0x1a:
+            return 0x1a1b;
+        case 0x1b:
+            return 0x1b1d;
+        case 0x1c:
+            return 0x1c0a;
+        case 0x2b:
+            return 0x2b1c;
+        case 0x39:
+            return 0x3920;
+        default:
+            return 0;
         }
     }
     if (letter && s.caps)
@@ -98,12 +109,12 @@ std::optional<std::uint16_t> key_by_name(std::string_view name) {
         std::uint16_t code;
     };
     constexpr Named names[]{
-        {"esc", 1},          {"escape", 1},      {"enter", 0x1c},       {"return", 0x1c},
-        {"space", 0x39},     {"tab", 0x0f},      {"backspace", 0x0e},   {"ctrl", 0x1d},
-        {"shift", 0x2a},     {"rshift", 0x36},   {"alt", 0x38},         {"caps", 0x3a},
-        {"up", 0xe048},      {"down", 0xe050},   {"left", 0xe04b},      {"right", 0xe04d},
-        {"home", 0xe047},    {"end", 0xe04f},    {"pageup", 0xe049},    {"pagedown", 0xe051},
-        {"insert", 0xe052},  {"delete", 0xe053}, {"kpenter", 0xe01c},   {"kp/", 0xe035},
+        {"esc", 1},         {"escape", 1},      {"enter", 0x1c},     {"return", 0x1c},
+        {"space", 0x39},    {"tab", 0x0f},      {"backspace", 0x0e}, {"ctrl", 0x1d},
+        {"shift", 0x2a},    {"rshift", 0x36},   {"alt", 0x38},       {"caps", 0x3a},
+        {"up", 0xe048},     {"down", 0xe050},   {"left", 0xe04b},    {"right", 0xe04d},
+        {"home", 0xe047},   {"end", 0xe04f},    {"pageup", 0xe049},  {"pagedown", 0xe051},
+        {"insert", 0xe052}, {"delete", 0xe053}, {"kpenter", 0xe01c}, {"kp/", 0xe035},
         {"kp*", 0x37}};
     for (const auto &entry : names)
         if (entry.name == key)
