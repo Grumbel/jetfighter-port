@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,8 @@ class SceneCapture {
     std::vector<std::string> take_problems();
 
     bool record_original = false;
+    // Minutes of the day at which flights begin, instead of the game's choice.
+    std::optional<int> flight_time;
 
   private:
     struct Impl;

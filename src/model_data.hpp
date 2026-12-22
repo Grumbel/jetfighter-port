@@ -71,6 +71,9 @@ struct GameModels {
     std::vector<Model> models;
     std::vector<Tile> tiles;
     std::array<std::array<std::uint8_t, 3>, 256> palette{}; // 8 bits per gun
+    // 145C:8B7C: patterns of 16 windows a word, then one word for each of 16
+    // steps of darkness. In the form the game brings them into at its start.
+    std::vector<std::uint8_t> window_lights;
 
     int find(std::string_view name) const; // -1 if there is none
 };
@@ -87,6 +90,8 @@ void place_tile(Segment &segment, const std::vector<std::uint8_t> &file);
 // The maps give the model of each type of the tile and of VDATA.
 Tile read_tile(const Segment &segment, std::string name, const std::map<int, int> &own,
                const std::map<int, int> &built_in);
+inline constexpr std::size_t window_patterns_size = 0x100, window_lights_size = 0x120;
+void turn_window_patterns(std::vector<std::uint8_t> &lights); // rows to columns
 std::array<std::array<std::uint8_t, 3>, 256> expand_palette(const std::uint8_t *six_bit);
 
 } // namespace jf2

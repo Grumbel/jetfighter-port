@@ -32,6 +32,7 @@ nix run .#port -- local/jf2-105
 | Option | Effect |
 | --- | --- |
 | `--instant` | Select Instant Flight from the main menu |
+| `--flight-time HH:MM` | Time of day at which flights begin (v1.05wp); Instant Flight takes 06:08 or 23:30 by itself |
 | `--fullscreen` | Start fullscreen; Alt+Enter toggles it |
 | `--square-pixels` | 16:10 picture instead of the original 4:3 |
 | `--cycles N` | Emulated speed in instructions per millisecond, default 12000 |
@@ -116,7 +117,7 @@ the drawing of HUD and panel in [docs/cockpit.md](docs/cockpit.md).
 polygons and lines, `src/gl_view.cpp` draws them. With
 `cmake -DJF2_GAME_DIR=$PWD/local/jf2-105`, `ctest` also compares every model
 with what the original code draws.
-It also flies the game four times and compares the native view with what the
+It also makes seven flights, two of them in the dark, and compares the native view with what the
 original drew.
 
 ## Run in DOSBox-X

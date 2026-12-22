@@ -166,6 +166,11 @@ class Original {
                 break;
             at[4] = 0x7f;
         }
+        // The game turns the patterns of lit windows at its start (8ACC).
+        std::vector<std::uint8_t> lights(memory_.begin() + cs() * 16 + 0x8b7c,
+                                         memory_.begin() + cs() * 16 + 0x8c9c);
+        turn_window_patterns(lights);
+        std::ranges::copy(lights, memory_.begin() + cs() * 16 + 0x8b7c);
         check(uc_open(UC_ARCH_X86, UC_MODE_16, &uc_));
         check(uc_mem_map(uc_, 0, 0x110000, UC_PROT_ALL));
         for (const unsigned entry : {0xad44u, 0xad45u, 0x9f8bu, 0x9f90u, 0x9f96u, 0x9f9bu, 0x9fb4u,
@@ -188,7 +193,7 @@ class Original {
     // Draws one level of a model for an eye at whole units.
     std::vector<Drawn> draw(const Segment &segment, const Model &model, std::uint16_t list,
                             const Vec3 &eye, unsigned descriptor, unsigned header_shift,
-                            const Vec3 &shadow, int altitude) {
+                            const Vec3 &shadow, int altitude, const ModelView &view) {
         drawn_.clear();
         failure_.clear();
         flat_ = model.flat;
@@ -220,15 +225,22 @@ class Original {
             data(at, v >> 16);
             data(at + 2, v & 0xffff);
         };
-        wide(0x84, to.x * 256);
+        // Buildings vary their lit windows by where they stand.
+        const int place_x = model.flat ? 0 : int(view.place_x);
+        const int place_z = model.flat ? 0 : int(view.place_z);
+        wide(0x84, (to.x - place_x) * 256);
         // Aircraft fly at some height, everything else stands on the ground.
         wide(0x88, (to.y - altitude) * 256);
-        wide(0x8c, to.z * 256);
-        data(0x96, int(to.x));
-        data(0x98, int(to.z));
+        wide(0x8c, (to.z - place_z) * 256);
+        data(0x96, int(to.x) - place_x);
+        data(0x98, int(to.z) - place_z);
         wide(0x9a, to.y);
         for (unsigned at = 0x200; at < 0x216; at += 2)
             data(at, 0);
+        data(0x200, place_x);
+        data(0x204, place_z);
+        wide(0x206, place_x * 256);
+        wide(0x20e, place_z * 256);
         wide(0x20a, altitude * 256);
         wide(0x212, to.y * 256); // the height again, for turning objects
         data(0x7e, 0x80);
@@ -256,9 +268,9 @@ class Original {
         data(0x1134, int(shadow.x));
         data(0x1132, int(shadow.y));
         data(0x1130, int(shadow.z));
-        data(0x1136, 0xffff);
+        data(0x1136, view.brightness);
         data(0x1160, 0x6ac2);
-        data(0x6ac2 + 0x10, 5); // details: lines and points, no patterns
+        data(0x6ac2 + 0x10, 7); // details: lines, windows and points
         data(0xaa, 0);
         group(0x2514, 0); // age of an explosion
         group(0x310, 0x0040);
@@ -442,6 +454,9 @@ bool same(const Drawn &a, const Primitive &p, const DrawList &list, double toler
     // Shadows of buildings are computed in whole units.
     if (a.color == 0xba && a.kind == Primitive::polygon && a.vertices[0].y == 0)
         tolerance = std::max(tolerance, 1.5);
+    // The original adds up rounded steps from one window to the next.
+    if ((a.color == 0xa1 || a.color == 0xa2) && a.kind == Primitive::polygon)
+        tolerance = std::max(tolerance, 3.0);
     for (std::size_t i = 0; i < a.vertices.size(); ++i)
         if (length(a.vertices[i] - list.vertices[p.first + i]) > tolerance)
             return false;
@@ -463,7 +478,9 @@ int compare_with_original(const char *directory, const std::string &only) {
     for (const Model &m : game.models) {
         if (verbose ? m.name != only : number++ % parts != part % parts)
             continue;
-        const Segment &segment = game.segments[m.segment];
+        Segment segment = game.segments[m.segment];
+        segment.data()[0x1160] = 0xc2; // parameters of a building
+        segment.data()[0x1161] = 0x6a;
         const bool scenery = m.flat || m.name.starts_with("OR") || m.name.starts_with("VDATA");
         const int altitude = scenery ? 0 : 100;
         double low = 1;
@@ -493,8 +510,13 @@ int compare_with_original(const char *directory, const std::string &only) {
                     // Slopes the original's 1/256 can hold.
                     view.shadow = {direction & 1 ? 8192.0 : -8192.0, -16384,
                                    direction & 2 ? 4096.0 : -4096.0};
+                    static constexpr std::uint16_t brightness[] = {0xffff, 0x9000, 0x1000};
+                    view.brightness = brightness[direction % 3];
+                    view.window_lights = game.window_lights;
+                    view.place_x = unsigned(direction) & 3;
+                    view.place_z = unsigned(direction) >> 2 & 3;
                     auto theirs = original.draw(segment, m, list, eye, descriptor, shift,
-                                                view.shadow, altitude);
+                                                view.shadow, altitude, view);
                     view.aircraft_shadow = view.shadow;
                     view.altitude = altitude;
                     view.eye = eye;

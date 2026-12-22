@@ -441,8 +441,9 @@ settings left on and `SDL_AUDIODRIVER=dummy`, under DOSBox-X 2026.10.01
 item 8 INSTANT FLIGHT, was on screen at 16 seconds. The cockpit was up
 by 22 seconds (1790 FT, 181 KTS, 121 HDG, bridge in view). By 40 seconds
 the readout was 1760 FT, 327 KTS, 121 HDG, and the time limit killed
-DOSBox-X still in that view. The sky was dark on this run because the
-simulator reads the host clock. The 64KB read warnings and the INT 10h
+DOSBox-X still in that view. The sky was dark on this run because
+Instant Flight starts at night if the second of the host clock is odd, see
+[model_format.md](model_format.md). The 64KB read warnings and the INT 10h
 `AH=6F00` probes are in this log as well, and the flight continued past
 them.
 

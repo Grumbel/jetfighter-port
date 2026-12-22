@@ -232,8 +232,8 @@ class Decoder {
             const double mix = std::min(0.5, diffuse * 8);
             color = std::round(base + (full - base) * (diffuse + (shine - diffuse) * mix));
         }
-        if (color > 0x1a)
-            color = std::max(0x1b + 0.0, color - std::floor(view_.darkness * 7));
+        if (color > 0x1a) // 5EC6
+            color = std::max(0x1b + 0.0, color - ((0x100 - (view_.brightness >> 8)) >> 5));
         return unsigned(std::clamp(color, 0.0, 255.0));
     }
 
@@ -516,6 +516,49 @@ class Decoder {
             }
         }
     }
+    // 8857: windows in rows and columns, one if its bit is set in the pattern
+    // and in the word for the darkness.
+    void lit_windows(unsigned p, bool second, bool points) {
+        const auto &lights = view_.window_lights;
+        const unsigned number = s_.u16(p + 4);
+        if (view_.brightness >= 0xd000 || !details_ || !(s_.u16(details_ + 0x10) & 2) ||
+            number > 4 || lights.size() < window_lights_size)
+            return;
+        const auto count = [&](unsigned i) {
+            const unsigned value = own_windows_ ? windows_[i] : s_.u16(details_ + 0x28 - 2 * i);
+            return int(std::int8_t(value & 0xff));
+        };
+        const int rows = std::max(count(second ? 1 : 0), 1), columns = std::max(count(2) - 1, 2);
+        const unsigned v = s_.u16(p + 2);
+        const Vec3 a = at(v), b = at(v, 1) - a, c = at(v, 2) - a;
+        const Vec3 down = points ? b : at(v, 3) - a, along = points ? c : at(v, 4) - a;
+        const auto word = [&](unsigned offset) -> unsigned {
+            return offset + 1 < lights.size() ? lights[offset] | lights[offset + 1] << 8 : 0;
+        };
+        const auto bit = [](unsigned of, unsigned i) { return of >> (15 - (i & 15)) & 1; };
+        const unsigned night = view_.brightness ? 0x10000 - view_.brightness : 0xffff;
+        const unsigned dark = word(window_patterns_size + (night >> 12) * 2);
+        // 8B68 and, for distant points, 8B72: where each of five patterns is.
+        static constexpr std::uint8_t places[2][5] = {{0, 0, 0, 0, 0x80}, {0, 0, 0, 0x40, 0xc0}};
+        const bool far = points && distance_ >= 0xa0, large = distance_ < 0x78;
+        const unsigned pattern = places[far][number] + (view_.place_z & 3) * 2;
+        const unsigned color = s_.u16(p) + (points && large);
+        for (int row = 0; row < rows; ++row)
+            for (int i = 0; i < columns; ++i) {
+                // The first row changes to the pattern's second half one later.
+                const unsigned half = unsigned(row || !i ? i : i - 1) / 16;
+                const unsigned lit = word(pattern + unsigned(row) * 2 + half * 32);
+                if (!bit(dark, unsigned(i)) || !bit(lit, unsigned(i) + (view_.place_x & 3)))
+                    continue;
+                const Vec3 o = a + down * row + along * i;
+                if (points) {
+                    point(color & 0xff, o, large ? 3 : 1);
+                    continue;
+                }
+                const Vec3 window[] = {o, o + b, o + c, o + c - b};
+                emit(Primitive::polygon, color & 0xff, window);
+            }
+    }
     // Runway stripes: every other one from one end, the rest from the other.
     void stripes(unsigned color, unsigned &p) { // 993F
         const unsigned v = s_.u16(p);
@@ -567,6 +610,12 @@ class Decoder {
     std::map<unsigned, Vec3> moved_; // raw vertices replaced by a list
     const std::size_t first_primitive_ = list_.primitives.size();
     bool keep_going_ = false, failed_ = false;
+    // Parameters of a building: which details it has and its windows. The game
+    // chooses them, and the shape with them, for each city building it draws;
+    // 0 in data from a file, whose only shape fits none of them.
+    unsigned details_ = s_.u16(0x1160);
+    std::array<unsigned, 3> windows_{};
+    bool own_windows_ = false;
     double cos_ = 1, sin_ = 0; // of the last part turned
     void turn_to(double degrees) {
         cos_ = std::cos(degrees * std::numbers::pi / 180);
@@ -880,14 +929,19 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         return true;
     }
     case 0x52:
+        for (unsigned i = 0; i < 3; ++i)
+            windows_[i] = s_.u16(p + 2 * i);
+        details_ = 0x6ac2;
+        own_windows_ = true;
         p += 6;
-        return true; // parameters of the patterns below
+        return true;
     case 0x54:
         return true;
     case 0xd0: // lit windows of a building at night
     case 0xd2:
-    case 0xe0:
+    case 0xe0: // the same from farther away, as points
     case 0xe2:
+        lit_windows(p, op & 2, op >= 0xe0);
         p += 6;
         return true;
     case 0x62: // point on a surface: three vertices, flags, color

@@ -102,6 +102,7 @@ class Machine {
     // to be used from within a callback.
     void watch(std::uint32_t address, std::function<void()> callback);
     void clear_watches();
+    void poke16(std::uint32_t address, std::uint16_t value);
     std::uint16_t cpu_register(int unicorn_id) const { return reg(unicorn_id); }
     Vga &vga() { return vga_; }
 
@@ -114,7 +115,6 @@ class Machine {
     std::uint8_t peek8(std::uint32_t address) const;
     std::uint16_t peek16(std::uint32_t address) const;
     void poke8(std::uint32_t address, std::uint8_t value);
-    void poke16(std::uint32_t address, std::uint16_t value);
     void write(std::uint32_t address, std::span<const std::uint8_t> data);
     std::string read_string(std::uint32_t address, char terminator = 0) const;
     static std::uint32_t linear(std::uint16_t segment, std::uint16_t offset) {

@@ -34,6 +34,8 @@ the BIOS and the PC hardware replaced by SDL3.
   --program FILE        program to start (default JF2.EXE)
   --args TEXT           its command line
   --cycles N            instructions per millisecond (default 12000)
+  --flight-time HH:MM   time of day at which flights begin; Instant Flight by
+                        itself takes 06:08 or 23:30, as chance has it
   --state-dir DIR       where the game's own writes go
                         (default $XDG_STATE_HOME/jetfighter-port)
   --native              draw the 3D view with OpenGL 3.3 at the window's
@@ -67,6 +69,7 @@ struct Options {
     fs::path game, state;
     std::string program = "JF2.EXE", arguments, wav, joystick;
     unsigned cycles = 12000;
+    std::optional<int> flight_time; // minutes of the day
     std::uint64_t run_ms = 0;
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
     bool native = false, gles = false, stereo = false, scene_stats = false;
@@ -146,6 +149,14 @@ Options parse(int argc, char **argv) {
             options.cycles = unsigned(number(value()));
             if (options.cycles < 100 || options.cycles > 1000000)
                 throw UsageError("--cycles must be between 100 and 1000000");
+        } else if (arg == "--flight-time") {
+            const std::string text = value();
+            int hour = 0, minute = 0, used = 0;
+            if (std::sscanf(text.c_str(), "%2d:%2d%n", &hour, &minute, &used) != 2 ||
+                std::size_t(used) != text.size() || hour < 0 || hour > 23 || minute < 0 ||
+                minute > 59)
+                throw UsageError("--flight-time expects HH:MM, got '" + text + "'");
+            options.flight_time = hour * 60 + minute;
         } else if (arg == "--state-dir")
             options.state = value();
         else if (arg == "--fullscreen")
@@ -305,8 +316,11 @@ int run(Options options) {
 #endif
     machine.start(options.program, options.arguments);
     std::optional<jf2::SceneCapture> capture;
-    if (options.native || options.scene_stats || !options.native_shots.empty())
+    if (options.native || options.scene_stats || !options.native_shots.empty() ||
+        options.flight_time)
         capture.emplace(machine);
+    if (capture)
+        capture->flight_time = options.flight_time;
     std::uint64_t scenes = 0, last_scene = 0, imprecise = 0;
 
     jf2::Gamepad scripted;

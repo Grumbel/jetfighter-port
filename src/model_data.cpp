@@ -5,8 +5,10 @@
 #include "drive.hpp"
 #include "machine.hpp"
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 // Addresses are those of v1.05wp, docs/model_format.md.
 
@@ -19,7 +21,8 @@ constexpr unsigned template_table = 0x1702;              // of the built-in obje
 constexpr unsigned scenario_types = 0x15be, scenario_type_count = 82;
 constexpr unsigned kind_table = 0x1576;
 constexpr unsigned tile_base = 0x7d32;
-constexpr unsigned palette_offset = 0x22d6c; // from the start of the image
+constexpr unsigned palette_offset = 0x22d6c;                        // from the start of the image
+constexpr unsigned window_lights = (0x5538 - 0x145c) * 16 - 0x8b7c; // before the data segment
 
 struct Entry {
     unsigned routine = 0;
@@ -219,6 +222,25 @@ std::array<std::array<std::uint8_t, 3>, 256> expand_palette(const std::uint8_t *
     return gun;
 }
 
+// 145C:8ACC does this once: blocks of 16 words are transposed as bits.
+void turn_window_patterns(std::vector<std::uint8_t> &lights) {
+    for (std::size_t block = 0; block + 32 <= std::min(lights.size(), window_patterns_size);
+         block += 32) {
+        std::array<std::uint8_t, 32> turned{};
+        const auto place = [](unsigned word, unsigned bit) { // bit 0 is the highest
+            return std::pair{word * 2 + (bit < 8 ? 1 : 0), 0x80 >> (bit & 7)};
+        };
+        for (unsigned row = 0; row < 16; ++row)
+            for (unsigned column = 0; column < 16; ++column) {
+                const auto [from, from_bit] = place(column, row);
+                const auto [to, to_bit] = place(row, column);
+                if (lights[block + from] & from_bit)
+                    turned[to] = std::uint8_t(turned[to] | to_bit);
+            }
+        std::ranges::copy(turned, lights.begin() + std::ptrdiff_t(block));
+    }
+}
+
 GameModels load_models(Drive &drive) {
     GameModels game;
     // VDATA.EXE unpacks VDATA.DAT and itself in memory. Started without the
@@ -252,6 +274,11 @@ GameModels load_models(Drive &drive) {
     if (palette_offset + 768 > memory.size())
         throw std::runtime_error("no palette");
     game.palette = expand_palette(memory.data() + palette_offset);
+    if (image < window_lights)
+        throw std::runtime_error("no code before the data");
+    const auto lights = memory.begin() + std::ptrdiff_t(image - window_lights);
+    game.window_lights.assign(lights, lights + window_lights_size);
+    turn_window_patterns(game.window_lights);
     game.segments.push_back(common);
 
     std::map<std::uint16_t, int> seen;

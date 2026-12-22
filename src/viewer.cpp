@@ -210,7 +210,8 @@ struct Scene {
         ModelView view;
         view.eye = eye;
         view.night = night;
-        view.darkness = night ? 0.9 : 0;
+        view.brightness = night ? 0x1000 : 0xffff;
+        view.window_lights = game.window_lights;
         if (!night)
             view.shadow = view.sunlight;
         view.gear = gear;
@@ -259,8 +260,11 @@ struct Scene {
             return a.distance > b.distance;
         });
         for (const Item &item : items) {
-            const auto r = decode_model(game.segments[item.model->segment], *item.model,
-                                        view_from(from - item.position), lod, item.position, list);
+            ModelView view = view_from(from - item.position);
+            view.place_x = unsigned(int(item.position.x) >> 8);
+            view.place_z = unsigned(int(item.position.z) >> 8);
+            const auto r = decode_model(game.segments[item.model->segment], *item.model, view, lod,
+                                        item.position, list);
             problems.insert(problems.end(), r.problems.begin(), r.problems.end());
         }
         return problems;
@@ -345,6 +349,8 @@ int check(const GameModels &game) {
                         view.gear = state;
                         view.frame = state * 5;
                         view.night = state & 1;
+                        view.brightness = state & 1 ? 0x1000 : 0xffff;
+                        view.window_lights = game.window_lights;
                         DrawList list;
                         const auto r =
                             decode_model(game.segments[m.segment], m, view, lod, {}, list);

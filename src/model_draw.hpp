@@ -5,6 +5,7 @@
 #include "model_data.hpp"
 #include <cmath>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -61,11 +62,15 @@ struct ModelView {
     // how high the origin is above the ground. Negative: no shadow.
     Vec3 aircraft_shadow{0, -1, 0}, up{0, 1, 0};
     double altitude = -1;
-    double darkness = 0; // 0 day .. 1 night
-    bool night = false;  // runway and window lights
-    unsigned gear = 0;   // 0 .. 6, position of gear and flaps
-    unsigned frame = 0;  // animation counter, 18.2 per second
-    int age = -1;        // of an explosion, up to 128; negative: take frame
+    std::uint16_t brightness = 0xffff; // of the sky, 0: night
+    bool night = false;                // runway lights
+    // Which windows of a building are lit in the dark, GameModels::window_lights, and
+    // the building's position on the map, which varies them.
+    std::span<const std::uint8_t> window_lights;
+    unsigned place_x = 0, place_z = 0;
+    unsigned gear = 0;  // 0 .. 6, position of gear and flaps
+    unsigned frame = 0; // animation counter, 18.2 per second
+    int age = -1;       // of an explosion, up to 128; negative: take frame
     // Moving parts of aircraft, in degrees.
     double gear_angle = 0, sweep_angle = 0, hook_angle = 0;
     bool canopy_closed = true, engine_out = false, outside = false;

@@ -251,7 +251,8 @@ mix     = min(1/2, 8 * diffuse)
 color   = base + (brightest - base) * (diffuse + (shine - diffuse) * mix)
 ```
 
-At night shades above 1A go down by up to 7 steps, but not below 1B.
+At night shades above 1A go down by up to 7 steps, but not below 1B: by
+`(100 - high byte of 5538:1136) >> 5`.
 
 The original computes in 16 bits, and at the coarser levels with whole units.
 Small surfaces then flicker between their two sides. A native renderer gets
@@ -289,7 +290,7 @@ Vertices are `v`, colors `c`. "Moved" means by the difference of two vertices.
 | C0 | c, parts, count, edge, v | lights along an edge, from 22:00 to 6:00 |
 | D8, DA | c, v … | dots; moved |
 | D0, D2 | c, v, pattern | lit windows of a building at night, see below |
-| E0, E2 | c, v, pattern | the same as dots, not used by any model |
+| E0, E2 | c, v, pattern | the same as points, from farther away |
 | CE, D4 | | shadow of a low, of a tall building, see below |
 | 08 | altitude, polygons | shadow of an aircraft, see below |
 
@@ -323,11 +324,23 @@ off. From the cockpit distant shadows are left out by the detail setting at
 
 D0 and D2 (145C:8857) repeat a parallelogram, the window, in rows and columns.
 Vertices are v0 to v2 for the window, then its place in the next row and in the
-next column. How many there are comes from 5538:[1160], +28 or +26 for the rows and
-+24 for the columns; 52 sets the three. A window is lit if two patterns of 16 bits agree: one of
-five at 145C:8B7C, shifted by the building's place, and one at 145C:8C7C that has
-more bits the darker it is. The word at 5538:1136 is the brightness; from D000 up
-no window is lit. The new code does not draw them yet.
+next column. E0 and E2 (145C:8664) are the same for a building farther away:
+points, with only v0 and the two places. Below a distance of 78 they have 3 pixels
+and the next color. The parameters of a building are at 5538:[1160]: bit 2 of +10
+turns windows on, +28 (D0, E0) or +26 (D2, E2) is the number of rows and +24 that
+of columns plus one. 52 sets the three numbers.
+
+The word at 5538:1136 is the brightness of the sky; from D000 up no window is lit.
+Below, one is lit if its bit is set in two words, highest bit first:
+
+- one of 16 at 145C:8C7C, by the darkness (the top 4 bits of the negated
+  brightness; the darker, the more bits), with a bit for each column;
+- one of a pattern of two blocks of 16 at 145C:8B7C, a word for each row and the
+  second block from column 16 on. The number in the list picks the pattern through
+  145C:8B68, or 8B72 for points from a distance of A0 on. The low two bits of the
+  building's place (5538:0200, 0204) shift it, so that neighbors differ.
+
+The patterns lie transposed in the file. 145C:8ACC turns them at the start.
 
 These fill vertex slots:
 
@@ -405,6 +418,7 @@ from the same objects in the same order. `jetfighter-port --native` shows it.
 | 145C:27B8 | a terrain polygon is about to be transformed |
 | 145C:04A9, 5184 | a solid, a ground object is about to be drawn, its level chosen |
 | 289A:153D | sines and cosines of the view, more precise than the matrix |
+| 7B7E:2FF4 | time of day in seconds, 32 bits, low word first. Instant Flight (3738:DD39) starts at 23:30 if the DOS clock's second is odd, else at 06:08 |
 | 7B7E:0012 | view matrix, 1/256, rows scaled by 168, 252 and 128 |
 | 7B7E:0084 | minus the eye's position, x y z, 32 bits, high word first, 1/256 unit |
 | 5538:0200, 0206 | the object's position in 2^[21E] units: whole, and as 0084 |
@@ -456,5 +470,8 @@ half a degree off, more than 5 of its pixels when zoomed 4 times.
   With `--depth` the order between objects no longer matters, but surfaces in
   the same plane, such as runway markings, fight for it.
 
-Still missing: joints, lit windows and darkness at night in a running flight, movement between the game's own pictures, and OpenXR. The game leaves
-out objects outside its own view, which a wider one would show.
+The viewer shows city buildings (VDATA-5FD8) in one shape and without windows,
+because the game sizes them only when it draws them.
+
+Still missing: joints, movement between the game's own pictures, and OpenXR. The
+game leaves out objects outside its own view, which a wider one would show.

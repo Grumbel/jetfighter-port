@@ -37,6 +37,7 @@ struct Flight {
     std::vector<Press> presses;
     bool map = false;
     std::vector<Stick> sticks = {};
+    std::optional<int> minutes = {}; // of the day
 };
 const std::map<std::string, Flight> flights = {
     {"ahead", {24000, {}}},
@@ -45,6 +46,8 @@ const std::map<std::string, Flight> flights = {
     {"map", {22000, {{19000, 0x32}}, true}},
     // Down to the ground, seen from behind, where the shadow comes into view.
     {"low", {28800, {{24500, 0x4a}}, false, {{18000, 0, -1}, {24000, 0, 0}}}},
+    {"night", {28000, {{18500, 0x34}, {19000, 0x34}}, false, {}, 23 * 60 + 30}},
+    {"dusk", {24000, {}, false, {}, 20 * 60}},
 };
 
 struct Point {
@@ -67,7 +70,7 @@ std::optional<Point> project(const Scene &scene, const DrawList &list, const Pri
 
 struct Totals {
     unsigned scenes = 0, compared = 0, missing = 0, native = 0, extra = 0, roofs = 0, specks = 0,
-             shadows = 0;
+             shadows = 0, windows = 0;
     double worst = 0;
     std::map<std::array<unsigned, 3>, unsigned> extra_of; // model, header, color
 };
@@ -119,6 +122,8 @@ void compare(const Scene &scene, Totals &totals) {
             ++totals.compared;
             totals.specks += specks;
             totals.shadows += part.base > 1 && p.kind == Primitive::polygon && p.color <= 4;
+            // Of the generic city building.
+            totals.windows += part.base == 0x5fd8 && (p.color == 0xa1 || p.color == 0xa2);
             const double d = nearest(scene, scene.list, part.first, end, p, *at, specks, false);
             if (d < 0 || d > limit) {
                 if (++totals.missing <= 10)
@@ -171,6 +176,7 @@ int fly(const char *game, const std::string &name) {
         Machine machine(drive, config);
         SceneCapture capture(machine);
         capture.record_original = true;
+        capture.flight_time = flight.minutes;
         // Past the title, then the first flight in the menu.
         std::vector<Press> presses = {{2000, 2}, {16000, 9}};
         presses.insert(presses.end(), flight.presses.begin(), flight.presses.end());
@@ -205,9 +211,10 @@ int fly(const char *game, const std::string &name) {
     for (const auto &problem : problems)
         std::printf("problem: %s\n", problem.c_str());
     std::printf("%s: %u scenes, %u primitives compared, %u missing, worst %.2f of the limit; "
-                "%u native, %u extra, %u roofs; %u specks, %u shadows\n",
+                "%u native, %u extra, %u roofs; %u specks, %u shadows, %u lit windows\n",
                 name.c_str(), totals.scenes, totals.compared, totals.missing, totals.worst,
-                totals.native, totals.extra, totals.roofs, totals.specks, totals.shadows);
+                totals.native, totals.extra, totals.roofs, totals.specks, totals.shadows,
+                totals.windows);
     for (const auto &[key, count] : totals.extra_of)
         std::printf("extra: model %04x header %04x color %02x: %u\n", key[0], key[1], key[2],
                     count);
@@ -216,7 +223,8 @@ int fly(const char *game, const std::string &name) {
     if (flight.map)
         return !shown_before || shown_at_end || !problems.empty();
     return !problems.empty() || totals.scenes < 3 || totals.compared < 200 || totals.missing ||
-           totals.extra || lost || (name == "low" && !totals.shadows);
+           totals.extra || lost || (name == "low" && !totals.shadows) ||
+           (flight.minutes && !totals.windows);
 }
 
 } // namespace
@@ -224,7 +232,7 @@ int fly(const char *game, const std::string &name) {
 int main(int argc, char **argv) {
     try {
         if (argc != 3 || !flights.count(argv[2])) {
-            std::cerr << "usage: scene-tests GAME_DIR ahead|zoom|outside|map|low\n";
+            std::cerr << "usage: scene-tests GAME_DIR ahead|zoom|outside|map|low|night|dusk\n";
             return 2;
         }
         return fly(argv[1], argv[2]);

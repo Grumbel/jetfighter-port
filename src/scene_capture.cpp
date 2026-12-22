@@ -42,10 +42,12 @@ constexpr double scale_x = 168, scale_y = 252, scale_z = 128;
 } // namespace
 
 struct SceneCapture::Impl {
-    Impl(Machine &m, const bool &record) : machine(m), record_original(record) {}
+    Impl(Machine &m, const bool &record, const std::optional<int> &time)
+        : machine(m), record_original(record), flight_time(time) {}
 
     Machine &machine;
     const bool &record_original;
+    const std::optional<int> &flight_time;
     std::uint32_t base = 0; // the variables, 0: nothing is watched
     Scene next;
     // The game draws in turn to pages 0000, 4000 and 8000 and may be done with
@@ -55,7 +57,7 @@ struct SceneCapture::Impl {
     Rows camera{}, precise{};
     std::array<double, 3> original_scale{1, 1, 1}; // of the view matrix
     enum class Source { other, terrain, object } source = Source::other;
-    bool precise_known = false, in_sky = false, drawing = false;
+    bool precise_known = false, in_sky = false, drawing = false, time_set = false;
     std::vector<std::string> problems;
 
     // ---- memory --------------------------------------------------------
@@ -115,6 +117,16 @@ struct SceneCapture::Impl {
         on(frame_code, 0x07df, &Impl::on_end);
     }
 
+    // Before a flight's first picture; the game follows its clock from there.
+    void set_time() {
+        if (time_set || !flight_time)
+            return;
+        time_set = true;
+        const auto seconds = std::uint32_t(*flight_time) * 60;
+        machine.poke16(address(vars, 0x2ff4), std::uint16_t(seconds));
+        machine.poke16(address(vars, 0x2ff6), std::uint16_t(seconds >> 16));
+    }
+
     // ---- camera --------------------------------------------------------
     // The game computes the view matrix with 8 bits after the point, too
     // coarse for a steady picture. Its sines and cosines have 14.
@@ -166,6 +178,7 @@ struct SceneCapture::Impl {
 
     // ---- picture -------------------------------------------------------
     void on_begin() {
+        set_time();
         next.list.clear();
         next.original.clear();
         next.parts.clear();
@@ -373,6 +386,9 @@ struct SceneCapture::Impl {
             }
         }
 
+        const auto window_lights = segment.u16(0x1136) < 0xd000
+                                       ? bytes(renderer, 0x8b7c, window_lights_size)
+                                       : std::vector<std::uint8_t>{};
         ModelView look;
         look.eye = transposed_times(turn, position * -1);
         look.detail_distance = flat ? 0 : 1;
@@ -396,7 +412,10 @@ struct SceneCapture::Impl {
             look.altitude = std::max(0.0, position.y + next.height);
         }
         look.night = lights_on();
-        look.darkness = 0;
+        look.brightness = segment.u16(0x1136);
+        look.window_lights = window_lights;
+        look.place_x = segment.u16(0x200);
+        look.place_z = segment.u16(0x204);
         const unsigned gear = u8(vars, record + 0x7c);
         look.gear = gear & 15;
         look.gear_angle = std::min((gear & 0x70) << 6, 0x1c20u) / 80.0;
@@ -477,8 +496,9 @@ struct SceneCapture::Impl {
         const std::size_t ground = next.list.primitives.size();
         for (std::size_t i = 0; i < entries.size(); i += 6) {
             const Vec3 at{x + word(entries, i), -next.height, z + word(entries, i + 2)};
-            const double ax = std::abs(at.x), az = std::abs(at.z);
-            if (std::max(ax, az) + std::min(ax, az) / 2 >= reach * 1024.0)
+            // 1FAD, in whole units.
+            const double ax = std::abs(std::floor(at.x)), az = std::abs(std::floor(at.z));
+            if (std::max(ax, az) + std::floor(std::min(ax, az) / 2) >= reach * 1024.0)
                 continue;
             const unsigned color = speck_color(at, ground);
             const int kind = word(entries, i + 4);
@@ -592,7 +612,7 @@ struct SceneCapture::Impl {
 };
 
 SceneCapture::SceneCapture(Machine &machine)
-    : impl_(std::make_unique<Impl>(machine, record_original)) {}
+    : impl_(std::make_unique<Impl>(machine, record_original, flight_time)) {}
 SceneCapture::~SceneCapture() {
     if (impl_->base)
         impl_->machine.clear_watches();
@@ -606,7 +626,7 @@ void SceneCapture::update() {
         s.machine.clear_watches();
         s.machine.vga().drawing_world(false);
         s.scenes = {};
-        s.drawing = s.precise_known = false;
+        s.drawing = s.precise_known = s.time_set = false;
     }
     s.base = s.machine.simulator_data();
     if (!s.base)
