@@ -13,6 +13,9 @@ stays in the cockpit on the 1996 v1.05wp hard-disk package. On the 1991
 floppy build the simulator loads, switches to the 320x200 flight mode,
 and then deliberately returns to the main menu.
 
+The 3D models, map tiles and palette have their own page,
+[model_format.md](model_format.md).
+
 ## Packages
 
 ### 1991 floppy set

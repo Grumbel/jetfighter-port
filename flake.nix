@@ -83,6 +83,11 @@
           program = "${self.packages.${system}.jetfighter}/bin/jetfighter";
           meta.description = "Unpack JetFighter II and run it in DOSBox-X";
         };
+        viewer = {
+          type = "app";
+          program = "${self.packages.${system}.port}/bin/jetfighter-viewer";
+          meta.description = "Show the 3D models of an unpacked JetFighter II";
+        };
       });
 
       checks = eachSystem (system:
@@ -92,7 +97,7 @@
           extractShr = self.packages.${system}.extractShr;
         in {
           jetfighter = launcher;
-          # Building the port also runs its machine tests.
+          # Building the port also runs its machine and model tests.
           port = self.packages.${system}.port;
           help = pkgs.runCommand "jetfighter-help" {
             nativeBuildInputs = [ launcher ];
@@ -152,6 +157,7 @@
                     '=============' \
                     '  cmake -S . -B build && cmake --build build && ctest --test-dir build' \
                     '  build/jetfighter-port local/jf2-105' \
+                    '  build/jetfighter-viewer local/jf2-105' \
                     '  jetfighter                       v1.05wp in DOSBox-X when _f2.shr is present' \
                     '  jetfighter --instant             VGA, then Instant Flight' \
                     '  jetfighter --source floppy       1991 disk images' \

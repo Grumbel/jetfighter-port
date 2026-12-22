@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+#include "model_draw.hpp"
+#include <array>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace jf2 {
+
+using GlProc = void (*)();
+using GlLoader = GlProc (*)(const char *name);
+
+using Mat4 = std::array<float, 16>; // column-major, as OpenGL takes it
+
+// World to eye for an eye at a point, looking along forward. World and eye
+// space are both right-handed; the eye looks along its negative z.
+Mat4 look_along(const Vec3 &eye, const Vec3 &forward, const Vec3 &up);
+// A frustum from the tangents of its four half angles, signed (left and down
+// negative) as OpenXR gives them. The far plane is at infinity.
+Mat4 projection(double left, double right, double down, double up, double near_plane);
+Mat4 multiply(const Mat4 &a, const Mat4 &b);
+
+// Draws display lists with OpenGL 3.3 core or OpenGL ES 2.0, whichever
+// context is current. It knows nothing of windows, cameras or the game's
+// memory, so one list can be drawn to several targets, one per eye.
+class GlView {
+  public:
+    GlView(GlLoader loader, bool gles);
+    ~GlView();
+    GlView(const GlView &) = delete;
+    GlView &operator=(const GlView &) = delete;
+
+    void palette(const std::array<std::array<std::uint8_t, 3>, 256> &colors) { palette_ = colors; }
+    void clear(int x, int y, int width, int height, std::array<float, 3> color);
+
+    struct Options {
+        bool wireframe = false;
+        // False: painter's order, exactly as the game draws. True: a depth
+        // test, with later primitives of a model slightly nearer.
+        bool depth_test = false;
+        float line_width = 1, point_scale = 1; // pixels per original pixel
+    };
+    void upload(const DrawList &list, bool wireframe);
+    // Draws what was uploaded into a rectangle of the current framebuffer.
+    void draw(int x, int y, int width, int height, const Mat4 &view_projection,
+              const Options &options);
+
+    // The rectangle's pixels, top row first.
+    std::vector<std::uint32_t> read_pixels(int width, int height);
+
+  private:
+    struct Gl;
+    struct Vertex {
+        float x, y, z, size;
+        std::uint8_t r, g, b, a;
+        float order;
+    };
+    struct Batch {
+        unsigned mode;
+        int first, count;
+    };
+    void add(unsigned mode, std::span<const Vertex> vertices);
+    Gl *gl_;
+    bool gles_;
+    unsigned program_ = 0, buffer_ = 0, array_ = 0;
+    int u_matrix_ = -1, u_point_ = -1, u_bias_ = -1;
+    std::array<std::array<std::uint8_t, 3>, 256> palette_{};
+    std::vector<Vertex> vertices_;
+    std::vector<Batch> batches_;
+};
+
+} // namespace jf2

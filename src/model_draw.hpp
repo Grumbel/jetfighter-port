@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+#include "model_data.hpp"
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace jf2 {
+
+// World space is right-handed: x to the left of a viewer who looks along z,
+// y up. One unit is one step of a map position.
+struct Vec3 {
+    double x = 0, y = 0, z = 0;
+    Vec3 operator+(const Vec3 &o) const { return {x + o.x, y + o.y, z + o.z}; }
+    Vec3 operator-(const Vec3 &o) const { return {x - o.x, y - o.y, z - o.z}; }
+    Vec3 operator*(double s) const { return {x * s, y * s, z * s}; }
+};
+inline double dot(const Vec3 &a, const Vec3 &b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline Vec3 cross(const Vec3 &a, const Vec3 &b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+inline double length(const Vec3 &a) { return std::sqrt(dot(a, a)); }
+inline Vec3 normalize(const Vec3 &a) {
+    const double l = length(a);
+    return l > 0 ? a * (1 / l) : a;
+}
+
+struct Primitive {
+    enum Kind : std::uint8_t { polygon, line, point, disc } kind = polygon;
+    std::uint8_t color = 0;  // palette index
+    std::uint16_t count = 0; // vertices, from first on
+    std::uint32_t first = 0;
+    float size = 1; // point: pixels of a 320x176 view; disc: radius in units
+};
+
+// Back to front: the format has no depth, each model sorts itself for the
+// eye position it is decoded for.
+struct DrawList {
+    std::vector<Vec3> vertices;
+    std::vector<Primitive> primitives;
+    void clear() {
+        vertices.clear();
+        primitives.clear();
+    }
+};
+
+// What a model's drawing program asks about the outside world.
+struct ModelView {
+    Vec3 eye; // relative to the model's origin
+    // Distance to compare with level of detail thresholds, in units. The
+    // zoomed views of the game scale it. Negative: the eye's distance.
+    double detail_distance = -1;
+    Vec3 sunlight{0.5, -0.7, 0.5}; // the direction it travels in
+    double darkness = 0;           // 0 day .. 1 night
+    bool night = false;            // runway and window lights
+    unsigned gear = 0;             // 0 .. 6, position of gear and flaps
+    unsigned frame = 0;            // animation counter, 18.2 per second
+};
+
+struct DecodeResult {
+    int lod = -1;                      // the level that was drawn
+    std::vector<std::string> problems; // data the decoder could not follow
+};
+
+int select_lod(const Model &model, double detail_distance); // -1: too far away
+std::string lod_info(const Segment &segment, const Model &model, unsigned lod);
+
+// Appends the model to list, moved by position. lod -1 selects by distance;
+// a forced level also makes its distance bands act as if just in range.
+DecodeResult decode_model(const Segment &segment, const Model &model, const ModelView &view,
+                          int lod, const Vec3 &position, DrawList &list);
+
+} // namespace jf2

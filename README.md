@@ -8,7 +8,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Linux port of Velocity's *JetFighter II: Advanced Tactical Fighter*, in
 its first stage: `jetfighter-port` runs the original program files on an
 emulated CPU (Unicorn), with DOS, the BIOS and the PC hardware replaced
-by host code and SDL3. No part of the game itself is native code yet.
+by host code and SDL3. No part of the running game is native code yet; the
+[model viewer](#model-viewer) is a first step.
 
 The Nix flake also unpacks a local copy of the game and can run it in
 DOSBox-X for comparison. The game files are not part of this repository
@@ -83,6 +84,30 @@ ctest --test-dir build
 `src/machine.cpp` is the CPU, ports and interrupts, `src/bios.cpp` and
 `src/dos.cpp` the services, `src/vga.cpp` the display, `src/gamepad.cpp`
 the gamepad layout, `src/sdl_host.cpp` the window, sound and input.
+
+## Model viewer
+
+`jetfighter-viewer` shows the 3D models and map tiles of v1.05wp with native
+code and OpenGL. It is the start of a new renderer for the port.
+
+```sh
+nix run .#viewer -- local/jf2-105
+nix run .#viewer -- --tile ORAA local/jf2-105
+nix run .#viewer -- --list local/jf2-105
+```
+
+Left and Right change the model, `T` the map tile, Up and Down the level of
+detail. Drag with the left mouse button to turn, with the right one to move,
+and use the wheel to zoom. `W` is wireframe, `D` a depth buffer instead of the
+original drawing order, `S` side-by-side stereo, `N` night, `G` the landing
+gear. `--gles` uses OpenGL ES 2.0 instead of OpenGL 3.3. `--obj FILE` and
+`--screenshot FILE` write files; see `--help`.
+
+The formats are described in [docs/model_format.md](docs/model_format.md).
+`src/model_data.cpp` reads the files, `src/model_draw.cpp` turns a model into
+polygons and lines, `src/gl_view.cpp` draws them. With
+`cmake -DJF2_GAME_DIR=$PWD/local/jf2-105`, `ctest` also compares every model
+with what the original code draws.
 
 ## Run in DOSBox-X
 
