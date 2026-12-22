@@ -398,6 +398,8 @@ from the same objects in the same order. `jetfighter-port --native` shows it.
 
 The emulated VGA remembers for every byte whether the world or something else
 wrote it last. Head-up display and panel are laid over the scene that way.
+[cockpit.md](cockpit.md) describes how the game draws them, and its three display
+pages.
 
 City buildings share a few models. Before each one the game writes the next set
 of shapes and colors into the model (145C:0194, 01DA, 0223 choose the kind, 8354,

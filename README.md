@@ -110,7 +110,8 @@ original drawing order, `S` side-by-side stereo, `N` night, `G` the landing
 gear. `--gles` uses OpenGL ES 2.0 instead of OpenGL 3.3. `--obj FILE` and
 `--screenshot FILE` write files; see `--help`.
 
-The formats are described in [docs/model_format.md](docs/model_format.md).
+The formats are described in [docs/model_format.md](docs/model_format.md),
+the drawing of HUD and panel in [docs/cockpit.md](docs/cockpit.md).
 `src/model_data.cpp` reads the files, `src/model_draw.cpp` turns a model into
 polygons and lines, `src/gl_view.cpp` draws them. With
 `cmake -DJF2_GAME_DIR=$PWD/local/jf2-105`, `ctest` also compares every model
