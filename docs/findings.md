@@ -375,6 +375,28 @@ up within 0.4 seconds with no key pressed, and sending 2 or 3 instead of
 `JF2A.EXE` contains the switches `/CGA`, `/EGA` and `/VGA`; they have not
 been tried.
 
+## Joystick and sound in v1.05wp
+
+Offsets are in `VDATA.DAT`.
+
+* `0x2d21b` reads the stick. It writes port 201h and then counts, in a
+  `LOOP` of at most 1000 passes with interrupts off, until both axis bits
+  have dropped. The result depends only on the number of port reads.
+* Before calibration the center is 300 and the limits are 150 and 450. The
+  port ends each axis after `300 + 150 * position` reads, so the built-in
+  calibration fits and `--cycles` has no influence. Timing the axis in
+  microseconds, as the hardware does, needs a cost for each port read;
+  without one, the count ran past 450 and half a deflection acted as full.
+* `0x2d203` reads the two buttons. The input code turns button 1 into the
+  scan code of Space and button 2 into that of Enter.
+* An absent stick counts to 1000, which the simulator scales to full right
+  and down if the joystick is on.
+* JOYSTICK ON changes memory only. SAVE All Changes writes `JF2Z.DAT`, and
+  `JF2A.EXE` moves that into `ROSTER.DAT` after a regular exit.
+* The AdLib detection at `0x2a968` checks the timer flags but returns 1 in
+  either case. The shipped `ROSTER.DAT` selects the PC speaker (byte 0x1D
+  is 0; AdLib is 1).
+
 ## Cockpit check
 
 DOSBox-X, `machine=svga_s3`, `memsize=16`, `core=normal`,

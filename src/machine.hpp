@@ -196,7 +196,7 @@ class Machine {
     std::uint8_t keyboard_data_ = 0;
     bool keyboard_full_ = false;
     std::uint64_t keyboard_next_ = 0;
-    std::uint64_t joystick_start_ = 0;
+    unsigned joystick_reads_ = 1000; // since the axes were triggered
     bool extended_ = false;
     std::vector<std::int16_t> speaker_;
 

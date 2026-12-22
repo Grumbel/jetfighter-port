@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -33,11 +34,15 @@ the BIOS and the PC hardware replaced by SDL3.
   --fullscreen          start in full screen (Alt+Enter toggles)
   --square-pixels       do not stretch 320x200 to 4:3
   --mute                no sound
+  --joystick NAME       use the first joystick whose name contains NAME, or
+                        "none" (default: a gamepad, else the first joystick)
 
 Diagnostics:
   --headless            no window; run as fast as possible, fixed clock
   --run-ms N            stop after N emulated milliseconds
   --key MS:KEY[:HOLD]   press KEY at MS for HOLD milliseconds (default 100)
+  --stick MS:X,Y[,B]    from MS on, hold a joystick at X,Y (percent, right and
+                        down positive) with button B (1, 2 or 12) pressed
   --screenshot MS:FILE  write a PNG
   --dump MS:FILE        write the 640K of conventional memory
   --wav FILE            record the sound output
@@ -47,12 +52,13 @@ Diagnostics:
 
 struct Options {
     fs::path game, state;
-    std::string program = "JF2.EXE", arguments, wav;
+    std::string program = "JF2.EXE", arguments, wav, joystick;
     unsigned cycles = 12000;
     std::uint64_t run_ms = 0;
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
     std::multimap<std::uint64_t, std::string> screenshots, dumps;
+    std::multimap<std::uint64_t, jf2::Joystick> sticks;
 };
 
 struct UsageError : std::runtime_error {
@@ -80,6 +86,15 @@ void add_key(Options &options, std::uint64_t at, std::string_view name, std::uin
         throw UsageError("unknown key: '" + std::string(name) + "'");
     options.keys.emplace(at, std::pair(*code, true));
     options.keys.emplace(at + hold_us, std::pair(*code, false));
+}
+
+jf2::Joystick stick(const std::string &text) {
+    int x = 0, y = 0, buttons = 0, used = 0;
+    const int fields = std::sscanf(text.c_str(), "%d,%d%n,%d%n", &x, &y, &used, &buttons, &used);
+    if (fields < 2 || std::size_t(used) != text.size() || std::abs(x) > 100 || std::abs(y) > 100 ||
+        (buttons != 0 && buttons != 1 && buttons != 2 && buttons != 12))
+        throw UsageError("expected X,Y or X,Y,BUTTONS, got '" + text + "'");
+    return {true, x / 100.0, y / 100.0, {buttons == 1 || buttons == 12, buttons >= 2}};
 }
 
 Options parse(int argc, char **argv) {
@@ -123,7 +138,12 @@ Options parse(int argc, char **argv) {
                 name.resize(colon);
             }
             add_key(options, at, name, hold * 1000);
-        } else if (arg == "--screenshot")
+        } else if (arg == "--stick") {
+            const auto [at, position] = timed(value());
+            options.sticks.emplace(at, stick(position));
+        } else if (arg == "--joystick")
+            options.joystick = value();
+        else if (arg == "--screenshot")
             options.screenshots.insert(timed(value()));
         else if (arg == "--dump")
             options.dumps.insert(timed(value()));
@@ -140,6 +160,8 @@ Options parse(int argc, char **argv) {
     }
     if (options.game.empty())
         throw UsageError("missing GAME_DIRECTORY");
+    if (!options.sticks.empty() && !options.headless)
+        throw UsageError("--stick needs --headless");
     if (options.headless && !options.run_ms)
         throw UsageError("--headless needs --run-ms");
     if (options.state.empty()) {
@@ -195,7 +217,7 @@ int run(Options options) {
     std::unique_ptr<jf2::SdlHost> host;
     if (!options.headless)
         host = std::make_unique<jf2::SdlHost>(
-            jf2::HostOptions{options.fullscreen, options.mute, options.square});
+            jf2::HostOptions{options.fullscreen, options.mute, options.square, options.joystick});
 #else
     if (!options.headless)
         throw std::runtime_error("built without SDL3; only --headless is available");
@@ -217,6 +239,10 @@ int run(Options options) {
             const auto [code, down] = options.keys.begin()->second;
             machine.key(code, down);
             options.keys.erase(options.keys.begin());
+        }
+        while (!options.sticks.empty() && options.sticks.begin()->first <= now) {
+            machine.joystick = options.sticks.begin()->second;
+            options.sticks.erase(options.sticks.begin());
         }
         for (auto &[at, path] : options.screenshots)
             if (at <= now && !path.empty()) {

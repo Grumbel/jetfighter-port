@@ -4,6 +4,7 @@
 #include "machine.hpp"
 #include "font8x8_basic.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <iostream>
 #include <stdexcept>
@@ -526,10 +527,14 @@ std::uint8_t Machine::port_in8(std::uint16_t port) {
     case 0x201: {
         if (!joystick.connected)
             return 0xff;
-        // Each axis is a one-shot: 24.2 us plus 0.011 us per ohm, 0-100K.
-        const auto elapsed = (clock_ - joystick_start_) * 1e6 / Pit::frequency;
+        // Each axis is a one-shot whose length follows the stick. Software
+        // times it by counting reads, so count reads as well: the result then
+        // does not depend on the emulated speed. The range is the one that
+        // JetFighter II assumes before calibration, 300 in the center and
+        // 150 to 450 at the limits.
+        const unsigned reads = joystick_reads_ < 1000 ? joystick_reads_++ : 1000;
         auto running = [&](double axis) {
-            return elapsed < 24.2 + 1100.0 * (std::clamp(axis, -1.0, 1.0) + 1) / 2;
+            return reads < unsigned(std::lround(300 + 150 * std::clamp(axis, -1.0, 1.0)));
         };
         return 0xc0 | (joystick.buttons[0] ? 0 : 0x10) | (joystick.buttons[1] ? 0 : 0x20) | 0x0c |
                (running(joystick.x) ? 1 : 0) | (running(joystick.y) ? 2 : 0);
@@ -569,7 +574,7 @@ void Machine::port_out8(std::uint16_t port, std::uint8_t value) {
         pic_mask_ = value;
         return;
     case 0x201:
-        joystick_start_ = clock_;
+        joystick_reads_ = 0;
         return;
     case 0x388:
     case 0x389:

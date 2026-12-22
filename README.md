@@ -35,18 +35,44 @@ nix run .#port -- local/jf2-105
 | `--square-pixels` | 16:10 picture instead of the original 4:3 |
 | `--cycles N` | Emulated speed in instructions per millisecond, default 12000 |
 | `--state-dir DIR` | Where the game's writes go |
+| `--joystick NAME` | Use the joystick whose name contains NAME, or `none` |
 | `--mute` | No sound |
 
 The game directory is only read. Files the game writes, such as
 `ROSTER.DAT`, go to `$XDG_STATE_HOME/jetfighter-port` (by default
 `~/.local/state/jetfighter-port`) and take precedence over the originals.
 
-The game's own keys are listed in its `NOTES.TXT`: the numeric keypad
-steers, `1` to `0` set the throttle, `Esc` opens the in-flight menu.
-Mouse, joystick, PC speaker and AdLib are emulated. Sound Blaster is not.
+All keys are listed in [docs/keys.md](docs/keys.md). In short: the numeric
+keypad steers, `1` to `0` set the throttle, `Esc` opens the in-flight menu.
+
+### Joystick
+
+The port uses the left stick and the first two buttons (A and B) of a
+gamepad, or the first two axes and buttons of another joystick. Gamepads
+are preferred, because some keyboards also register as joysticks. Button
+1 fires, button 2 selects the weapon.
+
+The game's own pilot has the joystick switched off. To turn it on for good:
+
+1. In flight, press `Esc`, `Enter`, choose JOYSTICK SETTINGS, then
+   JOYSTICK ON, and press `Esc` until the menu is gone.
+2. Press `Esc`, `J`, choose SAVE All Changes and press `Enter` (the screen
+   does not react), then choose RESUME PLAY.
+3. Leave through EXIT TO DOS in the `Esc` menu. Closing the window loses
+   the setting.
+
+The setting belongs to the pilot. No calibration is needed; the emulated
+stick matches the game's built-in range.
+
+### Sound
+
+PC speaker and AdLib are emulated, Sound Blaster is not. The menu music is
+always AdLib. In flight the game starts with the PC speaker; for AdLib
+choose it in Setup / Options, 1-USER PREFERENCES, key `2`, or in flight
+with `Esc`, `O`. This is also saved when leaving through EXIT TO DOS.
 
 For scripted runs without a display, `--headless --run-ms MS` takes timed
-`--key`, `--screenshot`, `--wav`, `--dump` and `--trace` options; see
+`--key`, `--stick`, `--screenshot`, `--wav`, `--dump` and `--trace` options; see
 `--help`. Build from source inside `nix develop`:
 
 ```sh

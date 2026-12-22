@@ -28,11 +28,12 @@ bool Pit::speaker_high() const {
 void Pit::advance(std::uint64_t ticks) {
     refresh_ += ticks;
     // Average the speaker level over each output sample. That keeps
-    // pulse-width modulated effects instead of aliasing them.
+    // pulse-width modulated effects instead of aliasing them. The level puts
+    // a full square wave near the loudness of the AdLib music.
     auto &speaker = channels_[2];
     for (std::uint64_t i = 0; i < ticks; ++i) {
         if (control_ & 2)
-            audio_sum_ += speaker_high() ? 5000 : -5000;
+            audio_sum_ += speaker_high() ? 1800 : -1800;
         ++audio_ticks_;
         if (control_ & 1) {
             if (speaker.remaining > 1)

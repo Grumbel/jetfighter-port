@@ -5,12 +5,14 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
 
 namespace jf2 {
 class Machine;
 
 struct HostOptions {
     bool fullscreen = false, mute = false, square_pixels = false;
+    std::string joystick; // part of a name, "none", or empty for the default
 };
 
 // Window, sound and input. Knows the machine only through its host-side

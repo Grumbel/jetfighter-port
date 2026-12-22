@@ -8,6 +8,8 @@
 #include <cmath>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace jf2 {
 namespace {
@@ -144,6 +146,14 @@ std::uint16_t scancode(SDL_Scancode code) {
     }
 }
 
+// Thumbsticks do not return to the exact center. This is the dead zone that
+// XInput recommends for the left stick; the rest keeps its full range.
+double thumbstick(Sint16 value) {
+    constexpr double dead = 7849 / 32768.0;
+    const double x = value / 32768.0;
+    return std::abs(x) <= dead ? 0 : std::copysign((std::abs(x) - dead) / (1 - dead), x);
+}
+
 constexpr int sample_rate = 48000, frame_bytes = 4;
 
 } // namespace
@@ -154,12 +164,79 @@ struct SdlHost::Impl {
     SDL_Texture *texture = nullptr;
     SDL_AudioStream *audio = nullptr;
     SDL_Joystick *joystick = nullptr;
+    SDL_Gamepad *gamepad = nullptr; // set as well when it is a known gamepad
+    std::string joystick_name;
     std::set<std::uint16_t> held;
     int width = 0, height = 0;
     bool fullscreen = false, square = false;
 
-    ~Impl() {
+    void close_joystick() {
+        SDL_CloseGamepad(gamepad);
         SDL_CloseJoystick(joystick);
+        gamepad = nullptr;
+        joystick = nullptr;
+    }
+
+    // Some keyboards also register as joysticks, so a device that SDL knows
+    // to be a gamepad wins over one that merely comes first.
+    void choose_joystick() {
+        close_joystick();
+        if (joystick_name == "none")
+            return;
+        int count = 0;
+        SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+        for (const bool want_gamepad : {true, false})
+            for (int i = 0; i < count && !joystick; ++i) {
+                const char *name = SDL_GetJoystickNameForID(ids[i]);
+                if (joystick_name.empty() ? SDL_IsGamepad(ids[i]) != want_gamepad
+                                          : !name || !SDL_strcasestr(name, joystick_name.c_str()))
+                    continue;
+                joystick = SDL_OpenJoystick(ids[i]);
+                if (joystick && SDL_GetNumJoystickAxes(joystick) < 2)
+                    close_joystick();
+                if (joystick && SDL_IsGamepad(ids[i]))
+                    gamepad = SDL_OpenGamepad(ids[i]);
+            }
+        SDL_free(ids);
+        if (joystick)
+            SDL_Log("Joystick: %s", SDL_GetJoystickName(joystick));
+        else if (!joystick_name.empty())
+            SDL_Log("No joystick matches '%s'", joystick_name.c_str());
+    }
+
+    Joystick read_joystick() const {
+        Joystick state{true, 0, 0, {}};
+        if (gamepad) {
+            state.x = thumbstick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX));
+            state.y = thumbstick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY));
+            state.buttons[0] = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
+            state.buttons[1] = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST);
+        } else {
+            state.x = SDL_GetJoystickAxis(joystick, 0) / 32768.0;
+            state.y = SDL_GetJoystickAxis(joystick, 1) / 32768.0;
+            for (int i = 0; i < 2; ++i)
+                state.buttons[i] = SDL_GetJoystickButton(joystick, i);
+        }
+        return state;
+    }
+
+    // The guest runs on the system clock and the sound card on its own. Hold
+    // the queue near a fixed length by resampling, too little to be heard.
+    void play(std::span<const std::int16_t> samples) {
+        constexpr int target = sample_rate * 60 / 1000; // frames
+        const int queued = SDL_GetAudioStreamQueued(audio) / frame_bytes;
+        if (queued == 0) { // starting, or the emulation fell behind
+            const std::vector<std::int16_t> silence(std::size_t(target) * 2);
+            SDL_PutAudioStreamData(audio, silence.data(), target * frame_bytes);
+        } else if (queued > 4 * target)
+            return;
+        const float error = float(queued - target) / target;
+        SDL_SetAudioStreamFrequencyRatio(audio, 1 + 0.005f * std::clamp(error, -1.0f, 1.0f));
+        SDL_PutAudioStreamData(audio, samples.data(), int(samples.size_bytes()));
+    }
+
+    ~Impl() {
+        close_joystick();
         SDL_DestroyAudioStream(audio);
         SDL_DestroyTexture(texture);
         SDL_DestroyRenderer(renderer);
@@ -172,8 +249,9 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     // Leave SIGINT to the OS so that Ctrl-C works whatever the guest does.
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetAppMetadata("JetFighter II", nullptr, nullptr);
-    checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK));
+    checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
     impl_->square = options.square_pixels;
+    impl_->joystick_name = options.joystick;
     impl_->fullscreen = options.fullscreen;
     checked(SDL_CreateWindowAndRenderer("JetFighter II", 960, options.square_pixels ? 600 : 720,
                                         SDL_WINDOW_RESIZABLE |
@@ -245,23 +323,20 @@ bool SdlHost::poll(Machine &machine) {
         }
         case SDL_EVENT_JOYSTICK_ADDED:
             if (!s.joystick)
-                s.joystick = SDL_OpenJoystick(event.jdevice.which);
+                s.choose_joystick();
             break;
         case SDL_EVENT_JOYSTICK_REMOVED:
-            if (s.joystick && SDL_GetJoystickID(s.joystick) == event.jdevice.which) {
-                SDL_CloseJoystick(s.joystick);
-                s.joystick = nullptr;
-            }
+            if (s.joystick && SDL_GetJoystickID(s.joystick) == event.jdevice.which)
+                s.choose_joystick();
             break;
         }
     }
-    machine.joystick.connected = s.joystick != nullptr;
-    if (s.joystick) {
-        machine.joystick.x = SDL_GetJoystickAxis(s.joystick, 0) / 32768.0;
-        machine.joystick.y = SDL_GetJoystickAxis(s.joystick, 1) / 32768.0;
-        for (int i = 0; i < 2; ++i)
-            machine.joystick.buttons[i] = SDL_GetJoystickButton(s.joystick, i);
-    }
+    // The game takes a missing joystick for full deflection. Once it has seen
+    // one, leave a centered stick behind when a wireless pad drops out.
+    if (s.joystick)
+        machine.joystick = s.read_joystick();
+    else
+        machine.joystick = {machine.joystick.connected, 0, 0, {}};
     return true;
 }
 
@@ -285,11 +360,8 @@ void SdlHost::present(Machine &machine, std::span<const std::int16_t> audio) {
     checked(SDL_RenderClear(s.renderer));
     checked(SDL_RenderTexture(s.renderer, s.texture, nullptr, nullptr));
     checked(SDL_RenderPresent(s.renderer));
-    if (s.audio && !audio.empty()) {
-        // Keep latency bounded when the guest clock runs ahead of the device.
-        if (SDL_GetAudioStreamQueued(s.audio) < sample_rate * frame_bytes / 8)
-            SDL_PutAudioStreamData(s.audio, audio.data(), int(audio.size_bytes()));
-    }
+    if (s.audio && !audio.empty())
+        s.play(audio);
 }
 
 } // namespace jf2

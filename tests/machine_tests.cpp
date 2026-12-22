@@ -155,6 +155,29 @@ void keyboard() {
            "INT 16h shifted key");
 }
 
+void joystick() {
+    // Count the reads until one axis bit falls, then return the count / 2.
+    // 100: mov dx,201h; xor cx,cx; out dx,al
+    // 106: in al,dx; test al,MASK; jz 10eh; inc cx; jmp 106h
+    // 10e: shr cx,1; mov al,cl; mov ah,4ch; int 21h
+    Sandbox box;
+    auto axis = [&](std::uint8_t mask, double x, double y) {
+        return run(box, {0xba, 0x01, 0x02, 0x31, 0xc9, 0xee, 0xec, 0xa8, mask, 0x74, 0x03,
+                         0x41, 0xeb, 0xf8, 0xd1, 0xe9, 0x88, 0xc8, 0xb4, 0x4c, 0xcd, 0x21},
+                   [&](auto &m) { m.joystick = {true, x, y, {}}; });
+    };
+    expect(axis(1, 0, 1) == 150, "joystick x center");
+    expect(axis(2, 0, 1) == 225, "joystick y down");
+    expect(axis(1, -1, 0) == 75, "joystick x left");
+
+    // mov dx,201h; in al,dx; mov ah,4ch; int 21h
+    const Bytes buttons{0xba, 0x01, 0x02, 0xec, 0xb4, 0x4c, 0xcd, 0x21};
+    expect(run(box, buttons) == 0xff, "no joystick");
+    expect((run(box, buttons, [](auto &m) { m.joystick = {true, 0, 0, {false, true}}; }) & 0x30) ==
+               0x10,
+           "second joystick button");
+}
+
 void exec_child() {
     // The child exits with 93h, the parent passes AH=4Dh's code on.
     // 100: mov sp,0400h; mov ah,4ah; mov bx,40h; int 21h
@@ -253,7 +276,7 @@ void pit_rate() {
 int main() {
     for (auto test :
          {exit_code, divide_fault, timer_hook, user_timer_hook, test_registers, parse_file_name,
-          keyboard, exec_child, state_overlay, video, planar_write, pit_rate})
+          keyboard, joystick, exec_child, state_overlay, video, planar_write, pit_rate})
         try {
             test();
         } catch (const std::exception &error) {
