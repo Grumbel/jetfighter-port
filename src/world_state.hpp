@@ -62,6 +62,10 @@ class WorldState {
 
     double height() const { return height_; }
 
+    // The player's aircraft around the seat even while the pilot looks ahead,
+    // when the original leaves it out.
+    bool aircraft_around_seat = false;
+
   private:
     std::uint32_t address(int segment, unsigned offset) const;
     std::uint8_t u8(int segment, unsigned offset) const;

@@ -35,7 +35,8 @@ limit to the whole screen (3738:0EBC) and afterwards sets it back (0ED5).
 The panel is a bitmap that stays in the page. In ordinary flight it is not drawn
 again: the world is clipped along its outline, and instruments overwrite their
 own places. The outline is a table in 6538 from 03B6 on, two words per
-row (left, right), for the rows from 77h down. The HUD in contrast is drawn over
+row (left, right), for the rows from 77h down. They include the shift of
+[2F4A](#looking-around); values from 6001h on stand for rows without a panel. The HUD in contrast is drawn over
 the world every time.
 
 This is why the port can separate the layers exactly. Every byte of graphics

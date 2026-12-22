@@ -57,9 +57,11 @@ class GlView {
               const Options &options);
 
     // A picture over what was drawn, in XRGB8888. Where hole is not 0, what
-    // is below stays visible.
+    // is below stays visible. The picture's corners are at -1 and 1 on the x and
+    // y axes; place takes them to clip space.
     void draw_picture(int x, int y, int width, int height, std::span<const std::uint32_t> pixels,
-                      std::span<const std::uint8_t> hole, int columns, int rows);
+                      std::span<const std::uint8_t> hole, int columns, int rows,
+                      const Mat4 &place = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
 
     // The rectangle's pixels, top row first.
     std::vector<std::uint32_t> read_pixels(int width, int height);
@@ -81,9 +83,10 @@ class GlView {
     Gl *gl_;
     bool gles_;
     unsigned program_ = 0, buffer_ = 0, array_ = 0;
-    unsigned picture_program_ = 0, texture_ = 0;
+    unsigned picture_program_ = 0, texture_ = 0, corners_ = 0;
     std::vector<std::uint8_t> texels_;
     int u_matrix_ = -1, u_point_ = -1, u_bias_ = -1, u_haze_ = -1, u_haze_color_ = -1;
+    int u_place_ = -1;
     std::array<float, 32> haze_{};
     std::array<float, 3> haze_color_{};
     std::array<std::array<std::uint8_t, 3>, 256> palette_{};

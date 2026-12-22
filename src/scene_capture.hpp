@@ -28,6 +28,12 @@ struct Scene {
     // Of the ground, towards palette color 6F. The original has it in bands of
     // color below the horizon; terrain on top of them, such as water, has none.
     std::vector<HazeBand> haze;
+    // Where the instrument panel is in the original's picture: from panel_top on
+    // the first and last column of each row, all of them in the rows after that.
+    // Everything else over the world belongs to the head-up display.
+    static constexpr int panel_top = 0x77;
+    std::array<std::array<int, 2>, 43> panel{};
+    bool in_seat = false;   // looking ahead from the pilot's seat
     double height = 0;      // of the eye above the ground, in units
     std::uint16_t page = 0; // the display start address it was drawn for
     std::uint64_t number = 0;
@@ -71,6 +77,8 @@ class SceneCapture {
     std::vector<std::string> take_problems();
 
     bool record_original = false;
+    // For a head that can turn, see WorldState.
+    bool aircraft_around_seat = false;
     // Minutes of the day at which flights begin, instead of the game's choice.
     std::optional<int> flight_time;
 

@@ -44,12 +44,13 @@ constexpr double scale_x = 168, scale_y = 252, scale_z = 128;
 } // namespace
 
 struct SceneCapture::Impl {
-    Impl(Machine &m, const bool &record, const std::optional<int> &time)
-        : machine(m), record_original(record), flight_time(time) {}
+    Impl(Machine &m, const bool &record, const std::optional<int> &time, const bool &around)
+        : machine(m), record_original(record), flight_time(time), aircraft_around_seat(around) {}
 
     Machine &machine;
     const bool &record_original;
     const std::optional<int> &flight_time;
+    const bool &aircraft_around_seat;
     std::uint32_t base = 0; // the variables, 0: nothing is watched
     Scene next;
     // The game draws in turn to pages 0000, 4000 and 8000 and may be done with
@@ -184,6 +185,24 @@ struct SceneCapture::Impl {
         next.height = -s32(vars, 0x88) / 256.0;
     }
 
+    // docs/cockpit.md, "Order within a picture" and "Looking around".
+    void read_panel() {
+        next.in_seat = !u8(vars, 0xaf) && s16(vars, 0x2f4a) == 0;
+        for (unsigned i = 0; i < next.panel.size(); ++i)
+            next.panel[i] = {s16(raster, 0x3b6 + 4 * i), s16(raster, 0x3b8 + 4 * i)};
+    }
+
+    // The model has a canopy and the pilot's helmet, a ball, around the eye.
+    void clear_view_ahead(std::size_t begin, const Vec3 &forward) {
+        auto &all = next.list.primitives;
+        const auto hides = [&](const Primitive &p) {
+            const auto v = next.list.vertices.begin() + p.first;
+            return p.kind == Primitive::disc ||
+                   std::any_of(v, v + p.count, [&](const Vec3 &a) { return dot(a, forward) > 0; });
+        };
+        all.erase(std::remove_if(all.begin() + std::ptrdiff_t(begin), all.end(), hides), all.end());
+    }
+
     // ---- picture -------------------------------------------------------
     void on_begin() {
         set_time();
@@ -210,6 +229,7 @@ struct SceneCapture::Impl {
             match_original();
         next.number = ++count;
         next.page = u16(raster, 0x30dc);
+        read_panel();
         std::swap(scenes[next.page >> 14], next);
     }
     void add(Primitive::Kind kind, unsigned color, std::span<const Vec3> vertices,
@@ -337,6 +357,7 @@ struct SceneCapture::Impl {
         if (!drawing || world)
             return;
         world.emplace(machine.read(0, 0xa0000), base);
+        world->aircraft_around_seat = aircraft_around_seat;
         for (const auto &polygon : world->terrain()) {
             const std::size_t first = next.list.primitives.size();
             if (!polygon.covered) {
@@ -433,6 +454,8 @@ struct SceneCapture::Impl {
                 problems.push_back(p);
         for (std::size_t i = first; i < list.vertices.size(); ++i)
             list.vertices[i] = times(turn, list.vertices[i]) + position;
+        if (how.from_seat && aircraft_around_seat)
+            clear_view_ahead(begin, times(turn, {0, 0, 1}));
         // 03A0: distance bleaches colors by up to four steps.
         if (segment.u8(0x10da) & 0x10) {
             const unsigned haze = std::min(unsigned(how.detail_distance) >> 9, 4u);
@@ -734,7 +757,7 @@ struct SceneCapture::Impl {
 };
 
 SceneCapture::SceneCapture(Machine &machine)
-    : impl_(std::make_unique<Impl>(machine, record_original, flight_time)) {}
+    : impl_(std::make_unique<Impl>(machine, record_original, flight_time, aircraft_around_seat)) {}
 SceneCapture::~SceneCapture() {
     if (impl_->base)
         impl_->machine.clear_watches();

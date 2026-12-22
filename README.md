@@ -115,6 +115,10 @@ Unlike in the original, water fades into the haze like the land does.
 `--gles` uses OpenGL ES 2.0, `--stereo` draws both eyes side by side. This is
 new and works with v1.05wp in VGA only.
 
+`--vr` shows the same on a headset through OpenXR (SteamVR, Monado, WiVRn), with
+the panel in front of the seat and the head free to look around. `Ctrl`+`R`
+recenters. See [docs/vr.md](docs/vr.md).
+
 ## Model viewer
 
 `jetfighter-viewer` shows the 3D models and map tiles of v1.05wp with native

@@ -10,6 +10,9 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       eachSystem = nixpkgs.lib.genAttrs systems;
+      vrLibraries = eachSystem (system:
+        let pkgs = import nixpkgs { inherit system; };
+        in [ pkgs.libuuid pkgs.libglvnd pkgs.vulkan-loader ]);
     in {
       packages = eachSystem (system:
         let
@@ -63,7 +66,13 @@
               ];
             };
             nativeBuildInputs = [ pkgs.cmake pkgs.pkg-config ];
-            buildInputs = [ pkgs.sdl3 pkgs.unicorn ];
+            buildInputs = [ pkgs.sdl3 pkgs.unicorn pkgs.openxr-loader ];
+            # SteamVR's runtime loads these by name and does not know the
+            # store; src/vr_headset.cpp loads them first.
+            postFixup = ''
+              patchelf --add-rpath ${pkgs.lib.makeLibraryPath vrLibraries.${system}} \
+                "$out/bin/jetfighter-port"
+            '';
             doCheck = true;
             meta.mainProgram = "jetfighter-port";
           };
@@ -150,6 +159,8 @@
               self.packages.${system}.jetfighter
             ];
             shellHook = ''
+              # For --vr with SteamVR, see postFixup of the port.
+              export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath vrLibraries.${system}}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
               case $- in
                 *i*)
                   printf '%s\n' \

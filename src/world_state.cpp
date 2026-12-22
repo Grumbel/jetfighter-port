@@ -299,7 +299,7 @@ bool WorldState::own_aircraft(Drawing &drawing, unsigned &list, unsigned other_l
     const bool to_the_side = turned >= 0x3840 || turned <= 0x960;
     const bool ahead =
         (type & 0xf0) != 0x30 && (!to_the_side || (panned >= -0x180 && panned < 0x180));
-    if (!ahead) {
+    if (!ahead || aircraft_around_seat) {
         drawing.from_seat = true;
         drawing.seat = type == 0x10            ? Vec3{0, 0xe8, 0x800}
                        : type == 0x13          ? Vec3{0, 0x1a0, 0x670}

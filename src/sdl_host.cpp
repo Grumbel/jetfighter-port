@@ -269,6 +269,8 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     // Leave SIGINT to the OS so that Ctrl-C works whatever the guest does.
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetAppMetadata("JetFighter II", nullptr, nullptr);
+    if (options.vr)
+        VrHeadset::prepare_video();
     checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
     impl_->square = options.square_pixels;
     impl_->joystick_name = options.joystick;
@@ -277,6 +279,8 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
         GlPresenterOptions gl;
         gl.gles = options.gles;
         gl.stereo = options.stereo;
+        gl.vr = options.vr;
+        gl.simulated_head = options.simulated_head;
         gl.fullscreen = options.fullscreen;
         gl.square_pixels = options.square_pixels;
         gl.width = options.width ? options.width : options.stereo ? 1600 : 960;
@@ -325,6 +329,12 @@ bool SdlHost::poll(Machine &machine) {
                     s.fullscreen = !s.fullscreen;
                     SDL_SetWindowFullscreen(s.window, s.fullscreen);
                 }
+                break;
+            }
+            if (VrHeadset *headset = s.native ? s.native->headset() : nullptr;
+                headset && event.key.scancode == SDL_SCANCODE_R &&
+                (event.key.mod & SDL_KMOD_CTRL)) {
+                headset->recenter();
                 break;
             }
             // Repeats pass through: PC keyboards repeat make codes as well.
@@ -379,6 +389,8 @@ bool SdlHost::poll(Machine &machine) {
             break;
         }
     }
+    if (s.native && s.native->headset() && s.native->headset()->exit_requested())
+        return false;
     if (s.gamepad) {
         s.player.update(machine, s.read_gamepad(), Vga::frame_us / 1e6);
     } else {
@@ -389,13 +401,20 @@ bool SdlHost::poll(Machine &machine) {
     return true;
 }
 
-void SdlHost::present(Machine &machine, std::span<const std::int16_t> audio, const Scene *scene) {
+void SdlHost::play(std::span<const std::int16_t> audio) {
+    if (impl_->audio && !audio.empty())
+        impl_->play(audio);
+}
+
+void SdlHost::present(Machine &machine, const Scene *scene) {
     auto &s = *impl_;
     if (s.native) {
+        if (s.native->headset()) {
+            s.native->show(machine, scene);
+            return;
+        }
         s.native->draw(machine, scene);
         s.native->swap();
-        if (s.audio && !audio.empty())
-            s.play(audio);
         return;
     }
     const auto image = machine.pixels();
@@ -416,8 +435,6 @@ void SdlHost::present(Machine &machine, std::span<const std::int16_t> audio, con
     checked(SDL_RenderClear(s.renderer));
     checked(SDL_RenderTexture(s.renderer, s.texture, nullptr, nullptr));
     checked(SDL_RenderPresent(s.renderer));
-    if (s.audio && !audio.empty())
-        s.play(audio);
 }
 
 } // namespace jf2

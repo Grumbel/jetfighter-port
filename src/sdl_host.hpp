@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "vr_headset.hpp"
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -14,6 +16,8 @@ struct Scene;
 struct HostOptions {
     bool fullscreen = false, mute = false, square_pixels = false;
     bool native = false, gles = false, stereo = false; // see GlPresenter
+    bool vr = false;                                   // the same
+    std::optional<SimulatedHead> simulated_head;       // the same
     int width = 0, height = 0; // of the window; 0: chosen by the shape of the picture
     std::string joystick;      // part of a name, "none", or empty for the default
 };
@@ -28,7 +32,8 @@ class SdlHost {
     SdlHost &operator=(const SdlHost &) = delete;
     bool poll(Machine &machine); // false when the user closed the window
     // The scene, if there is one, needs HostOptions::native.
-    void present(Machine &machine, std::span<const std::int16_t> audio, const Scene *scene);
+    void present(Machine &machine, const Scene *scene);
+    void play(std::span<const std::int16_t> audio);
 
   private:
     struct Impl;

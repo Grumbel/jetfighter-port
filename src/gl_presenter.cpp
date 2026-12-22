@@ -6,9 +6,15 @@
 #include "machine.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace jf2 {
 namespace {
@@ -20,9 +26,62 @@ struct Rectangle {
 };
 constexpr double view_rows = 176, picture_rows = 200;
 // The panel and the status bar of the outside views begin below this row.
-constexpr int panel_row = 0x77;
+constexpr int panel_row = Scene::panel_top;
 // The status bar has a frame, inside of which its color begins.
 constexpr int inset = 3;
+constexpr double eye_distance = 0.064; // metres, without a headset
+
+// On a headset, in metres. The panel has the size at which it covers the same
+// part of the view as in the original, whose picture has these tangents.
+constexpr double tan_side = 128.0 / 168, tan_row = 128.0 / 252 / 88;
+constexpr double panel_distance = 0.7, tub_behind = 0.6;
+constexpr double screen_distance = 2, screen_width = 2.2;
+
+// Takes a picture's corners to a rectangle with this middle; right and up
+// lead from there to its edges.
+Mat4 rectangle(const Vec3 &middle, const Vec3 &right, const Vec3 &up) {
+    return {float(right.x),
+            float(right.y),
+            float(right.z),
+            0,
+            float(up.x),
+            float(up.y),
+            float(up.z),
+            0,
+            0,
+            0,
+            1,
+            0,
+            float(middle.x),
+            float(middle.y),
+            float(middle.z),
+            1};
+}
+
+using Palette = std::array<std::array<std::uint8_t, 3>, 256>;
+
+// All that is needed of the machine to draw.
+struct Frame {
+    std::vector<std::uint32_t> image;
+    std::vector<std::uint8_t> hole; // where the world is, with a scene
+    int columns = 0, rows = 0;
+    Palette palette{};
+    std::shared_ptr<const Scene> scene;
+
+    Frame() = default;
+    Frame(Machine &machine, std::shared_ptr<const Scene> of)
+        : image(machine.pixels()), columns(machine.width()), rows(machine.height()),
+          scene(std::move(of)) {
+        if (!scene)
+            return;
+        hole = machine.world_mask();
+        for (unsigned i = 0; i < 256; ++i) {
+            const auto c = machine.vga().dac(std::uint8_t(i));
+            for (unsigned k = 0; k < 3; ++k)
+                palette[i][k] = std::uint8_t(c[k] << 2 | c[k] >> 4);
+        }
+    }
+};
 } // namespace
 
 struct GlPresenter::Impl {
@@ -30,9 +89,29 @@ struct GlPresenter::Impl {
     SDL_Window *window = nullptr;
     SDL_GLContext context = nullptr;
     std::unique_ptr<GlView> view;
-    bool in_flight = false; // what draw() showed last
+    std::unique_ptr<VrHeadset> headset;
+    std::atomic<bool> in_flight = false; // what was shown last
+
+    // ---- the headset's thread, see show() ----
+    std::thread thread;
+    std::mutex mutex; // of what follows
+    std::condition_variable changed;
+    std::shared_ptr<const Frame> newest;
+    bool stop = false;
+    int width = 0, height = 0; // SDL wants to be asked for them by the main thread
+    std::exception_ptr failure;
 
     ~Impl() {
+        if (thread.joinable()) {
+            {
+                const std::lock_guard lock(mutex);
+                stop = true;
+            }
+            changed.notify_all();
+            thread.join();
+            SDL_GL_MakeCurrent(window, context);
+        }
+        headset.reset();
         view.reset();
         if (context)
             SDL_GL_DestroyContext(context);
@@ -51,6 +130,154 @@ struct GlPresenter::Impl {
         r.y = in_flight ? 0 : (height - r.height) / 2; // from below
         return r;
     }
+    void upload(const Frame &frame) {
+        view->palette(frame.palette);
+        view->haze(frame.palette[0x6f], frame.scene->haze);
+        view->upload(frame.scene->list, false);
+    }
+
+    // False if the headset takes no picture now.
+    bool draw_headset(const Frame &frame, int width, int height) {
+        std::array<EyeView, 2> eyes;
+        if (!headset->begin(eyes))
+            return false;
+        const Scene *scene = frame.scene.get();
+        const auto &image = frame.image;
+        const int columns = frame.columns, rows = frame.rows;
+        const std::size_t count = image.size();
+        // Holes of the head-up display and of the panel.
+        std::vector<std::uint8_t> display, panel;
+        if (scene) {
+            upload(frame);
+            display = panel = frame.hole;
+            for (std::size_t i = 0; i < count; ++i) {
+                const int row = int(i) / columns - Scene::panel_top, column = int(i) % columns;
+                const bool in_panel = row >= int(scene->panel.size()) ||
+                                      (row >= 0 && column >= scene->panel[std::size_t(row)][0] &&
+                                       column <= scene->panel[std::size_t(row)][1]);
+                (in_panel ? display : panel)[i] = 1;
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            const EyeView &eye = eyes[std::size_t(i)];
+            headset->begin_eye(i);
+            view->clear(0, 0, eye.width, eye.height, {0, 0, 0});
+            const Mat4 lens = projection(eye.left, eye.right, eye.down, eye.up_tangent, 0.05);
+            const Mat4 seat = multiply(lens, look_along(eye.position, eye.forward, eye.up));
+            const auto picture = [&](std::span<const std::uint32_t> pixels,
+                                     std::span<const std::uint8_t> hole, int w, int h,
+                                     const Mat4 &space, const Mat4 &place) {
+                view->draw_picture(0, 0, eye.width, eye.height, pixels, hole, w, h,
+                                   multiply(space, place));
+            };
+            if (!scene) {
+                const double half = screen_width / 2;
+                picture(image, {}, columns, rows, seat,
+                        rectangle({0, 0, screen_distance}, {-half, 0, 0},
+                                  {0, half / (options.square_pixels ? 1.6 : 4.0 / 3), 0}));
+                headset->end_eye(i);
+                continue;
+            }
+            const auto to_world = [&](const Vec3 &v) {
+                return scene->right_to_left * v.x + scene->up * v.y + scene->forward * v.z;
+            };
+            GlView::Options look;
+            look.point_scale = float(std::sqrt(eye.width / (eye.right - eye.left) * tan_side / 160 *
+                                               eye.height / (eye.up_tangent - eye.down) * tan_row));
+            view->draw(0, 0, eye.width, eye.height,
+                       multiply(lens, look_along(to_world(eye.position) * (1 / metres_per_unit),
+                                                 to_world(eye.forward), to_world(eye.up))),
+                       look);
+            // The middle of the view is that of the upper 176 rows.
+            const auto screen = [&](double distance) {
+                const double low = (88 - picture_rows) * tan_row, high = 88 * tan_row;
+                return rectangle(Vec3{0, (low + high) / 2, 1} * distance,
+                                 Vec3{-tan_side * distance, 0, 0},
+                                 Vec3{0, (high - low) / 2 * distance, 0});
+            };
+            // Without the place of the eye it is infinitely far away.
+            picture(image, display, columns, rows,
+                    multiply(lens, look_along({}, eye.forward, eye.up)), screen(1));
+            if (scene->in_seat)
+                tub(image, panel, columns, rows, seat, picture);
+            picture(image, panel, columns, rows, seat, screen(panel_distance));
+            headset->end_eye(i);
+        }
+        headset->end();
+        headset->mirror(width, height);
+        return true;
+    }
+
+    // The original's cockpit ends at the edges of its picture. Its outer columns
+    // go on around the seat, and there is a floor.
+    template <typename Picture>
+    static void tub(std::span<const std::uint32_t> image, std::span<const std::uint8_t> hole,
+                    int columns, int rows, const Mat4 &seat, const Picture &picture) {
+        const double side = tan_side * panel_distance, high = 88 * tan_row * panel_distance,
+                     low = (88 - picture_rows) * tan_row * panel_distance;
+        const double middle = (panel_distance - tub_behind) / 2,
+                     deep = (panel_distance + tub_behind) / 2;
+        std::vector<std::uint32_t> color(std::size_t(rows), 0);
+        std::vector<std::uint8_t> open(std::size_t(rows), 0);
+        const auto wall = [&](int column, const Vec3 &at, const Vec3 &along) {
+            for (int row = 0; row < rows; ++row) {
+                color[std::size_t(row)] = image[std::size_t(row * columns + column)];
+                open[std::size_t(row)] = hole[std::size_t(row * columns + column)];
+            }
+            picture(color, open, 1, rows, seat,
+                    rectangle({at.x, (low + high) / 2, at.z}, along, {0, (high - low) / 2, 0}));
+        };
+        const std::uint32_t dark = image[std::size_t((rows - 1) * columns + inset)];
+        picture({&dark, 1}, {}, 1, 1, seat,
+                rectangle({0, low, middle}, {-side, 0, 0}, {0, 0, deep}));
+        wall(inset, {0, 0, -tub_behind}, {side, 0, 0});
+        wall(inset, {side, 0, middle}, {0, 0, deep});
+        wall(columns - 1 - inset, {-side, 0, middle}, {0, 0, deep});
+    }
+
+    void draw(const Frame &frame, int width, int height);
+
+    // The headset's thread. Without a headset that takes pictures the window
+    // shows each frame once.
+    void run() {
+        using Clock = std::chrono::steady_clock;
+        try {
+            if (!SDL_GL_MakeCurrent(window, context))
+                fail("OpenGL context");
+            std::shared_ptr<const Frame> frame;
+            unsigned pictures = 0;
+            Clock::duration worn{};
+            for (;;) {
+                const bool paced = headset->paced();
+                int w = 0, h = 0;
+                {
+                    std::unique_lock lock(mutex);
+                    if (!paced)
+                        changed.wait(lock, [&] { return stop || newest != frame; });
+                    if (stop)
+                        break;
+                    frame = newest;
+                    w = width;
+                    h = height;
+                }
+                const auto start = Clock::now();
+                draw(*frame, w, h);
+                SDL_GL_SwapWindow(window);
+                if (paced) {
+                    ++pictures;
+                    worn += Clock::now() - start;
+                }
+            }
+            if (pictures)
+                SDL_Log("Headset: %u pictures, %.1f per second", pictures,
+                        pictures / std::chrono::duration<double>(worn).count());
+        } catch (...) {
+            const std::lock_guard lock(mutex);
+            failure = std::current_exception();
+        }
+        SDL_GL_MakeCurrent(window, nullptr);
+    }
+
     // Continues the outer columns of panel and status bar to the sides of
     // the window. Above them is the world, over which nothing is drawn.
     void extend_panel(const Rectangle &r, int left, int right, std::span<const std::uint32_t> image,
@@ -75,9 +302,57 @@ struct GlPresenter::Impl {
     }
 };
 
+void GlPresenter::Impl::draw(const Frame &frame, int width, int height) {
+    const Scene *scene = frame.scene.get();
+    if (width < 2 || height < 2)
+        return;
+    in_flight = scene != nullptr;
+    if (headset && draw_headset(frame, width, height))
+        return;
+    view->clear(0, 0, width, height, {0, 0, 0});
+    const auto &image = frame.image;
+    const int eyes = options.stereo ? 2 : 1;
+    if (scene) {
+        upload(frame);
+        for (int eye = 0; eye < eyes; ++eye) {
+            Rectangle r = picture(width / eyes, height);
+            const int left = eye * (width / eyes), full = width / eyes;
+            r.x += left;
+            const int rows = int(r.height * view_rows / picture_rows + 0.5);
+            const double offset =
+                options.stereo ? (eye ? 0.5 : -0.5) * eye_distance / metres_per_unit : 0;
+            const Vec3 at = scene->right_to_left * -offset;
+            GlView::Options look;
+            // An original pixel is not square, but has this area.
+            look.point_scale = float(std::sqrt(rows / view_rows * r.width / 320.0));
+            look.line_width = std::max(1.0f, float(rows / view_rows / 2));
+            // The original's view keeps its place and scale; the picture goes on
+            // from there to the edges of the window.
+            const double middle_x = r.x + r.width / 2.0, middle_y = r.y + r.height - rows / 2.0;
+            const double across = 2 * scene->tan_side / r.width, upward = 2 * scene->tan_up / rows;
+            const Mat4 matrix =
+                multiply(projection((left - middle_x) * across, (left + full - middle_x) * across,
+                                    -middle_y * upward, (height - middle_y) * upward, 0.05),
+                         look_along(at, scene->forward, scene->up));
+            view->draw(left, 0, full, height, matrix, look);
+        }
+    }
+    const auto &hole = frame.hole;
+    for (int eye = 0; eye < eyes; ++eye) {
+        const int left = eye * (width / eyes), full = width / eyes;
+        Rectangle r = picture(full, height);
+        r.x += left;
+        if (scene)
+            extend_panel(r, left, left + full, image, hole, frame.columns, frame.rows);
+        view->draw_picture(r.x, r.y, r.width, r.height, image, hole, frame.columns, frame.rows);
+    }
+}
+
 GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_unique<Impl>()) {
     Impl &s = *impl_;
     s.options = options;
+    if (options.vr && options.gles)
+        throw std::runtime_error("a headset needs desktop OpenGL");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
                         options.gles ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, options.gles ? 2 : 3);
@@ -93,11 +368,17 @@ GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_un
     if (!s.context)
         fail("OpenGL context");
     SDL_GL_SetSwapInterval(0); // the machine's clock paces the frames
-    s.view = std::make_unique<GlView>(
-        [](const char *name) -> GlProc { return SDL_GL_GetProcAddress(name); }, options.gles);
+    const GlLoader loader = [](const char *name) -> GlProc { return SDL_GL_GetProcAddress(name); };
+    s.view = std::make_unique<GlView>(loader, options.gles);
+    if (options.vr) {
+        s.headset = std::make_unique<VrHeadset>(loader, options.simulated_head);
+        SDL_Log("Headset: %s", s.headset->description().c_str());
+    }
 }
 
 GlPresenter::~GlPresenter() = default;
+
+VrHeadset *GlPresenter::headset() const { return impl_->headset.get(); }
 
 SDL_Window *GlPresenter::window() const { return impl_->window; }
 
@@ -110,57 +391,33 @@ void GlPresenter::locate(float &x, float &y) const {
 }
 
 void GlPresenter::draw(Machine &machine, const Scene *scene) {
-    Impl &s = *impl_;
     int width = 0, height = 0;
-    s.size(width, height);
-    if (width < 2 || height < 2)
-        return;
-    s.in_flight = scene != nullptr;
-    s.view->clear(0, 0, width, height, {0, 0, 0});
-    const auto image = machine.pixels();
-    const int eyes = s.options.stereo ? 2 : 1;
-    if (scene) {
-        std::array<std::array<std::uint8_t, 3>, 256> palette;
-        for (unsigned i = 0; i < 256; ++i) {
-            const auto c = machine.vga().dac(std::uint8_t(i));
-            for (unsigned k = 0; k < 3; ++k)
-                palette[i][k] = std::uint8_t(c[k] << 2 | c[k] >> 4);
-        }
-        s.view->palette(palette);
-        s.view->haze(palette[0x6f], scene->haze);
-        s.view->upload(scene->list, false);
-        for (int eye = 0; eye < eyes; ++eye) {
-            Rectangle r = s.picture(width / eyes, height);
-            const int left = eye * (width / eyes), full = width / eyes;
-            r.x += left;
-            const int rows = int(r.height * view_rows / picture_rows + 0.5);
-            // Half the distance between the eyes; a unit is about a foot.
-            const double offset = s.options.stereo ? (eye ? 1 : -1) * 0.105 : 0;
-            const Vec3 at = scene->right_to_left * -offset;
-            GlView::Options look;
-            // An original pixel is not square, but has this area.
-            look.point_scale = float(std::sqrt(rows / view_rows * r.width / 320.0));
-            look.line_width = std::max(1.0f, float(rows / view_rows / 2));
-            // The original's view keeps its place and scale; the picture goes on
-            // from there to the edges of the window.
-            const double middle_x = r.x + r.width / 2.0, middle_y = r.y + r.height - rows / 2.0;
-            const double across = 2 * scene->tan_side / r.width, upward = 2 * scene->tan_up / rows;
-            const Mat4 matrix =
-                multiply(projection((left - middle_x) * across, (left + full - middle_x) * across,
-                                    -middle_y * upward, (height - middle_y) * upward, 0.05),
-                         look_along(at, scene->forward, scene->up));
-            s.view->draw(left, 0, full, height, matrix, look);
-        }
+    impl_->size(width, height);
+    // The scene stays the caller's.
+    impl_->draw({machine, std::shared_ptr<const Scene>(std::shared_ptr<void>{}, scene)}, width,
+                height);
+}
+
+void GlPresenter::show(Machine &machine, const Scene *scene) {
+    Impl &s = *impl_;
+    // The game soon draws over its scene, so the thread gets a copy.
+    std::shared_ptr<const Scene> copy;
+    if (scene && s.newest && s.newest->scene && s.newest->scene->number == scene->number)
+        copy = s.newest->scene;
+    else if (scene)
+        copy = std::make_shared<Scene>(*scene);
+    auto frame = std::make_shared<const Frame>(machine, std::move(copy));
+    {
+        const std::lock_guard lock(s.mutex);
+        if (s.failure)
+            std::rethrow_exception(s.failure);
+        s.newest = std::move(frame);
+        s.size(s.width, s.height);
     }
-    const auto hole = scene ? machine.world_mask() : std::vector<std::uint8_t>{};
-    for (int eye = 0; eye < eyes; ++eye) {
-        const int left = eye * (width / eyes), full = width / eyes;
-        Rectangle r = s.picture(full, height);
-        r.x += left;
-        if (scene)
-            s.extend_panel(r, left, left + full, image, hole, machine.width(), machine.height());
-        s.view->draw_picture(r.x, r.y, r.width, r.height, image, hole, machine.width(),
-                             machine.height());
+    s.changed.notify_all();
+    if (!s.thread.joinable()) {
+        SDL_GL_MakeCurrent(s.window, nullptr);
+        s.thread = std::thread([&s] { s.run(); });
     }
 }
 

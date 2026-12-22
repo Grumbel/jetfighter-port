@@ -1,0 +1,79 @@
+<!--
+SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Headsets
+
+`jetfighter-port --vr local/jf2-105` is the native view on a headset, through
+OpenXR. The world surrounds the pilot, each eye sees it from its own place, and
+the head can turn and move. The game itself does not notice.
+
+It needs the OpenXR loader at build time (CMake prints `OpenXR (--vr): ON`; the
+Nix package and shell have it) and a running runtime that supports OpenGL, such as
+SteamVR, Monado or WiVRn. Keyboard, joystick and gamepad work as before, and the
+window needs the focus. It shows the middle of the left eye's picture.
+**Ctrl+R** makes the place and direction of the head those of the seat.
+
+## What is where
+
+| Part | Place |
+| --- | --- |
+| World | around the scene's camera; one unit is 0.46 m, measured on the aircraft models |
+| Own aircraft | wings and tail as the game has them for its side views; what is ahead of the seat is left out, as are the canopy and the pilot's helmet |
+| Head-up display | infinitely far away, like a real one, so it stays on its targets |
+| Instrument panel, status bar | 0.7 m ahead, covering the same part of the view as in the original |
+| Tub around the seat | the outer columns of the panel's picture, continued to the sides and back |
+| Menus, map, briefings | on a screen 2 m ahead |
+
+Display and panel are one picture in the game. The outline by which the game
+clips the world, see [cockpit.md](cockpit.md), tells them apart.
+
+The game's zoom has no effect on the world in the headset. The view keys work; the
+head then looks around from the direction they choose. The head can move half a
+metre from the seat.
+
+## Pace
+
+The headset has a thread of its own, which draws the newest frame of the machine
+as often as the headset wants, each time for where the head will be. Emulation
+needs most of another thread, so neither can wait for the other. At the end the
+log tells how many pictures there were per second. So
+the view follows the head smoothly, while the world moves only as often as the
+game computes a new picture. `--cycles` makes that more often if the computer is
+fast enough.
+
+## Code
+
+`src/vr_headset.cpp` is the OpenXR session and the eyes' framebuffers,
+`src/vr_math.hpp` the geometry, `GlPresenter::Impl::draw_headset` puts the parts
+above in place. The session follows that of the F/A-18 Interceptor port.
+
+SteamVR only takes GLX contexts, so `--vr` prefers X11 (XWayland);
+`SDL_VIDEODRIVER` overrides that. SteamVR also looks for libuuid, libGL, libEGL and
+the Vulkan loader by name, which fails on NixOS. The port loads them first, from
+the search path the Nix package gives it.
+
+## Without a headset
+
+`--vr-head YAW,PITCH,ROLL[,MM[,FOV]]` holds the head still and shows both eyes
+side by side. It works with `--native-shot`:
+
+```sh
+SDL_VIDEODRIVER=offscreen build/jetfighter-port --headless --run-ms 8100 \
+  --approach oakland --vr-head 130,-15,0 --native-shot 8000:wing.png local/jf2-105
+```
+
+For the session itself, Monado has a simulated headset:
+
+```sh
+sleep 1000 | XRT_COMPOSITOR_NULL=1 monado-service &
+XR_RUNTIME_JSON=.../share/openxr/1/openxr_monado.json build/jetfighter-port --vr local/jf2-105
+```
+
+## Open
+
+- Not yet judged on a real headset: sizes, distances and comfort.
+- The game enlarges smoke and tracers in ways that lose their distance, so they
+  may have the wrong depth.
+- Controllers of the headset, Windows and OpenGL ES.

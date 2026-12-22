@@ -6,6 +6,7 @@
 #include "machine.hpp"
 #include "png.hpp"
 #include "scene_capture.hpp"
+#include "vr_headset.hpp"
 #ifdef JF2_SDL
 #include "gl_presenter.hpp"
 #include "sdl_host.hpp"
@@ -54,6 +55,8 @@ Without one of the first four, the game starts with its title and menus:
                         resolution instead of showing the original's
   --gles                the same with OpenGL ES 2.0
   --stereo              the same for two eyes, side by side
+  --vr                  the same on a headset, through OpenXR; Ctrl+R makes the
+                        head's place and direction the seat's
   --window-size WxH     size of the window at the start; --native fills any shape
   --fullscreen          start in full screen (Alt+Enter toggles)
   --square-pixels       do not stretch 320x200 to 4:3
@@ -71,6 +74,10 @@ Diagnostics:
                         percent joined by +, as in rb+up+lx=-50, or "none"
   --screenshot MS:FILE  write a PNG
   --native-shot MS:FILE write a PNG of what --native shows
+  --vr-head YAW,PITCH,ROLL[,MM[,FOV]]
+                        --vr without a headset: both eyes side by side, the head
+                        turned by degrees to the right, up and clockwise, eyes MM
+                        millimetres apart (64), FOV degrees of view (90)
   --scene-stats         report on the scenes behind --native at the end
   --dump MS:FILE        write the 640K of conventional memory
   --wav FILE            record the sound output
@@ -89,7 +96,8 @@ struct Options {
     std::uint64_t run_ms = 0;
     int width = 0, height = 0; // of the window
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
-    bool native = false, gles = false, stereo = false, scene_stats = false;
+    bool native = false, gles = false, stereo = false, scene_stats = false, vr = false;
+    std::optional<jf2::SimulatedHead> simulated_head;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
     std::multimap<std::uint64_t, std::string> screenshots, native_shots, dumps;
     std::multimap<std::uint64_t, jf2::Joystick> sticks;
@@ -143,6 +151,17 @@ jf2::PadState pad(std::string_view text) {
         text.remove_prefix(plus + 1);
     }
     return state;
+}
+
+jf2::SimulatedHead head(const std::string &text) {
+    jf2::SimulatedHead h;
+    int used[3]{};
+    std::sscanf(text.c_str(), "%lf,%lf,%lf%n,%lf%n,%lf%n", &h.yaw, &h.pitch, &h.roll, &used[0],
+                &h.eye_distance, &used[1], &h.field, &used[2]);
+    if (std::size_t(*std::max_element(used, used + 3)) != text.size() || text.empty() ||
+        !(h.eye_distance >= 0 && h.eye_distance <= 10000) || !(h.field >= 10 && h.field <= 170))
+        throw UsageError("expected YAW,PITCH,ROLL[,MM[,FOV]], got '" + text + "'");
+    return h;
 }
 
 Options parse(int argc, char **argv) {
@@ -215,7 +234,12 @@ Options parse(int argc, char **argv) {
             options.native = options.gles = true;
         else if (arg == "--stereo")
             options.native = options.stereo = true;
-        else if (arg == "--scene-stats")
+        else if (arg == "--vr")
+            options.native = options.vr = true;
+        else if (arg == "--vr-head") {
+            options.simulated_head = head(value());
+            options.native = options.vr = true;
+        } else if (arg == "--scene-stats")
             options.scene_stats = true;
         else if (arg == "--native-shot")
             options.native_shots.insert(timed(value()));
@@ -281,6 +305,8 @@ Options parse(int argc, char **argv) {
             throw UsageError("the aircraft has no weapons load '" + options.weapons + "'");
         options.flight->load = *load;
     }
+    if (options.vr && (options.gles || options.stereo))
+        throw UsageError("--vr goes with neither --gles nor --stereo");
     if (options.headless && !options.run_ms && !options.list_missions)
         throw UsageError("--headless needs --run-ms");
     if (options.state.empty()) {
@@ -413,9 +439,10 @@ int run(Options options) {
 #ifdef JF2_SDL
     std::unique_ptr<jf2::SdlHost> host;
     if (!options.headless)
-        host = std::make_unique<jf2::SdlHost>(jf2::HostOptions{
-            options.fullscreen, options.mute, options.square, options.native, options.gles,
-            options.stereo, options.width, options.height, options.joystick});
+        host = std::make_unique<jf2::SdlHost>(
+            jf2::HostOptions{options.fullscreen, options.mute, options.square, options.native,
+                             options.gles, options.stereo, options.vr, options.simulated_head,
+                             options.width, options.height, options.joystick});
     struct Video { // for pictures without a window
         Video() {
             if (!SDL_Init(SDL_INIT_VIDEO))
@@ -431,10 +458,13 @@ int run(Options options) {
         jf2::GlPresenterOptions gl;
         gl.gles = options.gles;
         gl.stereo = options.stereo;
+        gl.vr = options.vr; // without the headset, which the window may be using
+        if (options.vr)
+            gl.simulated_head = options.simulated_head.value_or(jf2::SimulatedHead{});
         gl.hidden = true;
         gl.square_pixels = options.square;
-        gl.width = options.width ? options.width : options.stereo ? 1920 : 960;
-        gl.height = options.height ? options.height : options.square ? 600 : 720;
+        gl.width = options.width ? options.width : options.stereo || options.vr ? 1920 : 960;
+        gl.height = options.height ? options.height : options.vr ? 960 : options.square ? 600 : 720;
         offscreen = std::make_unique<jf2::GlPresenter>(gl);
     }
 #else
@@ -454,7 +484,7 @@ int run(Options options) {
         options.flight_time)
         capture.emplace(machine);
     if (capture)
-        capture->flight_time = options.flight_time;
+        capture->flight_time = options.flight_time, capture->aircraft_around_seat = options.vr;
     std::uint64_t scenes = 0, last_scene = 0, imprecise = 0;
 
     jf2::Gamepad scripted;
@@ -534,7 +564,8 @@ int run(Options options) {
         if (host && starting) // as fast as possible, without showing it
             origin = Clock::now() - std::chrono::microseconds(machine.now_us());
         else if (host) {
-            host->present(machine, audio, scene);
+            host->play(audio);
+            host->present(machine, scene);
             const auto due = origin + std::chrono::microseconds(machine.now_us());
             if (Clock::now() < due)
                 std::this_thread::sleep_until(due);

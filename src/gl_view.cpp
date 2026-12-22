@@ -67,10 +67,11 @@ void main() {
 )";
 const char *picture_vertex_source = R"(
 IN vec2 a_position;
+uniform mat4 u_place;
 OUT vec2 v_place;
 void main() {
     v_place = vec2(a_position.x + 1.0, 1.0 - a_position.y) * 0.5;
-    gl_Position = vec4(a_position, 0.0, 1.0);
+    gl_Position = u_place * vec4(a_position, 0.0, 1.0);
 }
 )";
 const char *picture_fragment_source = R"(
@@ -201,12 +202,14 @@ GlView::GlView(GlLoader loader, bool gles) : gl_(new Gl(loader, gles)), gles_(gl
     u_bias_ = gl_->GetUniformLocation(program_, "u_bias");
     u_haze_ = gl_->GetUniformLocation(program_, "u_haze");
     u_haze_color_ = gl_->GetUniformLocation(program_, "u_haze_color");
+    u_place_ = gl_->GetUniformLocation(picture_program_, "u_place");
     if (!gles_) {
         gl_->GenVertexArrays(1, &array_);
         gl_->BindVertexArray(array_);
         gl_->Enable(GL_PROGRAM_POINT_SIZE);
     }
     gl_->GenBuffers(1, &buffer_);
+    gl_->GenBuffers(1, &corners_);
     gl_->GenTextures(1, &texture_);
     gl_->BindTexture(GL_TEXTURE_2D, texture_);
     gl_->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -217,6 +220,7 @@ GlView::GlView(GlLoader loader, bool gles) : gl_(new Gl(loader, gles)), gles_(gl
 
 GlView::~GlView() {
     gl_->DeleteBuffers(1, &buffer_);
+    gl_->DeleteBuffers(1, &corners_);
     if (!gles_)
         gl_->DeleteVertexArrays(1, &array_);
     gl_->DeleteProgram(program_);
@@ -348,7 +352,7 @@ void GlView::draw(int x, int y, int width, int height, const Mat4 &matrix, const
 
 void GlView::draw_picture(int x, int y, int width, int height,
                           std::span<const std::uint32_t> pixels, std::span<const std::uint8_t> hole,
-                          int columns, int rows) {
+                          int columns, int rows, const Mat4 &place) {
     const std::size_t count = std::size_t(columns) * std::size_t(rows);
     if (pixels.size() < count || (!hole.empty() && hole.size() < count))
         throw std::invalid_argument("the picture is too small");
@@ -364,6 +368,7 @@ void GlView::draw_picture(int x, int y, int width, int height,
     gl_->Scissor(x, y, width, height);
     gl_->Disable(GL_DEPTH_TEST);
     gl_->UseProgram(picture_program_); // its sampler is at texture unit 0
+    gl_->UniformMatrix4fv(u_place_, 1, 0, place.data());
     gl_->ActiveTexture(GL_TEXTURE0);
     gl_->BindTexture(GL_TEXTURE_2D, texture_);
     gl_->TexImage2D(GL_TEXTURE_2D, 0, int(GL_RGBA), columns, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE,
@@ -371,14 +376,13 @@ void GlView::draw_picture(int x, int y, int width, int height,
     if (!gles_)
         gl_->BindVertexArray(array_);
     static constexpr float corners[] = {-1, -1, 1, -1, -1, 1, 1, 1};
-    gl_->BindBuffer(GL_ARRAY_BUFFER, buffer_);
+    gl_->BindBuffer(GL_ARRAY_BUFFER, corners_);
     gl_->BufferData(GL_ARRAY_BUFFER, sizeof corners, corners, GL_STREAM_DRAW);
     gl_->EnableVertexAttribArray(0);
     gl_->VertexAttribPointer(0, 2, GL_FLOAT, 0, 0, nullptr);
     for (unsigned i = 1; i < 4; ++i)
         gl_->DisableVertexAttribArray(i);
     gl_->DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    batches_.clear(); // the buffer no longer holds them
 }
 
 std::vector<std::uint32_t> GlView::read_pixels(int width, int height) {

@@ -31,6 +31,7 @@ so the two are not interchangeable in flight.
 | `W` | Wing sweep (F-14 only), `Shift`+`W` overrides | *game* |
 | `Shift`+`O` | Landscape Traversal Mode on / off: cross the map faster. Not available in the Adventure | p. 192 |
 | `Ctrl`+`E` | Eject | *game* |
+| `Ctrl`+`R` | With `--vr` only: recenter the headset | the port |
 
 ## Throttle
 
