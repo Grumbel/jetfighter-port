@@ -78,8 +78,9 @@ class SceneCapture {
     std::vector<std::string> take_problems();
 
     bool record_original = false;
-    // For a head that can turn, see WorldState.
-    bool aircraft_around_seat = false;
+    // For a headset: the own aircraft around the seat, see WorldState, and sun and
+    // moon round from every side.
+    bool head_turns = false;
     // Minutes of the day at which flights begin, instead of the game's choice.
     std::optional<int> flight_time;
 

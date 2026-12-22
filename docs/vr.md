@@ -20,6 +20,7 @@ window needs the focus. It shows the middle of the left eye's picture.
 | Part | Place |
 | --- | --- |
 | World | around the scene's camera; one unit is 0.46 m, measured on the aircraft models |
+| Sun and moon | circles in the sky that face the eye; without a headset they are circles in the picture instead |
 | Own aircraft | wings and tail as the game has them for its side views; what is ahead of the seat is left out, as are the canopy and the pilot's helmet |
 | Head-up display | infinitely far away, like a real one, so it stays on its targets |
 | Frame of the display's glass | with the panel, as part of the cockpit |

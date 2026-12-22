@@ -484,7 +484,7 @@ int run(Options options) {
         options.flight_time)
         capture.emplace(machine);
     if (capture)
-        capture->flight_time = options.flight_time, capture->aircraft_around_seat = options.vr;
+        capture->flight_time = options.flight_time, capture->head_turns = options.vr;
     std::uint64_t scenes = 0, last_scene = 0, imprecise = 0;
 
     jf2::Gamepad scripted;

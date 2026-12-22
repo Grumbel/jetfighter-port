@@ -44,13 +44,13 @@ constexpr double scale_x = 168, scale_y = 252, scale_z = 128;
 } // namespace
 
 struct SceneCapture::Impl {
-    Impl(Machine &m, const bool &record, const std::optional<int> &time, const bool &around)
-        : machine(m), record_original(record), flight_time(time), aircraft_around_seat(around) {}
+    Impl(Machine &m, const bool &record, const std::optional<int> &time, const bool &turns)
+        : machine(m), record_original(record), flight_time(time), head_turns(turns) {}
 
     Machine &machine;
     const bool &record_original;
     const std::optional<int> &flight_time;
-    const bool &aircraft_around_seat;
+    const bool &head_turns;
     std::uint32_t base = 0; // the variables, 0: nothing is watched
     Scene next;
     // The game draws in turn to pages 0000, 4000 and 8000 and may be done with
@@ -313,18 +313,28 @@ struct SceneCapture::Impl {
     // 471F:1B42: sun and moon are balls of a size in pixels.
     void body(unsigned offset, unsigned color, int size) {
         const double grown = std::max<double>(u16(sky_code, 0xa72), 0xb000) / 65536;
-        const double tangent = size * grown / 160 * next.tan_side;
         const Vec3 center = sky_vector(sky_code, offset) * sky_distance;
-        // A circle in the picture wherever it is, not one in the sky, which
-        // perspective would stretch towards the edges.
-        const double depth = dot(center, next.forward);
-        if (depth <= 0)
-            return;
-        const double radius = tangent * depth;
+        Vec3 side = next.right_to_left, up = next.up;
+        double radius = size * grown / 160 * sky_distance;
+        if (head_turns) {
+            // The lenses of a headset undo the perspective, so there it is a
+            // circle in the sky, facing the eye, whatever the game's camera does.
+            radius *= Scene{}.tan_side;
+            side = normalize(cross(
+                std::abs(center.y) < 0.9 * sky_distance ? Vec3{0, 1, 0} : Vec3{1, 0, 0}, center));
+            up = normalize(cross(center, side));
+        } else {
+            // A circle in the picture wherever it is, not one in the sky, which
+            // perspective would stretch towards the edges.
+            const double depth = dot(center, next.forward);
+            if (depth <= 0)
+                return;
+            radius *= next.tan_side * depth / sky_distance;
+        }
         std::array<Vec3, 32> rim;
         for (std::size_t i = 0; i < rim.size(); ++i) {
             const double t = 2 * std::numbers::pi * double(i) / double(rim.size());
-            rim[i] = center + (next.right_to_left * std::cos(t) + next.up * std::sin(t)) * radius;
+            rim[i] = center + (side * std::cos(t) + up * std::sin(t)) * radius;
         }
         add(Primitive::polygon, color, rim);
     }
@@ -362,7 +372,7 @@ struct SceneCapture::Impl {
         if (!drawing || world)
             return;
         world.emplace(machine.read(0, 0xa0000), base);
-        world->aircraft_around_seat = aircraft_around_seat;
+        world->aircraft_around_seat = head_turns;
         for (const auto &polygon : world->terrain()) {
             const std::size_t first = next.list.primitives.size();
             if (!polygon.covered) {
@@ -459,7 +469,7 @@ struct SceneCapture::Impl {
                 problems.push_back(p);
         for (std::size_t i = first; i < list.vertices.size(); ++i)
             list.vertices[i] = times(turn, list.vertices[i]) + position;
-        if (how.from_seat && aircraft_around_seat)
+        if (how.from_seat && head_turns)
             clear_view_ahead(begin, times(turn, {0, 0, 1}));
         // 03A0: distance bleaches colors by up to four steps.
         if (segment.u8(0x10da) & 0x10) {
@@ -762,7 +772,7 @@ struct SceneCapture::Impl {
 };
 
 SceneCapture::SceneCapture(Machine &machine)
-    : impl_(std::make_unique<Impl>(machine, record_original, flight_time, aircraft_around_seat)) {}
+    : impl_(std::make_unique<Impl>(machine, record_original, flight_time, head_turns)) {}
 SceneCapture::~SceneCapture() {
     if (impl_->base)
         impl_->machine.clear_watches();
