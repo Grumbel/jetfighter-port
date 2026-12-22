@@ -40,9 +40,10 @@ constexpr double scale_x = 168, scale_y = 252, scale_z = 128;
 } // namespace
 
 struct SceneCapture::Impl {
-    explicit Impl(Machine &m) : machine(m) {}
+    Impl(Machine &m, const bool &record) : machine(m), record_original(record) {}
 
     Machine &machine;
+    const bool &record_original;
     std::uint32_t base = 0; // the variables, 0: nothing is watched
     Scene next;
     std::array<Scene, 2> scenes; // of the two display pages
@@ -92,7 +93,8 @@ struct SceneCapture::Impl {
         on(frame_code, 0x06a1, &Impl::on_sky_end);
         on(renderer, 0x31ad, &Impl::on_terrain_end);
         on(renderer, 0x27b8, &Impl::on_terrain);
-        on(renderer, 0x0470, &Impl::on_solid);
+        // Past the point where city buildings get their shapes.
+        on(renderer, 0x04a9, &Impl::on_solid);
         on(renderer, 0x5184, &Impl::on_flat);
         for (const unsigned end : {0x33d9u, 0x3638u, 0x3899u})
             on(renderer, end, &Impl::on_object_end);
@@ -157,6 +159,8 @@ struct SceneCapture::Impl {
     // ---- picture -------------------------------------------------------
     void on_begin() {
         next.list.clear();
+        next.original.clear();
+        next.parts.clear();
         next.stats = {};
         next.valid = false;
         drawing = true;
@@ -179,19 +183,23 @@ struct SceneCapture::Impl {
     }
     void add(Primitive::Kind kind, unsigned color, std::span<const Vec3> vertices,
              double size = 1) {
+        add(next.list, kind, color, vertices, size);
+    }
+    static void add(DrawList &list, Primitive::Kind kind, unsigned color,
+                    std::span<const Vec3> vertices, double size) {
         Primitive p;
         p.kind = kind;
         p.color = std::uint8_t(color);
         p.count = std::uint16_t(vertices.size());
-        p.first = std::uint32_t(next.list.vertices.size());
+        p.first = std::uint32_t(list.vertices.size());
         p.size = float(size);
-        next.list.vertices.insert(next.list.vertices.end(), vertices.begin(), vertices.end());
-        next.list.primitives.push_back(p);
+        list.vertices.insert(list.vertices.end(), vertices.begin(), vertices.end());
+        list.primitives.push_back(p);
     }
 
     // ---- sky -----------------------------------------------------------
     static constexpr double sky_distance = 3e6;
-    static constexpr int sky_sides = 48;
+    static constexpr int sky_sides = 180;
     void ring(double low, double high, unsigned color) { // tangents of the elevation
         for (int i = 0; i < sky_sides; ++i) {
             const auto corner = [&](int k, double tangent) {
@@ -236,14 +244,17 @@ struct SceneCapture::Impl {
     void body(unsigned offset, unsigned color, int size) {
         const double grown = std::max<double>(u16(sky_code, 0xa72), 0xb000) / 65536;
         const double tangent = size * grown / 160 * next.tan_side;
-        const Vec3 v[] = {sky_vector(sky_code, offset) * sky_distance};
-        const Vec3 d = normalize(v[0]);
-        const Vec3 a = normalize(cross(d, std::abs(d.y) < 0.9 ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
-        const Vec3 b = cross(d, a);
+        const Vec3 center = sky_vector(sky_code, offset) * sky_distance;
+        // A circle in the picture wherever it is, not one in the sky, which
+        // perspective would stretch towards the edges.
+        const double depth = dot(center, next.forward);
+        if (depth <= 0)
+            return;
+        const double radius = tangent * depth;
         std::array<Vec3, 32> rim;
         for (std::size_t i = 0; i < rim.size(); ++i) {
             const double t = 2 * std::numbers::pi * double(i) / double(rim.size());
-            rim[i] = v[0] + (a * std::cos(t) + b * std::sin(t)) * (tangent * sky_distance);
+            rim[i] = center + (next.right_to_left * std::cos(t) + next.up * std::sin(t)) * radius;
         }
         add(Primitive::polygon, color, rim);
     }
@@ -258,7 +269,8 @@ struct SceneCapture::Impl {
         if (!in_sky)
             return;
         in_sky = false;
-        next.valid = true;
+        // The map has no sky and is left to the original picture.
+        next.valid = !u8(vars, 0xb5);
         bands(true);
         if (u8(stack, 0x2c8a) == 0 && u8(view, 0xb88))
             for (unsigned i = 0; i < 200; ++i) {
@@ -302,6 +314,9 @@ struct SceneCapture::Impl {
             };
             v[i] = {(word(0) + x) * unit, -next.height, (word(1) + z) * unit};
         }
+        if (record_original)
+            next.parts.push_back(
+                {0, 0, 0, v[0], next.list.primitives.size(), next.original.primitives.size()});
         add(Primitive::polygon, u8(terrain, 0xb2), {v.data(), number});
         ++next.stats.terrain;
     }
@@ -309,13 +324,12 @@ struct SceneCapture::Impl {
 
     // ---- objects -------------------------------------------------------
     void on_object_end() { source = Source::other; }
-    void on_solid() {
-        const unsigned ax = machine.cpu_register(UC_X86_REG_AX);
-        object(false, u16(data, 0x1066) + (ax & 0x1fff));
+    void on_solid() { object(false, u16(data, 0x0216), u16(data, 0x0218)); }
+    void on_flat() {
+        object(true, machine.cpu_register(UC_X86_REG_DI), machine.cpu_register(UC_X86_REG_SI));
     }
-    void on_flat() { object(true, machine.cpu_register(UC_X86_REG_DI)); }
 
-    void object(bool flat, unsigned header) {
+    void object(bool flat, unsigned header, std::uint16_t stream) {
         if (!drawing)
             return;
         source = Source::object;
@@ -329,7 +343,6 @@ struct SceneCapture::Impl {
         model.flat = flat;
         model.base = segment.u16(0x1066);
         model.file_base = segment.u16(0x1068);
-        const std::uint16_t stream = machine.cpu_register(UC_X86_REG_SI);
         model.lods = {{0, std::uint16_t(header), stream}};
 
         const double scale = std::ldexp(1.0, segment.u8(0x21e) & 15);
@@ -379,6 +392,9 @@ struct SceneCapture::Impl {
         look.frame = u16(stack, 0x2c86);
         look.age = s16(vars, 0x2510 + (segment.u16(0xaa) << 5) + 4) >> 2;
 
+        if (record_original)
+            next.parts.push_back({model.base, segment.u16(0x218), header, position,
+                                  next.list.primitives.size(), next.original.primitives.size()});
         DrawList &list = next.list;
         const std::size_t first = list.vertices.size(), begin = list.primitives.size();
         const auto result = decode_model(segment, model, look, 0, {}, list);
@@ -404,7 +420,7 @@ struct SceneCapture::Impl {
     // here transformed to the original's view, from where they can be turned
     // back. How far away they are is lost when the game has enlarged them.
     void on_primitive() {
-        if (!drawing || in_sky || source != Source::other)
+        if (!drawing || in_sky || (source != Source::other && !record_original))
             return;
         const unsigned entry = (std::uint32_t(machine.cpu_register(UC_X86_REG_CS)) * 16 +
                                 machine.cpu_register(UC_X86_REG_IP)) -
@@ -418,7 +434,8 @@ struct SceneCapture::Impl {
             return back(s16(ds, o), s16(ds, o + 2), s16(ds, o + 4));
         };
         const unsigned color = u8(ds, 0xb2) + u8(raster, 0x316c);
-        ++next.stats.other;
+        DrawList &list = source == Source::other ? next.list : next.original;
+        next.stats.other += source == Source::other;
         if (entry == 0xad45) {
             const int number = s16(ds, 0x41a);
             if (number < 3 || number > 40)
@@ -426,10 +443,10 @@ struct SceneCapture::Impl {
             std::vector<Vec3> v;
             for (int i = 0; i < number; ++i)
                 v.push_back(stored(unsigned(0x41c + 6 * i)));
-            add(Primitive::polygon, color, v);
+            add(list, Primitive::polygon, color, v, 1);
         } else if (entry == 0xa09b || entry == 0xa1c1) {
             const Vec3 v[] = {stored(0x282), stored(0x288)};
-            add(Primitive::line, color, v);
+            add(list, Primitive::line, color, v, 1);
         } else {
             const auto reg = [&](int id) { return double(std::int16_t(machine.cpu_register(id))); };
             const double z = reg(UC_X86_REG_DX);
@@ -438,14 +455,16 @@ struct SceneCapture::Impl {
                 return;
             // 9EFA has the radius in pixels in DI.
             if (entry == 0x9efa)
-                add(Primitive::disc, color, v, reg(UC_X86_REG_DI) * z / original_scale[0] / 160);
+                add(list, Primitive::disc, color, v,
+                    reg(UC_X86_REG_DI) * z / original_scale[0] / 160);
             else
-                add(Primitive::point, color, v, entry == 0x9f96 ? 2 : 1);
+                add(list, Primitive::point, color, v, entry == 0x9f96 ? 2 : 1);
         }
     }
 };
 
-SceneCapture::SceneCapture(Machine &machine) : impl_(std::make_unique<Impl>(machine)) {}
+SceneCapture::SceneCapture(Machine &machine)
+    : impl_(std::make_unique<Impl>(machine, record_original)) {}
 SceneCapture::~SceneCapture() {
     if (impl_->base)
         impl_->machine.clear_watches();

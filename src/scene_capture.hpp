@@ -25,6 +25,15 @@ struct Scene {
     double height = 0;      // of the eye above the ground, in units
     std::uint16_t page = 0; // the display start address it was drawn for
     std::uint64_t number = 0;
+    // What the original made of the same objects, with its precision, if
+    // SceneCapture::record_original is set.
+    DrawList original;
+    struct Part {                    // one object, or one polygon of terrain
+        unsigned base, list, header; // offsets in the data segment, 0: terrain
+        Vec3 position;
+        std::size_t first, original_first; // primitives in the two lists
+    };
+    std::vector<Part> parts;
     struct {
         unsigned objects = 0, terrain = 0, other = 0;
         double camera_error = 0; // between the precise and the used matrix
@@ -47,6 +56,8 @@ class SceneCapture {
     const Scene *shown() const;
     // Data the decoder could not follow, since the last call.
     std::vector<std::string> take_problems();
+
+    bool record_original = false;
 
   private:
     struct Impl;

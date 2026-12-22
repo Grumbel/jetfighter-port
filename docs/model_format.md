@@ -369,7 +369,7 @@ from the same objects in the same order. `jetfighter-port --native` shows it.
 | --- | --- |
 | 3738:0652, 069C, 079D | a picture begins, its sky begins, the world is complete |
 | 145C:27B8 | a terrain polygon is about to be transformed |
-| 145C:0470, 5184 | the level of a solid, a ground object has been chosen |
+| 145C:04A9, 5184 | a solid, a ground object is about to be drawn, its level chosen |
 | 289A:153D | sines and cosines of the view, more precise than the matrix |
 | 7B7E:0012 | view matrix, 1/256, rows scaled by 168, 252 and 128 |
 | 7B7E:0084 | minus the eye's position, x y z, 32 bits, high word first, 1/256 unit |
@@ -382,6 +382,18 @@ from the same objects in the same order. `jetfighter-port --native` shows it.
 
 The emulated VGA remembers for every byte whether the world or something else
 wrote it last. Head-up display and panel are laid over the scene that way.
+
+City buildings share a few models. Before each one the game writes the next set
+of shapes and colors into the model (145C:0194, 01DA, 0223 choose the kind, 8354,
+81DF, 804C fill it in), so a model's data is only right at that moment.
+
+Op 4E leaves out the roof while the byte at 7B7E:010D is 0. The game sets it
+while an eighth of the word at 7B7E:00B8 (00BE if 00AF is set) is between 450 and
+3150; what that word measures is not known yet. The new code always draws the
+roof.
+
+The original's view matrix is rounded to 1/256. Its picture is therefore up to
+half a degree off, more than 5 of its pixels when zoomed 4 times.
 
 ## Towards a native renderer
 
