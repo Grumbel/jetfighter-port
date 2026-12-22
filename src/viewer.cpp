@@ -211,6 +211,8 @@ struct Scene {
         view.eye = eye;
         view.night = night;
         view.darkness = night ? 0.9 : 0;
+        if (!night)
+            view.shadow = view.sunlight;
         view.gear = gear;
         view.frame = frame;
         return view;

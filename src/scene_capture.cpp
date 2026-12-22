@@ -379,6 +379,11 @@ struct SceneCapture::Impl {
         look.sunlight =
             transposed_times(turn, {double(segment.s16(0x1128)), double(segment.s16(0x1126)),
                                     double(segment.s16(0x1124))});
+        // The moon lights but throws no shadows (6CF5).
+        if (segment.u16(0x1128) == segment.u16(0x112e))
+            look.shadow =
+                transposed_times(turn, {double(segment.s16(0x1134)), double(segment.s16(0x1132)),
+                                        double(segment.s16(0x1130))});
         look.night = lights_on();
         look.darkness = 0;
         const unsigned gear = u8(vars, record + 0x7c);

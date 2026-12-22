@@ -237,6 +237,31 @@ class Decoder {
         return unsigned(std::clamp(color, 0.0, 255.0));
     }
 
+    // 6CF5 and 6E77: moves the corners of the roof that are the outline of the
+    // shadow along the light to the ground, into the vertices from 8 or 12 on.
+    // The polygons that need them follow, one set for each quadrant the light
+    // can come from (6C7D, 6DD2). Without sun all four are skipped.
+    void building_shadow(unsigned &p, bool tall) {
+        static constexpr std::uint8_t low_corners[4][3] = {
+            {0, 4, 7}, {4, 7, 5}, {7, 5, 0}, {5, 0, 4}};
+        static constexpr std::uint8_t tall_corners[4][5] = {
+            {0, 6, 7, 11, 9}, {7, 11, 9, 8, 0}, {11, 9, 8, 0, 6}, {8, 0, 6, 7, 11}};
+        const unsigned size = tall ? 0x38 : 0x1c;
+        const Vec3 &light = view_.shadow;
+        if (light.y >= 0) {
+            p += 4 * size;
+            return;
+        }
+        const unsigned quadrant = light.x < 0 ? (light.z < 0 ? 0 : 1) : (light.z < 0 ? 3 : 2);
+        const auto corner = [&](unsigned i) -> Vec3 {
+            return at(0, tall ? tall_corners[quadrant][i] : low_corners[quadrant][i]);
+        };
+        const Vec3 first = corner(0), move = light * (-first.y / light.y);
+        for (unsigned i = 0; i < (tall ? 5u : 3u); ++i)
+            at(0, (tall ? 12 : 8) + i) = corner(i) + move;
+        p += quadrant * size;
+    }
+
     // ---- draw stream, 1335-1664 --------------------------------------------
     void draw_stream(unsigned at_) {
         unsigned p = at_;
@@ -1003,11 +1028,11 @@ bool Decoder::operation(unsigned op, unsigned &p) {
     case 0xcc:
         p += 2;
         return true; // skips in one state of the ship
-    case 0xce:
-        p += 0x70;
-        return true; // shadow of a building, when there is sun
+    case 0xce:       // shadow of a low, of a tall building, see building_shadow
+        building_shadow(p, false);
+        return true;
     case 0xd4:
-        p += 0xe0;
+        building_shadow(p, true);
         return true;
     case 0xd8: { // dots: color, vertices, negative word
         const unsigned c = color(0);

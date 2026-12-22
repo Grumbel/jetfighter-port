@@ -55,6 +55,8 @@ struct ModelView {
     // solid objects and a sixteenth for those on the ground.
     double detail_distance = -1;
     Vec3 sunlight{0.5, -0.7, 0.5}; // the direction it travels in
+    // The direction in which buildings throw their shadows, down; zero: none.
+    Vec3 shadow{0, 0, 0};
     double darkness = 0;           // 0 day .. 1 night
     bool night = false;            // runway and window lights
     unsigned gear = 0;             // 0 .. 6, position of gear and flaps

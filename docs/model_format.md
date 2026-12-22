@@ -289,11 +289,27 @@ Vertices are `v`, colors `c`. "Moved" means by the difference of two vertices.
 | C0 | c, parts, count, edge, v | lights along an edge, from 22:00 to 6:00 |
 | D8, DA | c, v … | dots; moved |
 | D0, D2, E0, E2 | v | patterns of dots, by detail setting |
-| 08, CE, D4 | | shadows of aircraft and buildings, code of their own |
+| CE, D4 | | shadow of a low, of a tall building, see below |
+| 08 | | shadow of an aircraft, code of its own |
 
 A ball's size divided by its distance is the radius in pixels. In units the
 radius is `size / 2^shift / 105`. Points are 3 pixels wide up to a distance of
 48, 2 up to 80, then 1. For dots the limits are 384 and 704.
+
+CE and D4 are followed by polygons for each quadrant the sun can be in, 1Ch and
+38h bytes a set. They move the roof corners that make the shadow's outline to the
+ground, into the vertices from 8 or 12 on, and go on at the set for the quadrant:
+
+| Shadow falls to | Set | CE: corners | D4: corners |
+| --- | --- | --- | --- |
+| -x -z | 0 | 0 4 7 | 0 6 7 11 9 |
+| -x +z | 1 | 4 7 5 | 7 11 9 8 0 |
+| +x +z | 2 | 7 5 0 | 11 9 8 0 6 |
+| +x -z | 3 | 5 0 4 | 8 0 6 7 11 |
+
+The direction is that of the sun at 5538:1130 (z), 1132 (y), 1134 (x), with
+the time held between 10:00 and 14:00 so that shadows stay short. The moon throws
+none: then the light at 1128 is not the sun at 112E, and all sets are skipped.
 
 These fill vertex slots:
 
@@ -411,6 +427,6 @@ half a degree off, more than 5 of its pixels when zoomed 4 times.
   With `--depth` the order between objects no longer matters, but surfaces in
   the same plane, such as runway markings, fight for it.
 
-Still missing: joints, shadows, dot patterns, darkness at night in a running
+Still missing: joints, shadows of aircraft, dot patterns, darkness at night in a running
 flight, movement between the game's own pictures, and OpenXR. The game leaves
 out objects outside its own view, which a wider one would show.

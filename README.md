@@ -115,6 +115,8 @@ The formats are described in [docs/model_format.md](docs/model_format.md).
 polygons and lines, `src/gl_view.cpp` draws them. With
 `cmake -DJF2_GAME_DIR=$PWD/local/jf2-105`, `ctest` also compares every model
 with what the original code draws.
+It also flies the game four times and compares the native view with what the
+original drew.
 
 ## Run in DOSBox-X
 

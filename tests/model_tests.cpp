@@ -186,7 +186,8 @@ class Original {
 
     // Draws one level of a model for an eye at whole units.
     std::vector<Drawn> draw(const Segment &segment, const Model &model, std::uint16_t list,
-                            const Vec3 &eye, unsigned descriptor, unsigned header_shift) {
+                            const Vec3 &eye, unsigned descriptor, unsigned header_shift,
+                            const Vec3 &shadow) {
         drawn_.clear();
         failure_.clear();
         flat_ = model.flat;
@@ -247,7 +248,10 @@ class Original {
         data(0x1124, 0x2000); // sunlight, z y x
         data(0x1126, -0x2d41);
         data(0x1128, 0x2000);
-        data(0x112e, 1); // no shadows on the ground
+        data(0x112e, 0x2000); // the same as 1128: the sun, with shadows
+        data(0x1134, int(shadow.x));
+        data(0x1132, int(shadow.y));
+        data(0x1130, int(shadow.z));
         data(0x1136, 0xffff);
         data(0x1160, 0x6ac2);
         data(0x6ac2 + 0x10, 5); // details: lines and points, no patterns
@@ -268,6 +272,15 @@ class Original {
 
         constexpr std::uint16_t stop = 0xfff0, sp = 0x9000;
         stack(sp, stop);
+        // Two far calls that prepare the shadow code for the sun's quadrant.
+        for (const unsigned prepare : {0x6c7du, 0x6dd2u}) {
+            stack(sp + 2, int(cs()));
+            reg(UC_X86_REG_CS, cs());
+            reg(UC_X86_REG_DS, ds_);
+            reg(UC_X86_REG_SS, ss());
+            reg(UC_X86_REG_SP, sp);
+            check(uc_emu_start(uc_, cs() * 16 + prepare, cs() * 16 + stop, 0, 1000));
+        }
         reg(UC_X86_REG_CS, cs());
         reg(UC_X86_REG_DS, ds_);
         reg(UC_X86_REG_ES, ds_);
@@ -413,6 +426,9 @@ bool same(const Drawn &a, const Primitive &p, const DrawList &list, double toler
     const int difference = std::abs(int(a.color) - int(p.color));
     if (difference > (a.color >= 0x10 && a.color < 0x40 ? 1 : 0))
         return false;
+    // Shadows of buildings are computed in whole units.
+    if (a.color == 0xba && a.kind == Primitive::polygon && a.vertices[0].y == 0)
+        tolerance = std::max(tolerance, 1.5);
     for (std::size_t i = 0; i < a.vertices.size(); ++i)
         if (length(a.vertices[i] - list.vertices[p.first + i]) > tolerance)
             return false;
@@ -459,8 +475,12 @@ int compare_with_original(const char *directory, const std::string &only) {
                     if (select_lod(m, length(eye)) != int(lod))
                         continue;
                     const unsigned descriptor = m.flat ? 0 : segment.u16(level.stream - 2);
-                    auto theirs = original.draw(segment, m, list, eye, descriptor, shift);
                     ModelView view;
+                    // Slopes the original's 1/256 can hold.
+                    view.shadow = {direction & 1 ? 8192.0 : -8192.0, -16384,
+                                   direction & 2 ? 4096.0 : -4096.0};
+                    auto theirs =
+                        original.draw(segment, m, list, eye, descriptor, shift, view.shadow);
                     view.eye = eye;
                     view.detail_distance = std::floor(length(eye));
                     DrawList ours;
