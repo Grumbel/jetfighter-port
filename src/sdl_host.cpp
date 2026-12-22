@@ -279,12 +279,17 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
         gl.stereo = options.stereo;
         gl.fullscreen = options.fullscreen;
         gl.square_pixels = options.square_pixels;
-        gl.width = options.stereo ? 1600 : 960;
-        gl.height = options.square_pixels || options.stereo ? 600 : 720;
+        gl.width = options.width ? options.width : options.stereo ? 1600 : 960;
+        gl.height = options.height                            ? options.height
+                    : options.square_pixels || options.stereo ? 600
+                                                              : 720;
         impl_->native = std::make_unique<GlPresenter>(gl);
         impl_->window = impl_->native->window();
     } else
-        checked(SDL_CreateWindowAndRenderer("JetFighter II", 960, options.square_pixels ? 600 : 720,
+        checked(SDL_CreateWindowAndRenderer("JetFighter II", options.width ? options.width : 960,
+                                            options.height          ? options.height
+                                            : options.square_pixels ? 600
+                                                                    : 720,
                                             SDL_WINDOW_RESIZABLE |
                                                 (options.fullscreen ? SDL_WINDOW_FULLSCREEN : 0),
                                             &impl_->window, &impl_->renderer));

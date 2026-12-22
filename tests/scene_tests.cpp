@@ -71,8 +71,11 @@ std::optional<Point> project(const Scene &scene, const DrawList &list, const Pri
 struct Totals {
     unsigned scenes = 0, compared = 0, missing = 0, native = 0, extra = 0, roofs = 0, specks = 0,
              shadows = 0, windows = 0;
+    // Things as a whole: in both, only in the original, only in the scene.
+    unsigned parts = 0, unknown = 0, added = 0;
     double worst = 0;
-    std::map<std::array<unsigned, 3>, unsigned> extra_of; // model, header, color
+    std::map<std::array<unsigned, 3>, unsigned> extra_of, unknown_of,
+        added_of; // model, header, color
 };
 
 // Specks on the ground take their color from the pixel below: light on water,
@@ -107,13 +110,32 @@ void compare(const Scene &scene, Totals &totals) {
     const auto visible = [](const std::optional<Point> &p) {
         return p && p->x > 4 && p->x < 316 && p->y > 4 && p->y < 172;
     };
-    for (std::size_t i = 0; i < scene.parts.size(); ++i) {
-        const auto &part = scene.parts[i];
+    const auto seen = [&](const Scene::Part &part) {
+        for (std::size_t k = part.original_first; k < part.original_end; ++k)
+            if (visible(project(scene, scene.original, scene.original.primitives[k])))
+                return true;
+        return false;
+    };
+    for (const auto &part : scene.unknown)
+        if (seen(part)) {
+            ++totals.unknown;
+            ++totals.unknown_of[{part.base, part.header, 0}];
+        }
+    for (const auto &part : scene.parts) {
+        if (part.covered)
+            continue;
         const bool specks = part.base == 1;
-        const bool last = i + 1 == scene.parts.size();
-        const std::size_t end = last ? scene.list.primitives.size() : scene.parts[i + 1].first;
-        const std::size_t original_end =
-            last ? scene.original.primitives.size() : scene.parts[i + 1].original_first;
+        const std::size_t end = part.end, original_end = part.original_end;
+        if (original_end == 0) { // The original did not draw it at all.
+            for (std::size_t k = part.first; k < end; ++k)
+                if (visible(project(scene, scene.list, scene.list.primitives[k]))) {
+                    ++totals.added;
+                    ++totals.added_of[{part.base, part.header, 0}];
+                    break;
+                }
+            continue;
+        }
+        ++totals.parts;
         for (std::size_t k = part.original_first; k < original_end; ++k) {
             const Primitive &p = scene.original.primitives[k];
             const auto at = project(scene, scene.original, p);
@@ -218,13 +240,19 @@ int fly(const char *game, const std::string &name) {
     for (const auto &[key, count] : totals.extra_of)
         std::printf("extra: model %04x header %04x color %02x: %u\n", key[0], key[1], key[2],
                     count);
+    std::printf("%u things in both, %u only in the original, %u only in the scene\n", totals.parts,
+                totals.unknown, totals.added);
+    for (const auto &[key, count] : totals.unknown_of)
+        std::printf("only in the original: model %04x header %04x: %u\n", key[0], key[1], count);
+    for (const auto &[key, count] : totals.added_of)
+        std::printf("only in the scene: model %04x header %04x: %u\n", key[0], key[1], count);
     if (!flight.map && lost)
         std::printf("no scene for the picture on display at %u moments\n", lost);
     if (flight.map)
         return !shown_before || shown_at_end || !problems.empty();
     return !problems.empty() || totals.scenes < 3 || totals.compared < 200 || totals.missing ||
-           totals.extra || lost || (name == "low" && !totals.shadows) ||
-           (flight.minutes && !totals.windows);
+           totals.extra || lost || totals.unknown * 500 > totals.parts ||
+           (name == "low" && !totals.shadows) || (flight.minutes && !totals.windows);
 }
 
 } // namespace

@@ -3,6 +3,7 @@
 
 #include "scene_capture.hpp"
 #include "machine.hpp"
+#include "world_state.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -34,7 +35,8 @@ Vec3 transposed_times(const Rows &m, const Vec3 &v) {
     return vec(m[0]) * v.x + vec(m[1]) * v.y + vec(m[2]) * v.z;
 }
 
-constexpr unsigned speck_part = 1; // stands for the specks in Scene::parts
+constexpr unsigned aircraft_records = 0x310; // in the variables
+constexpr unsigned speck_part = 1;           // stands for the specks in Scene::parts
 
 // The scales the original puts into its view matrix, in 1/256.
 constexpr double scale_x = 168, scale_y = 252, scale_z = 128;
@@ -59,6 +61,9 @@ struct SceneCapture::Impl {
     enum class Source { other, terrain, object } source = Source::other;
     bool precise_known = false, in_sky = false, drawing = false, time_set = false;
     std::vector<std::string> problems;
+    std::optional<WorldState> world;         // of this picture, from its first use on
+    std::vector<WorldState::Object> objects; // of next.parts, if it is recorded
+    std::vector<Scene::Part> drawn;          // by the original, if it is recorded
 
     // ---- memory --------------------------------------------------------
     std::uint32_t address(int segment, unsigned offset) const { return base + at(segment, offset); }
@@ -98,6 +103,8 @@ struct SceneCapture::Impl {
         on(frame_code, 0x069c, &Impl::on_sky);
         on(frame_code, 0x06a1, &Impl::on_sky_end);
         on(renderer, 0x31ad, &Impl::on_terrain_end);
+        on(frame_code, 0x0726, &Impl::on_ground_end);
+        on(renderer, 0x3404, &Impl::on_solids);
         on(renderer, 0x27b8, &Impl::on_terrain);
         // Past the point where city buildings get their shapes.
         on(renderer, 0x04a9, &Impl::on_solid);
@@ -183,6 +190,10 @@ struct SceneCapture::Impl {
         next.list.clear();
         next.original.clear();
         next.parts.clear();
+        next.unknown.clear();
+        world.reset();
+        drawn.clear();
+        objects.clear();
         next.stats = {};
         next.valid = false;
         drawing = true;
@@ -195,6 +206,8 @@ struct SceneCapture::Impl {
         if (!drawing)
             return;
         drawing = false;
+        if (record_original)
+            match_original();
         next.number = ++count;
         next.page = u16(raster, 0x30dc);
         std::swap(scenes[next.page >> 14], next);
@@ -303,88 +316,61 @@ struct SceneCapture::Impl {
         bands(false);
     }
 
-    // ---- terrain -------------------------------------------------------
-    // 145C:27B8 is about to transform a polygon: SI at its vertices, CX with
-    // their number. Near tiles count in 16 units, far ones in 256.
-    void on_terrain() {
-        if (!drawing)
+    // ---- the world -----------------------------------------------------
+    // Terrain and what lies on it, once the original has drawn its own.
+    void on_ground_end() {
+        if (!drawing || world)
             return;
-        source = Source::terrain;
-        const bool near = u8(terrain, 0x1690);
-        const double unit = near ? 16 : 256;
-        const unsigned number = machine.cpu_register(UC_X86_REG_CX) & 0xff;
-        if (number < 3 || number > 18)
-            return;
-        const auto origin = [&](unsigned whole, unsigned position) {
-            const std::uint32_t eye =
-                u16(terrain, position) | std::uint32_t(u16(terrain, position + 2)) << 16;
-            const std::uint32_t rest = (0u - eye) << (near ? 4 : 0) & 0xffff;
-            return s16(terrain, whole) + rest / 65536.0;
-        };
-        const double x = origin(0x1675, 0x1622), z = origin(0x1679, 0x162a);
-        const auto raw = machine.read(std::uint32_t(machine.cpu_register(UC_X86_REG_DS)) * 16 +
-                                          machine.cpu_register(UC_X86_REG_SI),
-                                      number * 4);
-        std::array<Vec3, 18> v;
-        for (unsigned i = 0; i < number; ++i) {
-            const auto word = [&](unsigned k) {
-                return double(std::int16_t(raw[4 * i + 2 * k] | raw[4 * i + 2 * k + 1] << 8));
-            };
-            v[i] = {(word(0) + x) * unit, -next.height, (word(1) + z) * unit};
+        world.emplace(machine.read(0, 0xa0000), base);
+        for (const auto &polygon : world->terrain()) {
+            const std::size_t first = next.list.primitives.size();
+            if (!polygon.covered) {
+                add(Primitive::polygon, polygon.color, polygon.vertices);
+                ++next.stats.terrain;
+            }
+            if (record_original) {
+                objects.emplace_back();
+                next.parts.push_back({0, 0, polygon.color, middle(polygon.vertices), first,
+                                      next.list.primitives.size()});
+                next.parts.back().covered = polygon.covered;
+            }
         }
-        if (record_original)
-            next.parts.push_back(
-                {0, 0, 0, v[0], next.list.primitives.size(), next.original.primitives.size()});
-        add(Primitive::polygon, u8(terrain, 0xb2), {v.data(), number});
-        ++next.stats.terrain;
+        for (const auto &object : world->ground_objects())
+            draw(object);
     }
-    void on_terrain_end() { source = Source::other; }
-
-    // ---- objects -------------------------------------------------------
-    void on_object_end() { source = Source::other; }
-    void on_solid() { object(false, u16(data, 0x0216), u16(data, 0x0218)); }
-    void on_flat() {
-        object(true, machine.cpu_register(UC_X86_REG_DI), machine.cpu_register(UC_X86_REG_SI));
-    }
-
-    void object(bool flat, unsigned header, std::uint16_t stream) {
+    // Everything that stands or flies. Smoke and the like comes before or after,
+    // as the game decides.
+    void on_solids() {
         if (!drawing)
             return;
-        source = Source::object;
-        ++next.stats.objects;
-        Segment segment;
-        const auto memory = bytes(data, 0, 0x10000);
-        std::copy(memory.begin(), memory.end(), segment.data());
+        on_ground_end();
+        for (const auto &object : world->solid_objects())
+            draw(object);
+    }
 
+    void draw(const WorldState::Object &object) {
+        WorldState::Drawing how;
+        if (!world->prepare(object, how))
+            return;
+        const Segment &segment = world->segment();
         Model model;
         model.name = "object";
-        model.flat = flat;
-        model.base = segment.u16(0x1066);
-        model.file_base = segment.u16(0x1068);
-        model.lods = {{0, std::uint16_t(header), stream}};
+        model.flat = how.flat;
+        model.base = how.base;
+        model.file_base = how.file_base;
+        model.lods = {{0, how.header, how.stream}};
 
-        const double scale = std::ldexp(1.0, segment.u8(0x21e) & 15);
-        const auto wide = [&](unsigned o) {
-            return std::int32_t(std::uint32_t(segment.u16(o)) << 16 | segment.u16(o + 2)) / 256.0;
-        };
-        Vec3 position{wide(0x84) + wide(0x206) * scale, wide(0x88) + wide(0x20a) * scale,
-                      wide(0x8c) + wide(0x20e) * scale};
-        if (flat)
-            position = {segment.s16(0x96) + segment.s16(0x200) * scale, wide(0x88),
-                        segment.s16(0x98) + segment.s16(0x204) * scale};
-
-        const unsigned record = segment.u16(0xa4);
+        const unsigned record = how.record;
+        Vec3 position = object.position;
         Rows turn{Row{1, 0, 0}, Row{0, 1, 0}, Row{0, 0, 1}};
-        const bool turns = !flat && segment.u8(header + 7) & 1;
+        const bool turns = !how.flat && segment.u8(how.header + 7) & 1;
         if (turns) {
             turn = rows(vars, record + 0x92, 16384);
             // 09C8: parts of the player's own aircraft seen from its seat are
             // placed relative to the eye.
-            if (segment.u8(0x10c8) & 1) {
-                const Vec3 seat{0, double(segment.s16(0x10ac)), double(segment.s16(0x10ae))};
-                const double shrink = std::ldexp(1.0, -(segment.u8(header + 6) & 15));
-                position = times(turn, seat * -shrink);
-            }
+            if (how.from_seat)
+                position =
+                    times(turn, how.seat * -std::ldexp(1.0, -(segment.u8(how.header + 6) & 15)));
         }
 
         const auto window_lights = segment.u16(0x1136) < 0xd000
@@ -392,32 +378,26 @@ struct SceneCapture::Impl {
                                        : std::vector<std::uint8_t>{};
         ModelView look;
         look.eye = transposed_times(turn, position * -1);
-        look.detail_distance = flat ? 0 : 1;
-        // 0380 and 50FB: doubled for solid objects, scaled by the zoom.
-        const double distance = segment.u16(0x21c) * scale;
-        look.detail_distance =
-            segment.u8(0xb4) ? distance : distance * segment.u16(0x7e) / (flat ? 128 : 64);
+        look.detail_distance = how.detail_distance;
         look.sunlight =
             transposed_times(turn, {double(segment.s16(0x1128)), double(segment.s16(0x1126)),
                                     double(segment.s16(0x1124))});
         // The moon lights but throws no shadows (6CF5).
+        const Vec3 shadow{double(segment.s16(0x1134)), double(segment.s16(0x1132)),
+                          double(segment.s16(0x1130))};
         if (segment.u16(0x1128) == segment.u16(0x112e))
-            look.shadow =
-                transposed_times(turn, {double(segment.s16(0x1134)), double(segment.s16(0x1132)),
-                                        double(segment.s16(0x1130))});
+            look.shadow = transposed_times(turn, shadow);
         if (turns && throws_shadow(record)) {
-            look.aircraft_shadow =
-                transposed_times(turn, {double(segment.s16(0x1134)), double(segment.s16(0x1132)),
-                                        double(segment.s16(0x1130))});
+            look.aircraft_shadow = transposed_times(turn, shadow);
             look.up = transposed_times(turn, {0, 1, 0});
             look.altitude = std::max(0.0, position.y + next.height);
         }
         look.night = lights_on();
         look.brightness = segment.u16(0x1136);
         look.window_lights = window_lights;
-        look.place_x = segment.u16(0x200);
-        look.place_z = segment.u16(0x204);
-        const unsigned gear = u8(vars, record + 0x7c);
+        look.place_x = how.place_x;
+        look.place_z = how.place_z;
+        const unsigned gear = u8(vars, record + 0x7c) | how.gear_bits;
         look.gear = gear & 15;
         look.gear_angle = std::min((gear & 0x70) << 6, 0x1c20u) / 80.0;
         look.sweep_angle = s16(vars, 0x2bdc) / 80.0;
@@ -426,12 +406,9 @@ struct SceneCapture::Impl {
         look.engine_out = u8(vars, record + 2) & 8;
         look.outside = u8(vars, 0xaf);
         look.frame = u16(stack, 0x2c86);
-        const int age = s16(vars, 0x2510 + (segment.u16(0xaa) << 5) + 4) >> 2;
+        const int age = s16(vars, 0x2510 + (object.number << 5) + 4) >> 2;
         look.age = age < 0 ? 0xff : age; // 574C: burnt out
 
-        if (record_original)
-            next.parts.push_back({model.base, segment.u16(0x218), header, position,
-                                  next.list.primitives.size(), next.original.primitives.size()});
         DrawList &list = next.list;
         const std::size_t first = list.vertices.size(), begin = list.primitives.size();
         const auto result = decode_model(segment, model, look, 0, {}, list);
@@ -442,9 +419,134 @@ struct SceneCapture::Impl {
             list.vertices[i] = times(turn, list.vertices[i]) + position;
         // 03A0: distance bleaches colors by up to four steps.
         if (segment.u8(0x10da) & 0x10) {
-            const unsigned haze = u8(raster, 0x316c);
+            const unsigned haze = std::min(unsigned(how.detail_distance) >> 9, 4u);
             for (std::size_t i = begin; i < list.primitives.size(); ++i)
                 list.primitives[i].color = std::uint8_t(list.primitives[i].color + haze);
+        }
+        ++next.stats.objects;
+        if (record_original) {
+            objects.push_back(object);
+            next.parts.push_back(
+                {model.base, how.stream, how.header, position, begin, list.primitives.size()});
+        }
+    }
+
+    // ---- what the original draws ---------------------------------------
+    // It only matters for tests, except that smoke and the like have to be told
+    // from the rest.
+    void begin_original(Source from, unsigned model, unsigned stream, unsigned header,
+                        const Vec3 &position) {
+        end_original();
+        source = from;
+        if (record_original) {
+            Scene::Part part{model, stream, header, position, 0, 0};
+            part.original_first = next.original.primitives.size();
+            drawn.push_back(part);
+        }
+    }
+    void end_original() {
+        if (record_original && source != Source::other && !drawn.empty())
+            drawn.back().original_end = next.original.primitives.size();
+        source = Source::other;
+    }
+    void on_terrain_end() { end_original(); }
+    void on_object_end() { end_original(); }
+
+    // 145C:27B8 is about to transform a polygon: SI at its vertices, CX with
+    // their number. Near tiles count in 16 units, far ones in 256.
+    void on_terrain() {
+        if (!drawing)
+            return;
+        Vec3 position;
+        if (record_original) {
+            const bool near = u8(terrain, 0x1690);
+            const double unit = near ? 16 : 256;
+            const auto origin = [&](unsigned whole, unsigned place) {
+                const std::uint32_t eye =
+                    u16(terrain, place) | std::uint32_t(u16(terrain, place + 2)) << 16;
+                const std::uint32_t rest = (0u - eye) << (near ? 4 : 0) & 0xffff;
+                return s16(terrain, whole) + rest / 65536.0;
+            };
+            const unsigned number = machine.cpu_register(UC_X86_REG_CX) & 0xff;
+            const auto raw = machine.read(std::uint32_t(machine.cpu_register(UC_X86_REG_DS)) * 16 +
+                                              machine.cpu_register(UC_X86_REG_SI),
+                                          number * 4);
+            const auto word = [&](unsigned k) {
+                return double(std::int16_t(raw[2 * k] | raw[2 * k + 1] << 8));
+            };
+            std::vector<Vec3> v;
+            for (unsigned i = 0; i < number; ++i)
+                v.push_back({(word(2 * i) + origin(0x1675, 0x1622)) * unit, -next.height,
+                             (word(2 * i + 1) + origin(0x1679, 0x162a)) * unit});
+            position = middle(v);
+        }
+        begin_original(Source::terrain, 0, 0, u8(terrain, 0xb2), position);
+    }
+    void on_solid() { on_object(false, u16(data, 0x0216), u16(data, 0x0218)); }
+    void on_flat() {
+        on_object(true, machine.cpu_register(UC_X86_REG_DI), machine.cpu_register(UC_X86_REG_SI));
+    }
+    void on_object(bool flat, unsigned header, unsigned stream) {
+        if (!drawing)
+            return;
+        Vec3 position;
+        if (record_original) {
+            const double scale = std::ldexp(1.0, u8(data, 0x21e) & 15);
+            const auto wide = [&](unsigned o) { return s32(data, o) / 256.0; };
+            position = {wide(0x84) + wide(0x206) * scale, wide(0x88) + wide(0x20a) * scale,
+                        wide(0x8c) + wide(0x20e) * scale};
+            if (flat)
+                position = {s16(data, 0x96) + s16(data, 0x200) * scale, wide(0x88),
+                            s16(data, 0x98) + s16(data, 0x204) * scale};
+        }
+        begin_original(Source::object, u16(data, 0x1066), stream, header, position);
+        if (record_original)
+            drawn.back().distance = 16 * std::ldexp(double(u16(data, 0x21c)), u8(data, 0x21e) & 15);
+    }
+    static Vec3 middle(const std::vector<Vec3> &vertices) {
+        Vec3 sum;
+        for (const Vec3 &v : vertices)
+            sum = sum + v;
+        return sum * (1.0 / double(std::max<std::size_t>(vertices.size(), 1)));
+    }
+    // Finds for each thing the original drew the same in the scene.
+    void match_original() {
+        const std::size_t count_all = next.parts.size();
+        for (const Scene::Part &o : drawn) {
+            std::size_t best = count_all;
+            // It places terrain by the aircraft and all else by the camera, which
+            // are some units apart in fast flight.
+            double nearest = o.base > 1 ? 4 + length(o.position) / 512 : 64;
+            for (std::size_t i = 0; i < count_all; ++i) {
+                const Scene::Part &p = next.parts[i];
+                if (p.base != o.base || p.original_end || (!o.base && p.header != o.header))
+                    continue;
+                // The original rounds places to its scale for the distance.
+                const double d = length(p.position - o.position);
+                if (d < nearest) {
+                    best = i;
+                    nearest = d;
+                }
+            }
+            if (best == count_all) {
+                next.unknown.push_back(o);
+                continue;
+            }
+            // The original knows the distance only from some pictures ago. Draw
+            // the thing again with that to compare the same level and colors.
+            if (o.base > 1) {
+                WorldState::Object object = objects[best];
+                object.distance = o.distance;
+                const std::size_t before = next.parts.size();
+                draw(object);
+                if (next.parts.size() > before) {
+                    next.parts[best] = next.parts.back();
+                    next.parts.pop_back();
+                    objects.pop_back();
+                }
+            }
+            next.parts[best].original_first = o.original_first;
+            next.parts[best].original_end = o.original_end;
         }
     }
     // 60E0-61BB: whether an aircraft or weapon shows its shadow. The distances
@@ -455,7 +557,7 @@ struct SceneCapture::Impl {
         const unsigned detail = u8(data, 0xb1);
         if (u8(data, 0xaf) || detail >= 3)
             return true;
-        if (u16(data, 0xac) == u16(data, 0x9e)) // the player's own, from its seat
+        if (record == aircraft_records + u16(data, 0x9e)) // the player's own, from its seat
             return detail && next.height <= 32;
         return u8(vars, record + 0x62) == 0x30 || next.height <= 256 || u8(vars, record) & 4 ||
                (detail > 1 && next.height <= 2560);
@@ -472,14 +574,9 @@ struct SceneCapture::Impl {
     void on_speckles() {
         if (!drawing)
             return;
-        source = Source::object;
-        if (record_original)
-            next.parts.push_back({speck_part,
-                                  0,
-                                  0,
-                                  {},
-                                  next.list.primitives.size(),
-                                  next.original.primitives.size()});
+        on_ground_end();
+        begin_original(Source::object, speck_part, 0, 0, {});
+        const std::size_t first_speck = next.list.primitives.size();
         // The nearest corner of the field, relative to the eye in whole units.
         const auto corner = [&](unsigned whole, unsigned exact) {
             return s16(view, whole) + (u16(vars, exact + 2) & 0xff) / 256.0;
@@ -515,6 +612,10 @@ struct SceneCapture::Impl {
                                     (close ? 0.125 : 1.0);
                 add(Primitive::polygon, color, v);
             }
+        }
+        if (record_original) {
+            objects.emplace_back();
+            next.parts.push_back({speck_part, 0, 0, {}, first_speck, next.list.primitives.size()});
         }
     }
     // 20CE reads the pixel below: light specks on water, dark ones elsewhere.

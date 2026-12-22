@@ -19,8 +19,9 @@ struct GlPresenterOptions {
 };
 
 // Shows the machine's picture with OpenGL. Where the picture is the 3D view
-// of a flight, the scene is drawn in its place at the window's resolution.
-// Head-up display, panel and menus stay the original's.
+// of a flight, the scene is drawn in its place at the window's resolution and
+// fills the whole window, whatever its shape. Head-up display, panel and menus
+// stay the original's, in a picture of the original shape in the middle.
 class GlPresenter {
   public:
     explicit GlPresenter(const GlPresenterOptions &options);

@@ -19,6 +19,10 @@ struct Rectangle {
     int x = 0, y = 0, width = 0, height = 0;
 };
 constexpr double view_rows = 176, picture_rows = 200;
+// The panel and the status bar of the outside views begin below this row.
+constexpr int panel_row = 0x77;
+// The status bar has a frame, inside of which its color begins.
+constexpr int inset = 3;
 } // namespace
 
 struct GlPresenter::Impl {
@@ -26,6 +30,7 @@ struct GlPresenter::Impl {
     SDL_Window *window = nullptr;
     SDL_GLContext context = nullptr;
     std::unique_ptr<GlView> view;
+    bool in_flight = false; // what draw() showed last
 
     ~Impl() {
         view.reset();
@@ -35,15 +40,38 @@ struct GlPresenter::Impl {
             SDL_DestroyWindow(window);
     }
     void size(int &width, int &height) const { SDL_GetWindowSizeInPixels(window, &width, &height); }
-    // Every mode filled the same 4:3 monitor.
+    // Every mode filled the same 4:3 monitor. In flight the panel belongs at
+    // the lower edge; a high window shows more sky.
     Rectangle picture(int width, int height) const {
         const double aspect = options.square_pixels ? 1.6 : 4.0 / 3;
         Rectangle r;
         r.width = std::min(width, int(height * aspect + 0.5));
         r.height = std::min(height, int(width / aspect + 0.5));
         r.x = (width - r.width) / 2;
-        r.y = (height - r.height) / 2;
+        r.y = in_flight ? 0 : (height - r.height) / 2; // from below
         return r;
+    }
+    // Continues the outer columns of panel and status bar to the sides of
+    // the window. Above them is the world, over which nothing is drawn.
+    void extend_panel(const Rectangle &r, int left, int right, std::span<const std::uint32_t> image,
+                      std::span<const std::uint8_t> hole, int columns, int rows) {
+        if (rows != int(picture_rows) || image.size() < std::size_t(columns * rows) ||
+            hole.size() < std::size_t(columns * rows))
+            return;
+        std::vector<std::uint32_t> color(std::size_t(rows), 0);
+        std::vector<std::uint8_t> open(std::size_t(rows), 1);
+        const auto side = [&](int column, int x, int width) {
+            if (width <= 0)
+                return;
+            for (int row = panel_row; row < rows; ++row) {
+                const auto at = std::size_t(row * columns + column);
+                color[std::size_t(row)] = image[at];
+                open[std::size_t(row)] = hole[at];
+            }
+            view->draw_picture(x, r.y, width, r.height, color, open, 1, rows);
+        };
+        side(inset, left, r.x - left);
+        side(columns - 1 - inset, r.x + r.width, right - r.x - r.width);
     }
 };
 
@@ -78,7 +106,7 @@ void GlPresenter::locate(float &x, float &y) const {
     SDL_GetWindowSize(impl_->window, &width, &height);
     const Rectangle r = impl_->picture(width, height);
     x = (x - float(r.x)) / float(std::max(r.width, 1));
-    y = (y - float(r.y)) / float(std::max(r.height, 1));
+    y = (y - float(height - r.y - r.height)) / float(std::max(r.height, 1));
 }
 
 void GlPresenter::draw(Machine &machine, const Scene *scene) {
@@ -87,6 +115,7 @@ void GlPresenter::draw(Machine &machine, const Scene *scene) {
     s.size(width, height);
     if (width < 2 || height < 2)
         return;
+    s.in_flight = scene != nullptr;
     s.view->clear(0, 0, width, height, {0, 0, 0});
     const auto image = machine.pixels();
     const int eyes = s.options.stereo ? 2 : 1;
@@ -101,7 +130,8 @@ void GlPresenter::draw(Machine &machine, const Scene *scene) {
         s.view->upload(scene->list, false);
         for (int eye = 0; eye < eyes; ++eye) {
             Rectangle r = s.picture(width / eyes, height);
-            r.x += eye * (width / eyes);
+            const int left = eye * (width / eyes), full = width / eyes;
+            r.x += left;
             const int rows = int(r.height * view_rows / picture_rows + 0.5);
             // Half the distance between the eyes; a unit is about a foot.
             const double offset = s.options.stereo ? (eye ? 1 : -1) * 0.105 : 0;
@@ -110,19 +140,26 @@ void GlPresenter::draw(Machine &machine, const Scene *scene) {
             // An original pixel is not square, but has this area.
             look.point_scale = float(std::sqrt(rows / view_rows * r.width / 320.0));
             look.line_width = std::max(1.0f, float(rows / view_rows / 2));
-            // Rows and columns count from the middle of pixels 159 and 87,
-            // hence the small shift.
-            const Mat4 matrix = multiply(
-                projection(-scene->tan_side, scene->tan_side, -scene->tan_up, scene->tan_up, 0.05),
-                look_along(at, scene->forward, scene->up));
-            s.view->draw(r.x, r.y + r.height - rows, r.width, rows, matrix, look);
+            // The original's view keeps its place and scale; the picture goes on
+            // from there to the edges of the window.
+            const double middle_x = r.x + r.width / 2.0, middle_y = r.y + r.height - rows / 2.0;
+            const double across = 2 * scene->tan_side / r.width, upward = 2 * scene->tan_up / rows;
+            const Mat4 matrix =
+                multiply(projection((left - middle_x) * across, (left + full - middle_x) * across,
+                                    -middle_y * upward, (height - middle_y) * upward, 0.05),
+                         look_along(at, scene->forward, scene->up));
+            s.view->draw(left, 0, full, height, matrix, look);
         }
     }
     const auto hole = scene ? machine.world_mask() : std::vector<std::uint8_t>{};
     for (int eye = 0; eye < eyes; ++eye) {
-        const Rectangle r = s.picture(width / eyes, height);
-        s.view->draw_picture(r.x + eye * (width / eyes), r.y, r.width, r.height, image, hole,
-                             machine.width(), machine.height());
+        const int left = eye * (width / eyes), full = width / eyes;
+        Rectangle r = s.picture(full, height);
+        r.x += left;
+        if (scene)
+            s.extend_panel(r, left, left + full, image, hole, machine.width(), machine.height());
+        s.view->draw_picture(r.x, r.y, r.width, r.height, image, hole, machine.width(),
+                             machine.height());
     }
 }
 

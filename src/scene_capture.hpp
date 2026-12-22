@@ -14,9 +14,10 @@ namespace jf2 {
 
 class Machine;
 
-// What the simulator drew into one picture, before projection. The eye is at
-// the origin and the axes are those of the world, so the list can be drawn
-// for another field of view, a turned head or two eyes.
+// What there is around the eye in one of the simulator's pictures, before
+// projection. The eye is at the origin and the axes are those of the world. It
+// holds what lies in all directions, so the list can be drawn for another field
+// of view, a turned head or two eyes.
 struct Scene {
     bool valid = false; // false: a map, a menu or a briefing, no 3D view
     DrawList list;
@@ -32,17 +33,24 @@ struct Scene {
     struct Part {                    // one object, or one polygon of terrain
         unsigned base, list, header; // offsets in the data segment, 0: terrain, 1: specks
         Vec3 position;
-        std::size_t first, original_first; // primitives in the two lists
+        std::size_t first, end; // primitives in the list
+        // Those in original. The same twice: the original left it out.
+        std::size_t original_first = 0, original_end = 0;
+        double distance = 0;  // as the original took it
+        bool covered = false; // terrain replaced by finer tiles, nothing in the list
     };
     std::vector<Part> parts;
+    // What the original drew without a counterpart above.
+    std::vector<Part> unknown;
     struct {
         unsigned objects = 0, terrain = 0, other = 0;
         double camera_error = 0; // between the precise and the used matrix
     } stats;
 };
 
-// Watches the original renderer at work in v1.05wp and rebuilds each picture
-// from the same objects in the same order.
+// Builds a scene for each picture of v1.05wp from the state of the simulator,
+// see WorldState. Watches the original renderer at work for the moment to do
+// so, for the camera, and for smoke, tracers and the like.
 class SceneCapture {
   public:
     explicit SceneCapture(Machine &machine);

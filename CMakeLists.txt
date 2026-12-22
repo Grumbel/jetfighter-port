@@ -29,7 +29,8 @@ target_compile_options(jf2_machine PRIVATE -Wall -Wextra)
 target_link_libraries(jf2_machine PUBLIC PkgConfig::UNICORN PRIVATE nuked_opl3)
 
 # The 3D models, read by native code. Rendering needs no GL at build time.
-add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp src/scene_capture.cpp)
+add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp src/scene_capture.cpp
+  src/world_state.cpp src/building_shapes.cpp)
 target_compile_options(jf2_models PRIVATE -Wall -Wextra)
 target_link_libraries(jf2_models PUBLIC jf2_machine)
 

@@ -54,6 +54,7 @@ Without one of the first four, the game starts with its title and menus:
                         resolution instead of showing the original's
   --gles                the same with OpenGL ES 2.0
   --stereo              the same for two eyes, side by side
+  --window-size WxH     size of the window at the start; --native fills any shape
   --fullscreen          start in full screen (Alt+Enter toggles)
   --square-pixels       do not stretch 320x200 to 4:3
   --mute                no sound
@@ -86,6 +87,7 @@ struct Options {
     std::string mission, aircraft, weapons;
     bool list_missions = false;
     std::uint64_t run_ms = 0;
+    int width = 0, height = 0; // of the window
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
     bool native = false, gles = false, stereo = false, scene_stats = false;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
@@ -194,7 +196,18 @@ Options parse(int argc, char **argv) {
             options.flight_time = hour * 60 + minute;
         } else if (arg == "--state-dir")
             options.state = value();
-        else if (arg == "--fullscreen")
+        else if (arg == "--window-size") {
+            const std::string size(value());
+            const auto x = size.find('x');
+            if (x == size.npos)
+                throw UsageError("expected WIDTHxHEIGHT, got '" + size + "'");
+            const auto width = number(std::string_view(size).substr(0, x)),
+                       height = number(std::string_view(size).substr(x + 1));
+            if (width < 64 || height < 64 || width > 16384 || height > 16384)
+                throw UsageError("the window cannot be " + size);
+            options.width = int(width);
+            options.height = int(height);
+        } else if (arg == "--fullscreen")
             options.fullscreen = true;
         else if (arg == "--native")
             options.native = true;
@@ -400,9 +413,9 @@ int run(Options options) {
 #ifdef JF2_SDL
     std::unique_ptr<jf2::SdlHost> host;
     if (!options.headless)
-        host = std::make_unique<jf2::SdlHost>(
-            jf2::HostOptions{options.fullscreen, options.mute, options.square, options.native,
-                             options.gles, options.stereo, options.joystick});
+        host = std::make_unique<jf2::SdlHost>(jf2::HostOptions{
+            options.fullscreen, options.mute, options.square, options.native, options.gles,
+            options.stereo, options.width, options.height, options.joystick});
     struct Video { // for pictures without a window
         Video() {
             if (!SDL_Init(SDL_INIT_VIDEO))
@@ -420,8 +433,8 @@ int run(Options options) {
         gl.stereo = options.stereo;
         gl.hidden = true;
         gl.square_pixels = options.square;
-        gl.width = options.stereo ? 1920 : 960;
-        gl.height = options.square ? 600 : 720;
+        gl.width = options.width ? options.width : options.stereo ? 1920 : 960;
+        gl.height = options.height ? options.height : options.square ? 600 : 720;
         offscreen = std::make_unique<jf2::GlPresenter>(gl);
     }
 #else

@@ -410,8 +410,10 @@ Configure with `-DJF2_GAME_DIR=/path/to/local/jf2-105` to have `ctest` run it.
 
 ## A running flight
 
-`src/scene_capture.cpp` watches the original renderer and rebuilds its picture
-from the same objects in the same order. `jetfighter-port --native` shows it.
+`src/world_state.cpp` reads what is around the eye from the simulator's memory,
+and `src/scene_capture.cpp` makes a scene of it for each picture.
+`jetfighter-port --native` shows it. Only the camera and things without a table,
+such as smoke and tracers, are taken from the original renderer at work.
 
 | Address | Content or moment |
 | --- | --- |
@@ -455,6 +457,43 @@ dark (BA). Above 2048 units there are none.
 The original's view matrix is rounded to 1/256. Its picture is therefore up to
 half a degree off, more than 5 of its pixels when zoomed 4 times.
 
+### The world in memory
+
+The original picks what it draws by the direction of view, for its own 75
+degrees. The tables behind that hold everything:
+
+| Address | Content |
+| --- | --- |
+| 7B7E:0080, 0082 | the eye's cell of 16384 units; 0084 counts from there |
+| 6A31:22D0 | 4 by 4 regions of terrain: tables of 32 by 32 near tiles, 65536 units each; FFFF is none |
+| 6A31:22F0 | 16 by 16 far tiles of 1048576 units |
+| 6A31:16C4 | offsets of tiles around the eye's own, by distance: the first 9, 25, 49 |
+| 5538:1516 | groups of objects, 16 bytes: types, templates, maps, base, and at +8 and +9 the tile's place. Four map tiles, then the built-in types |
+| 7B7E:0310 | 16 aircraft and ships, 512 bytes each: +0 bit 6 in use, +14 x, +18 y, +1C z (32 bits, low word first, 1/256 unit), +92 orientation |
+| 7B7E:2510 | 16 small things, 32 bytes each: +2 type, places as above |
+
+An entry of a terrain table is an offset from that table. There, a word points to a
+simpler version of the tile, used farther away; the full one follows. Both are lists
+of polygons, ended by FF in the high byte of a word:
+
+| Word | Meaning |
+| --- | --- |
+| bit 14 | a count and numbers of near tiles follow. A far polygon is left out if all of them are drawn |
+| bit 15 | ends the list unless the eye is higher than 4 times bits 0-13 |
+| neither | the word is the number of vertices, which else follows |
+
+After that come x and z of each vertex, in 16 units (near) or 256 (far). Below 1016
+units only near tiles are drawn, above 458752 only far ones.
+
+Objects come from the three maps described above: both far maps first, then the near
+one together with everything that moves. The scene takes the 5 by 5 cells around the
+eye, as far as the original ever looks, sorted from the outside in and within a
+quarter cell by distance.
+
+The original keeps an object's distance for some pictures, so its level of detail and
+haze lag behind in fast flight. The scene uses the exact one. `scene-tests` compares
+with the original's.
+
 ## Towards a native renderer
 
 - `decode_model` turns a model into a `DrawList` of world space primitives
@@ -474,5 +513,6 @@ half a degree off, more than 5 of its pixels when zoomed 4 times.
 The viewer shows city buildings (VDATA-5FD8) in one shape and without windows,
 because the game sizes them only when it draws them.
 
-Still missing: joints, movement between the game's own pictures, and OpenXR. The
-game leaves out objects outside its own view, which a wider one would show.
+Still missing: joints, movement between the game's own pictures, and OpenXR.
+Smoke, tracers and explosions of the kind that has no table are still only known
+where the original draws them, so they end at the sides of its 4:3 view.

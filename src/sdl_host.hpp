@@ -14,7 +14,8 @@ struct Scene;
 struct HostOptions {
     bool fullscreen = false, mute = false, square_pixels = false;
     bool native = false, gles = false, stereo = false; // see GlPresenter
-    std::string joystick; // part of a name, "none", or empty for the default
+    int width = 0, height = 0; // of the window; 0: chosen by the shape of the picture
+    std::string joystick;      // part of a name, "none", or empty for the default
 };
 
 // Window, sound and input. Knows the machine only through its host-side

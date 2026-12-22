@@ -40,6 +40,7 @@ nix run .#port -- local/jf2-105
 | `--list-missions` | Print all missions, aircraft and weapons loads |
 | `--flight-time HH:MM` | Time of day at which flights begin (v1.05wp); Instant Flight takes 06:08 or 23:30 by itself |
 | `--fullscreen` | Start fullscreen; Alt+Enter toggles it |
+| `--window-size WxH` | Size of the window at the start, such as `1920x1080` |
 | `--square-pixels` | 16:10 picture instead of the original 4:3 |
 | `--cycles N` | Emulated speed in instructions per millisecond, default 12000 |
 | `--state-dir DIR` | Where the game's writes go |
@@ -106,7 +107,10 @@ the gamepad layout, `src/sdl_host.cpp` the window, sound and input.
 ## Native 3D view
 
 `jetfighter-port --native local/jf2-105` draws the world of a flight with OpenGL
-3.3 at the window's resolution; the original's instruments stay on top.
+3.3 at the window's resolution; the original's instruments stay on top. The view
+fills the window, whatever its shape, and follows when it is resized: a wide
+window shows more to the sides, a high one more sky. The instruments keep their
+4:3 shape in the middle. So do menus and the map, which stay pictures.
 `--gles` uses OpenGL ES 2.0, `--stereo` draws both eyes side by side. This is
 new and works with v1.05wp in VGA only.
 
@@ -130,12 +134,13 @@ gear. `--gles` uses OpenGL ES 2.0 instead of OpenGL 3.3. `--obj FILE` and
 
 The formats are described in [docs/model_format.md](docs/model_format.md),
 the drawing of HUD and panel in [docs/cockpit.md](docs/cockpit.md).
+`src/world_state.cpp` reads the world of a running flight,
 `src/model_data.cpp` reads the files, `src/model_draw.cpp` turns a model into
 polygons and lines, `src/gl_view.cpp` draws them. With
 `cmake -DJF2_GAME_DIR=$PWD/local/jf2-105`, `ctest` also compares every model
 with what the original code draws.
-It also makes seven flights, two of them in the dark, and compares the native view with what the
-original drew.
+It also makes seven flights, two of them in the dark, and checks that the native view holds
+everything the original drew.
 
 ## Run in DOSBox-X
 
