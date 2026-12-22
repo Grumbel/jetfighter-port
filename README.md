@@ -31,7 +31,13 @@ nix run .#port -- local/jf2-105
 
 | Option | Effect |
 | --- | --- |
-| `--instant` | Select Instant Flight from the main menu |
+| `--instant` | Go straight into Instant Flight |
+| `--mission MISSION` | Go straight into a combat mission, by number or name (v1.05wp) |
+| `--free-flight PLACE` | Take off in Free Flight from an airport or the carrier: `"los angeles"`, `vandenberg`, `"san francisco"`, `oakland`, `moffett`, `constellation` (v1.05wp) |
+| `--approach PLACE` | The same, but in the air and about to land there |
+| `--aircraft NAME` | With the last three: `f-14`, `f-16`, `f-18`, `f-22` or `f-23` (default) |
+| `--weapons LOAD` | With `--mission`: the weapons load, such as `dogfight`, `"ground attack"` or `empty`; default is the aircraft's first |
+| `--list-missions` | Print all missions, aircraft and weapons loads |
 | `--flight-time HH:MM` | Time of day at which flights begin (v1.05wp); Instant Flight takes 06:08 or 23:30 by itself |
 | `--fullscreen` | Start fullscreen; Alt+Enter toggles it |
 | `--square-pixels` | 16:10 picture instead of the original 4:3 |
@@ -39,6 +45,16 @@ nix run .#port -- local/jf2-105
 | `--state-dir DIR` | Where the game's writes go |
 | `--joystick NAME` | Use the joystick whose name contains NAME, or `none` |
 | `--mute` | No sound |
+
+For example, a night landing with the native view:
+
+```sh
+nix run .#port -- --native --approach oakland --flight-time 23:00 local/jf2-105
+```
+
+These options skip title, menus and briefing. Leaving the flight leads to the
+main menu as usual. The original menu does not offer the F-16 for missions that
+start on the carrier; `--mission` does not check that.
 
 The game directory is only read. Files the game writes, such as
 `ROSTER.DAT`, go to `$XDG_STATE_HOME/jetfighter-port` (by default
@@ -82,6 +98,7 @@ cmake -S . -B build && cmake --build build
 ctest --test-dir build
 ```
 
+`src/flight_setup.cpp` starts flights without the menu,
 `src/machine.cpp` is the CPU, ports and interrupts, `src/bios.cpp` and
 `src/dos.cpp` the services, `src/vga.cpp` the display, `src/gamepad.cpp`
 the gamepad layout, `src/sdl_host.cpp` the window, sound and input.

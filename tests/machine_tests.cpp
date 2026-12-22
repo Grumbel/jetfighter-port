@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Runs small hand-assembled COM programs. No game data is involved.
+#include "flight_setup.hpp"
 #include "gamepad.hpp"
 #include "machine.hpp"
+#include <bit>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -213,6 +215,41 @@ void exec_child() {
         parent.push_back(std::uint8_t(c));
     parent.resize(0x50);
     expect(run(box, parent) == 0x93, "EXEC and child exit code");
+    const auto skip = [](jf2::Machine &machine) { machine.skip_program("CHILD.EXE", 0x42); };
+    expect(run(box, parent, skip) == 0x42, "skipped child");
+}
+
+void flight_setup() {
+    Bytes list;
+    for (const char c : std::string("FO000 COMBAT\r\nFO000   1 - One \r\nFO000   2 - Two\r\n~~\r\n"
+                                    "FO000   3 - F-3 (easy) \r\n"))
+        list.push_back(std::rotr(std::uint8_t(c ^ 0x90), 1));
+    expect(jf2::mission_names(list) == std::vector<std::string>{"One", "Two", "F-3 (easy)"},
+           "mission names");
+    expect(jf2::find_aircraft("f18") == 2 && jf2::find_aircraft("F/A-18") == 2 &&
+               jf2::find_aircraft("tomcat") == 0 && !jf2::find_aircraft("f-15"),
+           "aircraft by name");
+    expect(jf2::find_name(jf2::airport_names(), "san francisco") == 2 &&
+               !jf2::find_name(jf2::airport_names(), "-"),
+           "airport by name");
+
+    Bytes roster(4 + 8 * 367);
+    roster[0] = 2;
+    roster[2] = 1; // the second pilot
+    for (std::size_t i = 0; i < 367; ++i)
+        roster[4 + 367 + i] = std::uint8_t(i % 251);
+    jf2::FlightSetup setup{jf2::FlightSetup::mission};
+    setup.number = 125;
+    setup.aircraft = 0;
+    setup.load = 1;
+    const auto data = jf2::hand_over(setup, roster);
+    expect(data.size() == 344 && data[0] == 1 && data[1] == 2 && data[8 + 23] == 23 &&
+               data[0x20] == 125 && data[0x24] == 0 && data[0x26] == 255 && data[0x2e] == 6 &&
+               data[0x30] == (675 & 255) && data[0x31] == 675 >> 8 && data[0x34] == 25 &&
+               data[0x72] == 137 && data[343] == 366 % 251,
+           "JF2Z.DAT");
+    roster.pop_back();
+    expect(jf2::hand_over(setup, roster).empty(), "roster of another version");
 }
 
 void state_overlay() {
@@ -294,9 +331,9 @@ void pit_rate() {
 } // namespace
 
 int main() {
-    for (auto test :
-         {exit_code, divide_fault, timer_hook, user_timer_hook, test_registers, parse_file_name,
-          keyboard, joystick, gamepad, exec_child, state_overlay, video, planar_write, pit_rate})
+    for (auto test : {exit_code, divide_fault, timer_hook, user_timer_hook, test_registers,
+                      parse_file_name, keyboard, joystick, gamepad, exec_child, flight_setup,
+                      state_overlay, video, planar_write, pit_rate})
         try {
             test();
         } catch (const std::exception &error) {

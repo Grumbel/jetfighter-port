@@ -72,6 +72,8 @@ class Machine {
     void start(std::string_view program, std::string_view tail);
     // Runs until the clock reaches target or the last program exits.
     void run_until(std::uint64_t target_us);
+    // The next time a program starts this one, it returns at once with a code.
+    void skip_program(std::string name, std::uint8_t code) { skip_ = {std::move(name), code}; }
     bool exited() const { return exited_; }
     unsigned exit_code() const { return exit_code_; }
     const std::string &program() const { return program_; }
@@ -238,6 +240,7 @@ class Machine {
     std::string program_;
     std::uint16_t psp_ = 0, dta_segment_ = 0, dta_offset_ = 0;
     std::uint16_t return_code_ = 0;
+    std::pair<std::string, std::uint8_t> skip_; // see skip_program
     std::uint8_t pending_scan_ = 0;
     bool line_active_ = false; // AH=0Ah is waiting for more keys
     std::uint8_t allocation_strategy_ = 0;

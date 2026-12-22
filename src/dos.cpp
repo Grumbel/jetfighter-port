@@ -825,6 +825,12 @@ void Machine::dos_call(unsigned function) {
         }
         if (al != 0)
             throw DosError(1, "unsupported EXEC mode");
+        if (!skip_.first.empty() && Drive::normalize(name) == skip_.first) {
+            skip_.first.clear();
+            return_code_ = skip_.second;
+            success();
+            break;
+        }
         const auto environment = peek16(block);
         const auto tail = linear(peek16(block + 4), peek16(block + 2));
         std::string arguments;

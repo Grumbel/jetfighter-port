@@ -378,6 +378,31 @@ up within 0.4 seconds with no key pressed, and sending 2 or 3 instead of
 `JF2A.EXE` contains the switches `/CGA`, `/EGA` and `/VGA`; they have not
 been tried.
 
+## From the menu to the flight in v1.05wp
+
+`JF2A.EXE` writes `JF2Z.DAT`, sets the byte at `0000:0500` to 4E and exits with
+93h. Without that byte `VDATA.EXE` quits with 90h, which is what happens when it
+is started by itself. The port does the same for `--mission` and the like, and
+`JF2A.EXE` runs only after the flight.
+
+`JF2Z.DAT` is 344 bytes:
+
+| Offset | Content |
+| --- | --- |
+| 00 | 1 mission, 2 Free Flight, 3 Instant Flight |
+| 01 | byte 0 of `ROSTER.DAT` |
+| 08 | bytes 0 to 23 of the pilot's record, the name |
+| 20 | mission, from 1 |
+| 24 | aircraft: 0 F-14, 1 F-16, 2 F/A-18, 3 F-23, 4 F-22 |
+| 26 | seven words, FF for weapons the aircraft cannot carry: Mk-82, Mk-84, AIM-120, AIM-9L, AIM-54, cannon rounds, AIM-166 |
+| 34 | bytes 25 to 34 of the record |
+| 72 | bytes 137 to 366 of the record |
+
+The current pilot is byte 2 of `ROSTER.DAT`. Aircraft and weapons count for
+missions only. Free Flight always begins with its menu and the F-23, so the port
+presses the keys there. The texts in `MTM.MD0`, among them the 125 mission names,
+are scrambled: rotate each byte left by one bit, then XOR with 90h.
+
 ## Joystick and sound in v1.05wp
 
 Offsets are in `VDATA.DAT`.

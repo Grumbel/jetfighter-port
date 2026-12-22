@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "flight_setup.hpp"
 #include "gamepad.hpp"
 #include "machine.hpp"
 #include "png.hpp"
@@ -30,7 +31,18 @@ constexpr const char *usage = R"(Usage: jetfighter-port [OPTION]... GAME_DIRECTO
 Run the original JetFighter II program files on an emulated CPU, with DOS,
 the BIOS and the PC hardware replaced by SDL3.
 
-  --instant             answer the video menu with VGA, start Instant Flight
+Without one of the first four, the game starts with its title and menus:
+
+  --instant             go straight into Instant Flight
+  --mission MISSION     go straight into a combat mission, by number or name
+  --free-flight PLACE   take off in Free Flight, from an airport or the carrier:
+                        "los angeles", vandenberg, "san francisco", oakland,
+                        moffett or constellation
+  --approach PLACE      the same, but already in the air and about to land there
+  --aircraft NAME       for these three: f-14, f-16, f-18, f-22 or f-23 (default)
+  --weapons LOAD        with --mission: its weapons load, such as "dogfight",
+                        "ground attack" or "empty" (default: the first)
+  --list-missions       print the missions, aircraft and loads, then exit
   --program FILE        program to start (default JF2.EXE)
   --args TEXT           its command line
   --cycles N            instructions per millisecond (default 12000)
@@ -70,6 +82,9 @@ struct Options {
     std::string program = "JF2.EXE", arguments, wav, joystick;
     unsigned cycles = 12000;
     std::optional<int> flight_time; // minutes of the day
+    std::optional<jf2::FlightSetup> flight;
+    std::string mission, aircraft, weapons;
+    bool list_missions = false;
     std::uint64_t run_ms = 0;
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
     bool native = false, gles = false, stereo = false, scene_stats = false;
@@ -137,11 +152,31 @@ Options parse(int argc, char **argv) {
                 throw UsageError(std::string(arg) + " needs a value");
             return argv[i];
         };
-        if (arg == "--instant") {
-            // The title ignores keys, so wait until the main menu is up.
-            add_key(options, 2000000, "1", 100000);
-            add_key(options, 16000000, "8", 100000);
-        } else if (arg == "--program")
+        auto fly = [&](jf2::FlightSetup::Kind kind) -> jf2::FlightSetup & {
+            if (options.flight)
+                throw UsageError("only one of --instant, --mission, --free-flight and --approach");
+            return options.flight.emplace(jf2::FlightSetup{kind});
+        };
+        if (arg == "--instant")
+            fly(jf2::FlightSetup::instant);
+        else if (arg == "--mission") {
+            fly(jf2::FlightSetup::mission);
+            options.mission = value();
+        } else if (arg == "--free-flight" || arg == "--approach") {
+            auto &flight = fly(jf2::FlightSetup::free_flight);
+            flight.landing = arg == "--approach";
+            const std::string place = value();
+            const auto airport = jf2::find_name(jf2::airport_names(), place);
+            if (!airport)
+                throw UsageError("unknown airport: '" + place + "'");
+            flight.airport = *airport;
+        } else if (arg == "--aircraft")
+            options.aircraft = value();
+        else if (arg == "--weapons")
+            options.weapons = value();
+        else if (arg == "--list-missions")
+            options.list_missions = true;
+        else if (arg == "--program")
             options.program = value();
         else if (arg == "--args")
             options.arguments = " " + value();
@@ -214,7 +249,26 @@ Options parse(int argc, char **argv) {
         throw UsageError("missing GAME_DIRECTORY");
     if (!(options.sticks.empty() && options.pads.empty()) && !options.headless)
         throw UsageError("--stick and --pad need --headless");
-    if (options.headless && !options.run_ms)
+    if (!options.aircraft.empty()) {
+        if (!options.flight || options.flight->kind == jf2::FlightSetup::instant)
+            throw UsageError("--aircraft needs --mission, --free-flight or --approach");
+        const auto type = jf2::find_aircraft(options.aircraft);
+        if (!type)
+            throw UsageError("unknown aircraft: '" + options.aircraft + "'");
+        options.flight->aircraft = *type;
+    }
+    if (!options.weapons.empty()) {
+        if (options.mission.empty())
+            throw UsageError("--weapons needs --mission");
+        std::vector<std::string_view> names;
+        for (const auto &load : jf2::weapon_loads(options.flight->aircraft))
+            names.push_back(load.name);
+        const auto load = jf2::find_name(names, options.weapons);
+        if (!load)
+            throw UsageError("the aircraft has no weapons load '" + options.weapons + "'");
+        options.flight->load = *load;
+    }
+    if (options.headless && !options.run_ms && !options.list_missions)
         throw UsageError("--headless needs --run-ms");
     if (options.state.empty()) {
         if (const char *xdg = std::getenv("XDG_STATE_HOME"); xdg && *xdg)
@@ -266,9 +320,69 @@ void default_to_adlib(const Options &options, jf2::Drive &drive) {
     write_file((options.state / "ROSTER.DAT").string(), roster);
 }
 
+std::vector<std::string> missions(const jf2::Drive &drive) {
+    return drive.exists("MTM.MD0") ? jf2::mission_names(drive.load("MTM.MD0"))
+                                   : std::vector<std::string>{};
+}
+
+int list_missions(const jf2::Drive &drive) {
+    const auto names = missions(drive);
+    if (names.empty())
+        throw std::runtime_error("no missions found; this needs v1.05wp");
+    for (std::size_t i = 0; i < names.size(); ++i)
+        std::cout << (i < 9 ? "  " : i < 99 ? " " : "") << i + 1 << "  " << names[i] << '\n';
+    for (unsigned type = 0; type < jf2::aircraft_names().size(); ++type) {
+        std::cout << '\n' << jf2::aircraft_names()[type] << ":\n";
+        for (const auto &load : jf2::weapon_loads(type))
+            std::cout << "  " << load.name << '\n';
+    }
+    return 0;
+}
+
+// Leaves the choices for the simulator where the menu program would. False if
+// this is not v1.05wp, whose files are known.
+bool prepare_flight(Options &options, jf2::Drive &drive) {
+    auto &flight = *options.flight;
+    const auto names = missions(drive);
+    if (names.empty() || !drive.exists("ROSTER.DAT"))
+        return false;
+    if (flight.kind == jf2::FlightSetup::mission) {
+        const std::vector<std::string_view> views(names.begin(), names.end());
+        const std::string &wanted = options.mission;
+        std::optional<unsigned> index;
+        if (wanted.find_first_not_of("0123456789") == wanted.npos)
+            index = unsigned(number(wanted)) - 1;
+        else
+            index = jf2::find_name(views, wanted);
+        if (!index || *index >= names.size())
+            throw UsageError("unknown mission: '" + wanted + "'; see --list-missions");
+        flight.number = *index + 1;
+        std::cerr << "mission " << flight.number << ": " << names[*index] << '\n';
+    }
+    const auto data = jf2::hand_over(flight, drive.load("ROSTER.DAT"));
+    if (data.empty())
+        return false;
+    fs::create_directories(options.state);
+    write_file((options.state / "JF2Z.DAT").string(), data);
+    return true;
+}
+
 int run(Options options) {
     jf2::Drive drive(options.game, options.state);
+    if (options.list_missions)
+        return list_missions(drive);
     default_to_adlib(options, drive);
+    std::optional<jf2::FlightStarter> starter;
+    if (options.flight) {
+        if (prepare_flight(options, drive))
+            starter.emplace(*options.flight);
+        else if (options.flight->kind == jf2::FlightSetup::instant) {
+            // The title ignores keys, so wait until the main menu is up.
+            add_key(options, 2000000, "1", 100000);
+            add_key(options, 16000000, "8", 100000);
+        } else
+            throw std::runtime_error("choosing the flight needs v1.05wp");
+    }
     jf2::Machine::Config config;
     config.cycles_per_ms = options.cycles;
     config.trace = options.trace;
@@ -315,6 +429,12 @@ int run(Options options) {
         throw std::runtime_error("built without SDL3; only --headless is available");
 #endif
     machine.start(options.program, options.arguments);
+    if (starter) {
+        // The menu leaves this mark, without which the simulator quits, and
+        // ends with the code for a flight in VGA.
+        machine.poke16(0x500, 0x4e);
+        machine.skip_program("JF2A.EXE", 0x93);
+    }
     std::optional<jf2::SceneCapture> capture;
     if (options.native || options.scene_stats || !options.native_shots.empty() ||
         options.flight_time)
@@ -337,6 +457,7 @@ int run(Options options) {
             break;
 #endif
         const auto now = machine.now_us();
+        const bool starting = starter && starter->update(machine);
         while (!options.keys.empty() && options.keys.begin()->first <= now) {
             const auto [code, down] = options.keys.begin()->second;
             machine.key(code, down);
@@ -396,7 +517,9 @@ int run(Options options) {
         if (!options.wav.empty())
             recording.insert(recording.end(), audio.begin(), audio.end());
 #ifdef JF2_SDL
-        if (host) {
+        if (host && starting) // as fast as possible, without showing it
+            origin = Clock::now() - std::chrono::microseconds(machine.now_us());
+        else if (host) {
             host->present(machine, audio, scene);
             const auto due = origin + std::chrono::microseconds(machine.now_us());
             if (Clock::now() < due)
