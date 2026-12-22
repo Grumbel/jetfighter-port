@@ -5,3 +5,5 @@ local/
 result
 result-*
 .direnv/
+build/
+build-*/

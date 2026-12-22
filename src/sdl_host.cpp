@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "sdl_host.hpp"
+#include "machine.hpp"
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <cmath>
+#include <set>
+#include <stdexcept>
+
+namespace jf2 {
+namespace {
+
+void checked(bool ok) {
+    if (!ok)
+        throw std::runtime_error(SDL_GetError());
+}
+
+// SDL scancodes are positions, which is what a PC keyboard sent.
+std::uint16_t scancode(SDL_Scancode code) {
+    if (code >= SDL_SCANCODE_A && code <= SDL_SCANCODE_Z) {
+        constexpr std::uint8_t letters[]{0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17,
+                                         0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13,
+                                         0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c};
+        return letters[code - SDL_SCANCODE_A];
+    }
+    if (code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_0)
+        return std::uint16_t(2 + code - SDL_SCANCODE_1);
+    if (code >= SDL_SCANCODE_F1 && code <= SDL_SCANCODE_F10)
+        return std::uint16_t(0x3b + code - SDL_SCANCODE_F1);
+    switch (code) {
+    case SDL_SCANCODE_F11: return 0x57;
+    case SDL_SCANCODE_F12: return 0x58;
+    case SDL_SCANCODE_ESCAPE: return 0x01;
+    case SDL_SCANCODE_MINUS: return 0x0c;
+    case SDL_SCANCODE_EQUALS: return 0x0d;
+    case SDL_SCANCODE_BACKSPACE: return 0x0e;
+    case SDL_SCANCODE_TAB: return 0x0f;
+    case SDL_SCANCODE_LEFTBRACKET: return 0x1a;
+    case SDL_SCANCODE_RIGHTBRACKET: return 0x1b;
+    case SDL_SCANCODE_RETURN: return 0x1c;
+    case SDL_SCANCODE_LCTRL: return 0x1d;
+    case SDL_SCANCODE_SEMICOLON: return 0x27;
+    case SDL_SCANCODE_APOSTROPHE: return 0x28;
+    case SDL_SCANCODE_GRAVE: return 0x29;
+    case SDL_SCANCODE_LSHIFT: return 0x2a;
+    case SDL_SCANCODE_BACKSLASH:
+    case SDL_SCANCODE_NONUSHASH: return 0x2b;
+    case SDL_SCANCODE_COMMA: return 0x33;
+    case SDL_SCANCODE_PERIOD: return 0x34;
+    case SDL_SCANCODE_SLASH: return 0x35;
+    case SDL_SCANCODE_RSHIFT: return 0x36;
+    case SDL_SCANCODE_KP_MULTIPLY: return 0x37;
+    case SDL_SCANCODE_LALT: return 0x38;
+    case SDL_SCANCODE_SPACE: return 0x39;
+    case SDL_SCANCODE_CAPSLOCK: return 0x3a;
+    case SDL_SCANCODE_NUMLOCKCLEAR: return 0x45;
+    case SDL_SCANCODE_SCROLLLOCK: return 0x46;
+    case SDL_SCANCODE_KP_7: return 0x47;
+    case SDL_SCANCODE_KP_8: return 0x48;
+    case SDL_SCANCODE_KP_9: return 0x49;
+    case SDL_SCANCODE_KP_MINUS: return 0x4a;
+    case SDL_SCANCODE_KP_4: return 0x4b;
+    case SDL_SCANCODE_KP_5: return 0x4c;
+    case SDL_SCANCODE_KP_6: return 0x4d;
+    case SDL_SCANCODE_KP_PLUS: return 0x4e;
+    case SDL_SCANCODE_KP_1: return 0x4f;
+    case SDL_SCANCODE_KP_2: return 0x50;
+    case SDL_SCANCODE_KP_3: return 0x51;
+    case SDL_SCANCODE_KP_0: return 0x52;
+    case SDL_SCANCODE_KP_PERIOD: return 0x53;
+    case SDL_SCANCODE_NONUSBACKSLASH: return 0x56;
+    case SDL_SCANCODE_KP_ENTER: return 0xe01c;
+    case SDL_SCANCODE_RCTRL: return 0xe01d;
+    case SDL_SCANCODE_KP_DIVIDE: return 0xe035;
+    case SDL_SCANCODE_RALT: return 0xe038;
+    case SDL_SCANCODE_HOME: return 0xe047;
+    case SDL_SCANCODE_UP: return 0xe048;
+    case SDL_SCANCODE_PAGEUP: return 0xe049;
+    case SDL_SCANCODE_LEFT: return 0xe04b;
+    case SDL_SCANCODE_RIGHT: return 0xe04d;
+    case SDL_SCANCODE_END: return 0xe04f;
+    case SDL_SCANCODE_DOWN: return 0xe050;
+    case SDL_SCANCODE_PAGEDOWN: return 0xe051;
+    case SDL_SCANCODE_INSERT: return 0xe052;
+    case SDL_SCANCODE_DELETE: return 0xe053;
+    default: return 0;
+    }
+}
+
+constexpr int sample_rate = 48000, frame_bytes = 4;
+
+} // namespace
+
+struct SdlHost::Impl {
+    SDL_Window *window = nullptr;
+    SDL_Renderer *renderer = nullptr;
+    SDL_Texture *texture = nullptr;
+    SDL_AudioStream *audio = nullptr;
+    SDL_Joystick *joystick = nullptr;
+    std::set<std::uint16_t> held;
+    int width = 0, height = 0;
+    bool fullscreen = false, square = false;
+
+    ~Impl() {
+        SDL_CloseJoystick(joystick);
+        SDL_DestroyAudioStream(audio);
+        SDL_DestroyTexture(texture);
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+    }
+};
+
+SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
+    // Leave SIGINT to the OS so that Ctrl-C works whatever the guest does.
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    SDL_SetAppMetadata("JetFighter II", nullptr, nullptr);
+    checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK));
+    impl_->square = options.square_pixels;
+    impl_->fullscreen = options.fullscreen;
+    checked(SDL_CreateWindowAndRenderer(
+        "JetFighter II", 960, options.square_pixels ? 600 : 720,
+        SDL_WINDOW_RESIZABLE | (options.fullscreen ? SDL_WINDOW_FULLSCREEN : 0), &impl_->window,
+        &impl_->renderer));
+    if (options.mute)
+        return;
+    const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, sample_rate};
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO))
+        impl_->audio =
+            SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    if (impl_->audio)
+        SDL_ResumeAudioStreamDevice(impl_->audio);
+    else
+        SDL_Log("No sound: %s", SDL_GetError());
+}
+
+SdlHost::~SdlHost() = default;
+
+bool SdlHost::poll(Machine &machine) {
+    auto &s = *impl_;
+    auto release_all = [&] {
+        for (auto code : s.held)
+            machine.key(code, false);
+        s.held.clear();
+    };
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        switch (event.type) {
+        case SDL_EVENT_QUIT:
+            return false;
+        case SDL_EVENT_KEY_DOWN:
+            if (event.key.scancode == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_ALT)) {
+                if (!event.key.repeat) {
+                    s.fullscreen = !s.fullscreen;
+                    SDL_SetWindowFullscreen(s.window, s.fullscreen);
+                }
+                break;
+            }
+            // Repeats pass through: PC keyboards repeat make codes as well.
+            if (const auto code = scancode(event.key.scancode)) {
+                machine.key(code, true);
+                s.held.insert(code);
+            }
+            break;
+        case SDL_EVENT_KEY_UP:
+            if (const auto code = scancode(event.key.scancode); s.held.erase(code))
+                machine.key(code, false);
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            release_all();
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+            if (!s.width)
+                break;
+            SDL_ConvertEventToRenderCoordinates(s.renderer, &event);
+            const bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
+            int w = 0, h = 0;
+            SDL_GetRenderLogicalPresentation(s.renderer, &w, &h, nullptr);
+            machine.move_mouse((motion ? event.motion.x : event.button.x) / std::max(w, 1),
+                               (motion ? event.motion.y : event.button.y) / std::max(h, 1));
+            if (!motion && event.button.button <= 3) {
+                constexpr unsigned index[]{0, 0, 2, 1};
+                machine.mouse_button(index[event.button.button], event.button.down);
+            }
+            break;
+        }
+        case SDL_EVENT_JOYSTICK_ADDED:
+            if (!s.joystick)
+                s.joystick = SDL_OpenJoystick(event.jdevice.which);
+            break;
+        case SDL_EVENT_JOYSTICK_REMOVED:
+            if (s.joystick && SDL_GetJoystickID(s.joystick) == event.jdevice.which) {
+                SDL_CloseJoystick(s.joystick);
+                s.joystick = nullptr;
+            }
+            break;
+        }
+    }
+    machine.joystick.connected = s.joystick != nullptr;
+    if (s.joystick) {
+        machine.joystick.x = SDL_GetJoystickAxis(s.joystick, 0) / 32768.0;
+        machine.joystick.y = SDL_GetJoystickAxis(s.joystick, 1) / 32768.0;
+        for (int i = 0; i < 2; ++i)
+            machine.joystick.buttons[i] = SDL_GetJoystickButton(s.joystick, i);
+    }
+    return true;
+}
+
+void SdlHost::present(Machine &machine, std::span<const std::int16_t> audio) {
+    auto &s = *impl_;
+    const auto image = machine.pixels();
+    if (!s.texture || s.width != machine.width() || s.height != machine.height()) {
+        SDL_DestroyTexture(s.texture);
+        s.width = machine.width();
+        s.height = machine.height();
+        s.texture = SDL_CreateTexture(s.renderer, SDL_PIXELFORMAT_XRGB8888,
+                                      SDL_TEXTUREACCESS_STREAMING, s.width, s.height);
+        checked(s.texture);
+        SDL_SetTextureScaleMode(s.texture, SDL_SCALEMODE_NEAREST);
+        // Every mode filled the same 4:3 monitor.
+        checked(SDL_SetRenderLogicalPresentation(s.renderer, 960, s.square ? 600 : 720,
+                                                 SDL_LOGICAL_PRESENTATION_LETTERBOX));
+    }
+    checked(SDL_UpdateTexture(s.texture, nullptr, image.data(), s.width * 4));
+    SDL_SetRenderDrawColor(s.renderer, 0, 0, 0, 255);
+    checked(SDL_RenderClear(s.renderer));
+    checked(SDL_RenderTexture(s.renderer, s.texture, nullptr, nullptr));
+    checked(SDL_RenderPresent(s.renderer));
+    if (s.audio && !audio.empty()) {
+        // Keep latency bounded when the guest clock runs ahead of the device.
+        if (SDL_GetAudioStreamQueued(s.audio) < sample_rate * frame_bytes / 8)
+            SDL_PutAudioStreamData(s.audio, audio.data(), int(audio.size_bytes()));
+    }
+}
+
+} // namespace jf2

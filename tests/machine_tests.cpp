@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Runs small hand-assembled COM programs. No game data is involved.
+#include "machine.hpp"
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+namespace {
+
+using Bytes = std::vector<std::uint8_t>;
+int failures = 0;
+
+void expect(bool ok, const std::string &what) {
+    if (!ok) {
+        ++failures;
+        std::cerr << "FAIL: " << what << '\n';
+    }
+}
+
+struct Sandbox {
+    fs::path root, game, state;
+    Sandbox() {
+        std::string name = (fs::temp_directory_path() / "jf2-test-XXXXXX").string();
+        if (!::mkdtemp(name.data()))
+            throw std::runtime_error("mkdtemp failed");
+        root = name;
+        game = root / "game";
+        state = root / "state";
+        fs::create_directory(game);
+    }
+    ~Sandbox() { fs::remove_all(root); }
+    void file(const std::string &name, const Bytes &data) {
+        std::ofstream(game / name, std::ios::binary)
+            .write(reinterpret_cast<const char *>(data.data()), std::streamsize(data.size()));
+    }
+};
+
+std::string slurp(const fs::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// Runs a program for up to a second and returns its exit code, or -1.
+int run(Sandbox &box, const Bytes &code, const std::function<void(jf2::Machine &)> &setup = {}) {
+    box.file("test.exe", code);
+    jf2::Drive drive(box.game, box.state);
+    jf2::Machine machine(drive, {});
+    machine.start("TEST.EXE", "");
+    if (setup)
+        setup(machine);
+    machine.run_until(1000000);
+    return machine.exited() ? int(machine.exit_code()) : -1;
+}
+
+void exit_code() {
+    Sandbox box;
+    expect(run(box, {0xb8, 0x2a, 0x4c, 0xcd, 0x21}) == 42, "AH=4Ch exit code");
+    // mov bx,cs / xor / ret: a near return from a COM program reaches INT 20h
+    expect(run(box, {0xc3}) == 0, "COM return ends the program");
+}
+
+void divide_fault() {
+    // The pushed return address of a divide fault is the DIV itself.
+    // 100: mov ax,2500h; mov dx,011Ah; int 21h; xor cx,cx; mov ax,1; cwd
+    // 10e: nop nop; 110: div cx; 112: mov ax,4c00h; int 21h; pad to 11a
+    // 11a: pop ax (IP); mov ah,4ch; int 21h
+    Sandbox box;
+    const int code = run(box, {0xb8, 0x00, 0x25, 0xba, 0x1a, 0x01, 0xcd, 0x21, 0x31, 0xc9,
+                               0xb8, 0x01, 0x00, 0x99, 0x90, 0x90, 0xf7, 0xf1, 0xb8, 0x00,
+                               0x4c, 0xcd, 0x21, 0x90, 0x90, 0x90, 0x58, 0xb4, 0x4c, 0xcd, 0x21});
+    expect(code == 0x10, "divide fault address, got " + std::to_string(code));
+}
+
+void timer_hook() {
+    // Hook INT 8, chain to the BIOS, leave after five ticks.
+    // 100: mov ax,3508h; int 21h; mov [200h],bx; mov [202h],es
+    // 10d: mov ax,2508h; mov dx,0122h; int 21h; sti
+    // 116: cmp byte [204h],5; jb 116h; mov ax,4c05h; int 21h
+    // 122: inc byte cs:[204h]; jmp far cs:[200h]
+    Sandbox box;
+    const int code =
+        run(box, {0xb8, 0x08, 0x35, 0xcd, 0x21, 0x89, 0x1e, 0x00, 0x02, 0x8c, 0x06, 0x02, 0x02,
+                  0xb8, 0x08, 0x25, 0xba, 0x22, 0x01, 0xcd, 0x21, 0xfb, 0x80, 0x3e, 0x04, 0x02,
+                  0x05, 0x72, 0xf9, 0xb8, 0x05, 0x4c, 0xcd, 0x21, 0x2e, 0xfe, 0x06, 0x04, 0x02,
+                  0x2e, 0xff, 0x2e, 0x00, 0x02});
+    expect(code == 5, "hooked timer chains to the BIOS");
+}
+
+void user_timer_hook() {
+    // The BIOS timer interrupt raises INT 1Ch through the vector table.
+    // 100: mov ax,251ch; mov dx,0110h; int 21h; sti; jmp $
+    // 110: mov ax,4c07h; int 21h
+    Sandbox box;
+    expect(run(box, {0xb8, 0x1c, 0x25, 0xba, 0x10, 0x01, 0xcd, 0x21, 0xfb, 0xeb, 0xfe, 0x90, 0x90,
+                     0x90, 0x90, 0x90, 0xb8, 0x07, 0x4c, 0xcd, 0x21}) == 7,
+           "hooked INT 1Ch runs");
+}
+
+void test_registers() {
+    // mov ebx,12345629h; mov tr6,ebx; xor ebx,ebx; mov ebx,tr6
+    // mov al,bl; mov ah,4ch; int 21h
+    Sandbox box;
+    expect(run(box, {0x66, 0xbb, 0x29, 0x56, 0x34, 0x12, 0x0f, 0x26, 0xf3, 0x66, 0x31, 0xdb,
+                     0x0f, 0x24, 0xf3, 0x88, 0xd8, 0xb4, 0x4c, 0xcd, 0x21}) == 0x29,
+           "test register round trip");
+}
+
+void keyboard() {
+    // mov ah,0; int 16h; mov ah,4ch; int 21h
+    Sandbox box;
+    const Bytes program{0xb4, 0x00, 0xcd, 0x16, 0xb4, 0x4c, 0xcd, 0x21};
+    expect(run(box, program) == -1, "INT 16h waits");
+    expect(run(box, program, [](auto &m) { m.key(0x1e, true); }) == 'a', "INT 16h key");
+    expect(run(box, program, [](auto &m) {
+               m.key(0x2a, true);
+               m.key(0x1e, true);
+           }) == 'A', "INT 16h shifted key");
+}
+
+void exec_child() {
+    // The child exits with 93h, the parent passes AH=4Dh's code on.
+    // 100: mov sp,0400h; mov ah,4ah; mov bx,40h; int 21h
+    // 10a: mov ax,4b00h; mov dx,0120h; mov bx,0130h; int 21h
+    // 115: mov ah,4dh; int 21h; mov ah,4ch; int 21h
+    Sandbox box;
+    box.file("child.exe", {0xb8, 0x93, 0x4c, 0xcd, 0x21});
+    Bytes parent{0xbc, 0x00, 0x04, 0xb4, 0x4a, 0xbb, 0x40, 0x00, 0xcd, 0x21, 0xb8,
+                 0x00, 0x4b, 0xba, 0x20, 0x01, 0xbb, 0x30, 0x01, 0xcd, 0x21, 0xb4,
+                 0x4d, 0xcd, 0x21, 0xb4, 0x4c, 0xcd, 0x21};
+    parent.resize(0x20);
+    for (char c : std::string("CHILD.EXE"))
+        parent.push_back(std::uint8_t(c));
+    parent.resize(0x50);
+    expect(run(box, parent) == 0x93, "EXEC and child exit code");
+}
+
+void state_overlay() {
+    // Create a file and write two bytes; the game directory stays untouched.
+    // 100: mov ah,3ch; xor cx,cx; mov dx,0120h; int 21h; mov bx,ax
+    // 10b: mov ah,40h; mov cx,2; mov dx,0120h; int 21h; mov ax,4c00h; int 21h
+    Sandbox box;
+    Bytes program{0xb4, 0x3c, 0x31, 0xc9, 0xba, 0x20, 0x01, 0xcd, 0x21, 0x89, 0xc3, 0xb4, 0x40,
+                  0xb9, 0x02, 0x00, 0xba, 0x20, 0x01, 0xcd, 0x21, 0xb8, 0x00, 0x4c, 0xcd, 0x21};
+    program.resize(0x20);
+    for (char c : std::string("ROSTER.DAT"))
+        program.push_back(std::uint8_t(c));
+    program.push_back(0);
+    box.file("roster.dat", {'o', 'l', 'd'});
+    expect(run(box, program) == 0, "file program exits");
+    expect(slurp(box.game / "roster.dat") == "old", "original is unchanged");
+    expect(slurp(box.state / "ROSTER.DAT") == "RO", "write goes to the state directory");
+
+    jf2::Drive drive(box.game, box.state);
+    expect(drive.load("c:\\roster.dat").size() == 2, "state copy hides the original");
+    drive.remove("ROSTER.DAT");
+    expect(!drive.exists("ROSTER.DAT"), "removed file is gone");
+    expect(fs::exists(box.game / "roster.dat"), "removal leaves the original");
+    bool refused = false;
+    try {
+        drive.exists("..\\secret");
+    } catch (const jf2::DosError &) {
+        refused = true;
+    }
+    expect(refused, "paths cannot leave the drive");
+}
+
+void video() {
+    // Mode 13h, one pixel through the A0000 window.
+    // mov ax,13h; int 10h; mov ax,0a000h; mov es,ax; mov byte es:[321],15; jmp $
+    Sandbox box;
+    box.file("test.exe", {0xb8, 0x13, 0x00, 0xcd, 0x10, 0xb8, 0x00, 0xa0, 0x8e, 0xc0,
+                          0x26, 0xc6, 0x06, 0x41, 0x01, 0x0f, 0xeb, 0xfe});
+    jf2::Drive drive(box.game, box.state);
+    jf2::Machine machine(drive, {});
+    machine.start("TEST.EXE", "");
+    machine.run_until(50000);
+    const auto image = machine.pixels();
+    expect(machine.width() == 320 && machine.height() == 200, "mode 13h size");
+    expect(image.at(321) == 0xffffffff && image.at(322) == 0xff000000, "mode 13h pixel");
+}
+
+void planar_write() {
+    jf2::Vga vga;
+    vga.set_mode(0x0d);
+    auto index = [&](unsigned port, unsigned reg, unsigned value) {
+        vga.out(std::uint16_t(port), std::uint8_t(reg));
+        vga.out(std::uint16_t(port + 1), std::uint8_t(value));
+    };
+    index(0x3ce, 5, 2);    // write mode 2
+    index(0x3ce, 8, 0x40); // second pixel only
+    vga.read(0);
+    vga.write(0, 11);
+    expect(vga.pixel(1, 0) == 11 && vga.pixel(0, 0) == 0, "write mode 2 with bit mask");
+}
+
+void pit_rate() {
+    jf2::Pit pit;
+    pit.out(0x43, 0x36);
+    pit.out(0x40, 0xa9);
+    pit.out(0x40, 0x04); // 1193: about 1 kHz
+    unsigned edges = 0;
+    for (std::uint64_t left = jf2::Pit::frequency; left;) {
+        const auto step = std::min(left, pit.until_irq());
+        pit.advance(step);
+        left -= step;
+        edges += pit.pending();
+        pit.acknowledge();
+    }
+    expect(edges == 1000, "PIT rate, got " + std::to_string(edges));
+    expect(pit.take_audio().size() == 48000, "speaker sample count");
+}
+
+} // namespace
+
+int main() {
+    for (auto test : {exit_code, divide_fault, timer_hook, user_timer_hook, test_registers, keyboard, exec_child, state_overlay,
+                      video, planar_write, pit_rate})
+        try {
+            test();
+        } catch (const std::exception &error) {
+            expect(false, std::string("exception: ") + error.what());
+        }
+    if (!failures)
+        std::cout << "all machine tests passed\n";
+    return failures ? 1 : 0;
+}

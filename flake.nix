@@ -48,9 +48,28 @@
               exec ${pkgs.bash}/bin/bash ${self}/tools/jetfighter.sh "$@"
             '';
           };
+          # The original program files on Unicorn, with SDL3 in place of DOS
+          # and the PC hardware. Game files are a runtime argument.
+          port = pkgs.stdenv.mkDerivation {
+            pname = "jetfighter-port";
+            version = "0.1.0";
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./CMakeLists.txt
+                ./src
+                ./tests
+                ./third_party
+              ];
+            };
+            nativeBuildInputs = [ pkgs.cmake pkgs.pkg-config ];
+            buildInputs = [ pkgs.sdl3 pkgs.unicorn ];
+            doCheck = true;
+            meta.mainProgram = "jetfighter-port";
+          };
         in {
           default = jetfighter;
-          inherit jetfighter extractShr;
+          inherit jetfighter extractShr port;
         });
 
       apps = eachSystem (system: {
@@ -113,7 +132,9 @@
         let pkgs = import nixpkgs { inherit system; };
         in {
           default = pkgs.mkShell {
+            inputsFrom = [ self.packages.${system}.port ];
             packages = [
+              pkgs.nasm
               pkgs.dosbox-x
               pkgs._7zz
               pkgs.mtools

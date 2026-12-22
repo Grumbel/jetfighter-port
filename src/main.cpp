@@ -1,0 +1,280 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "machine.hpp"
+#include "png.hpp"
+#ifdef JF2_SDL
+#include "sdl_host.hpp"
+#endif
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <thread>
+
+namespace fs = std::filesystem;
+namespace {
+
+constexpr const char *usage = R"(Usage: jetfighter-port [OPTION]... GAME_DIRECTORY
+
+Run the original JetFighter II program files on an emulated CPU, with DOS,
+the BIOS and the PC hardware replaced by SDL3.
+
+  --instant             answer the video menu with VGA, start Instant Flight
+  --program FILE        program to start (default JF2.EXE)
+  --args TEXT           its command line
+  --cycles N            instructions per millisecond (default 12000)
+  --state-dir DIR       where the game's own writes go
+                        (default $XDG_STATE_HOME/jetfighter-port)
+  --fullscreen          start in full screen (Alt+Enter toggles)
+  --square-pixels       do not stretch 320x200 to 4:3
+  --mute                no sound
+
+Diagnostics:
+  --headless            no window; run as fast as possible, fixed clock
+  --run-ms N            stop after N emulated milliseconds
+  --key MS:KEY[:HOLD]   press KEY at MS for HOLD milliseconds (default 100)
+  --screenshot MS:FILE  write a PNG
+  --dump MS:FILE        write the 640K of conventional memory
+  --wav FILE            record the sound output
+  --trace               log DOS calls to stderr
+  --help
+)";
+
+struct Options {
+    fs::path game, state;
+    std::string program = "JF2.EXE", arguments, wav;
+    unsigned cycles = 12000;
+    std::uint64_t run_ms = 0;
+    bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
+    std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
+    std::multimap<std::uint64_t, std::string> screenshots, dumps;
+};
+
+struct UsageError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+std::uint64_t number(std::string_view text) {
+    std::uint64_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || value > 1000000000)
+        throw UsageError("not a valid number: '" + std::string(text) + "'");
+    return value;
+}
+
+std::pair<std::uint64_t, std::string> timed(std::string_view text) {
+    const auto colon = text.find(':');
+    if (colon == text.npos || colon + 1 == text.size())
+        throw UsageError("expected MS:VALUE, got '" + std::string(text) + "'");
+    return {number(text.substr(0, colon)) * 1000, std::string(text.substr(colon + 1))};
+}
+
+void add_key(Options &options, std::uint64_t at, std::string_view name, std::uint64_t hold_us) {
+    const auto code = jf2::key_by_name(name);
+    if (!code)
+        throw UsageError("unknown key: '" + std::string(name) + "'");
+    options.keys.emplace(at, std::pair(*code, true));
+    options.keys.emplace(at + hold_us, std::pair(*code, false));
+}
+
+Options parse(int argc, char **argv) {
+    Options options;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        auto value = [&]() -> std::string {
+            if (++i >= argc)
+                throw UsageError(std::string(arg) + " needs a value");
+            return argv[i];
+        };
+        if (arg == "--instant") {
+            // The title ignores keys, so wait until the main menu is up.
+            add_key(options, 2000000, "1", 100000);
+            add_key(options, 16000000, "8", 100000);
+        } else if (arg == "--program")
+            options.program = value();
+        else if (arg == "--args")
+            options.arguments = " " + value();
+        else if (arg == "--cycles") {
+            options.cycles = unsigned(number(value()));
+            if (options.cycles < 100 || options.cycles > 1000000)
+                throw UsageError("--cycles must be between 100 and 1000000");
+        } else if (arg == "--state-dir")
+            options.state = value();
+        else if (arg == "--fullscreen")
+            options.fullscreen = true;
+        else if (arg == "--square-pixels")
+            options.square = true;
+        else if (arg == "--mute")
+            options.mute = true;
+        else if (arg == "--headless")
+            options.headless = true;
+        else if (arg == "--run-ms")
+            options.run_ms = number(value());
+        else if (arg == "--key") {
+            auto [at, name] = timed(value());
+            std::uint64_t hold = 100;
+            if (const auto colon = name.find(':', 1); colon != name.npos) {
+                hold = number(std::string_view(name).substr(colon + 1));
+                name.resize(colon);
+            }
+            add_key(options, at, name, hold * 1000);
+        } else if (arg == "--screenshot")
+            options.screenshots.insert(timed(value()));
+        else if (arg == "--dump")
+            options.dumps.insert(timed(value()));
+        else if (arg == "--wav")
+            options.wav = value();
+        else if (arg == "--trace")
+            options.trace = true;
+        else if (arg.starts_with("-"))
+            throw UsageError("unknown option: " + std::string(arg));
+        else if (options.game.empty())
+            options.game = arg;
+        else
+            throw UsageError("more than one game directory");
+    }
+    if (options.game.empty())
+        throw UsageError("missing GAME_DIRECTORY");
+    if (options.headless && !options.run_ms)
+        throw UsageError("--headless needs --run-ms");
+    if (options.state.empty()) {
+        if (const char *xdg = std::getenv("XDG_STATE_HOME"); xdg && *xdg)
+            options.state = fs::path(xdg) / "jetfighter-port";
+        else if (const char *home = std::getenv("HOME"); home && *home)
+            options.state = fs::path(home) / ".local/state/jetfighter-port";
+        else
+            throw UsageError("HOME is not set; use --state-dir");
+    }
+    return options;
+}
+
+void write_file(const std::string &path, std::span<const std::uint8_t> data) {
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(data.data()), std::streamsize(data.size()));
+    if (!out.flush())
+        throw std::runtime_error("cannot write " + path);
+}
+
+void write_wav(const std::string &path, std::span<const std::int16_t> samples) {
+    std::vector<std::uint8_t> out;
+    auto text = [&](std::string_view s) { out.insert(out.end(), s.begin(), s.end()); };
+    auto put = [&](std::uint32_t value, int bytes) {
+        for (int i = 0; i < bytes; ++i)
+            out.push_back(std::uint8_t(value >> (8 * i)));
+    };
+    const auto size = std::uint32_t(samples.size() * 2);
+    text("RIFF"), put(size + 36, 4), text("WAVEfmt "), put(16, 4), put(1, 2), put(2, 2);
+    put(48000, 4), put(48000 * 4, 4), put(4, 2), put(16, 2), text("data"), put(size, 4);
+    for (auto sample : samples)
+        put(std::uint16_t(sample), 2);
+    write_file(path, out);
+}
+
+int run(Options options) {
+    jf2::Drive drive(options.game, options.state);
+    jf2::Machine::Config config;
+    config.cycles_per_ms = options.cycles;
+    config.trace = options.trace;
+    if (options.headless) {
+        std::tm noon{};
+        noon.tm_year = 91;
+        noon.tm_mon = 5;
+        noon.tm_mday = 7;
+        noon.tm_hour = 12;
+        noon.tm_isdst = -1;
+        config.start_time = std::mktime(&noon);
+    } else
+        config.start_time = std::time(nullptr);
+    jf2::Machine machine(drive, config);
+#ifdef JF2_SDL
+    std::unique_ptr<jf2::SdlHost> host;
+    if (!options.headless)
+        host = std::make_unique<jf2::SdlHost>(
+            jf2::HostOptions{options.fullscreen, options.mute, options.square});
+#else
+    if (!options.headless)
+        throw std::runtime_error("built without SDL3; only --headless is available");
+#endif
+    machine.start(options.program, options.arguments);
+
+    std::vector<std::int16_t> recording;
+    using Clock = std::chrono::steady_clock;
+    auto origin = Clock::now();
+    const std::uint64_t end = options.run_ms ? options.run_ms * 1000 : ~0ull;
+    std::uint64_t frame = 0;
+    while (!machine.exited() && machine.now_us() < end) {
+#ifdef JF2_SDL
+        if (host && !host->poll(machine))
+            break;
+#endif
+        const auto now = machine.now_us();
+        while (!options.keys.empty() && options.keys.begin()->first <= now) {
+            const auto [code, down] = options.keys.begin()->second;
+            machine.key(code, down);
+            options.keys.erase(options.keys.begin());
+        }
+        for (auto &[at, path] : options.screenshots)
+            if (at <= now && !path.empty()) {
+                write_file(path, jf2::encode_png(unsigned(machine.width()),
+                                                 unsigned(machine.height()), machine.pixels()));
+                path.clear();
+            }
+        for (auto &[at, path] : options.dumps)
+            if (at <= now && !path.empty()) {
+                write_file(path, machine.read(0, 0xa0000));
+                std::cerr << "dump " << path << ": " << machine.describe_cpu() << '\n';
+                path.clear();
+            }
+
+        // Stop where the display ends and vertical blanking begins. That
+        // is when a frame is complete for guests that draw in the blank.
+        const auto target = ++frame * jf2::Vga::frame_us + jf2::Vga::frame_us * 400 / 449;
+        machine.run_until(std::min<std::uint64_t>(target, end));
+        const auto audio = machine.take_audio();
+        if (!options.wav.empty())
+            recording.insert(recording.end(), audio.begin(), audio.end());
+#ifdef JF2_SDL
+        if (host) {
+            host->present(machine, audio);
+            const auto due = origin + std::chrono::microseconds(machine.now_us());
+            if (Clock::now() < due)
+                std::this_thread::sleep_until(due);
+            else if (Clock::now() - due > std::chrono::milliseconds(200))
+                origin = Clock::now() - std::chrono::microseconds(machine.now_us());
+        }
+#endif
+    }
+    if (!options.wav.empty())
+        write_wav(options.wav, recording);
+    if (options.headless) {
+        const double wall = std::chrono::duration<double>(Clock::now() - origin).count();
+        std::cerr << "ran " << double(machine.now_us()) / 1e6 << " s in " << wall << " s, mode "
+                  << std::hex << machine.video_mode() << std::dec << ", "
+                  << machine.describe_cpu() << '\n';
+    }
+    return machine.exited() ? int(machine.exit_code()) : 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    for (int i = 1; i < argc; ++i)
+        if (std::string_view(argv[i]) == "--help") {
+            std::cout << usage;
+            return 0;
+        }
+    try {
+        return run(parse(argc, argv));
+    } catch (const UsageError &error) {
+        std::cerr << "jetfighter-port: " << error.what() << "\nTry --help.\n";
+        return 2;
+    } catch (const std::exception &error) {
+        std::cerr << "jetfighter-port: " << error.what() << '\n';
+        return 1;
+    }
+}
