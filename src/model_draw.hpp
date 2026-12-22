@@ -57,11 +57,15 @@ struct ModelView {
     Vec3 sunlight{0.5, -0.7, 0.5}; // the direction it travels in
     // The direction in which buildings throw their shadows, down; zero: none.
     Vec3 shadow{0, 0, 0};
-    double darkness = 0;           // 0 day .. 1 night
-    bool night = false;            // runway and window lights
-    unsigned gear = 0;             // 0 .. 6, position of gear and flaps
-    unsigned frame = 0;            // animation counter, 18.2 per second
-    int age = -1;                  // of an explosion; negative: take frame
+    // An aircraft's own shadow: the light that throws it, the world's up, and
+    // how high the origin is above the ground. Negative: no shadow.
+    Vec3 aircraft_shadow{0, -1, 0}, up{0, 1, 0};
+    double altitude = -1;
+    double darkness = 0; // 0 day .. 1 night
+    bool night = false;  // runway and window lights
+    unsigned gear = 0;   // 0 .. 6, position of gear and flaps
+    unsigned frame = 0;  // animation counter, 18.2 per second
+    int age = -1;        // of an explosion, up to 128; negative: take frame
     // Moving parts of aircraft, in degrees.
     double gear_angle = 0, sweep_angle = 0, hook_angle = 0;
     bool canopy_closed = true, engine_out = false, outside = false;

@@ -29,7 +29,7 @@ struct Scene {
     // SceneCapture::record_original is set.
     DrawList original;
     struct Part {                    // one object, or one polygon of terrain
-        unsigned base, list, header; // offsets in the data segment, 0: terrain
+        unsigned base, list, header; // offsets in the data segment, 0: terrain, 1: specks
         Vec3 position;
         std::size_t first, original_first; // primitives in the two lists
     };

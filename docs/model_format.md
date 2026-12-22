@@ -288,9 +288,10 @@ Vertices are `v`, colors `c`. "Moved" means by the difference of two vertices.
 | E8 | c, c, pairs | as 1A, the second color is for VGA |
 | C0 | c, parts, count, edge, v | lights along an edge, from 22:00 to 6:00 |
 | D8, DA | c, v … | dots; moved |
-| D0, D2, E0, E2 | v | patterns of dots, by detail setting |
+| D0, D2 | c, v, pattern | lit windows of a building at night, see below |
+| E0, E2 | c, v, pattern | the same as dots, not used by any model |
 | CE, D4 | | shadow of a low, of a tall building, see below |
-| 08 | | shadow of an aircraft, code of its own |
+| 08 | altitude, polygons | shadow of an aircraft, see below |
 
 A ball's size divided by its distance is the radius in pixels. In units the
 radius is `size / 2^shift / 105`. Points are 3 pixels wide up to a distance of
@@ -310,6 +311,23 @@ ground, into the vertices from 8 or 12 on, and go on at the set for the quadrant
 The direction is that of the sun at 5538:1130 (z), 1132 (y), 1134 (x), with
 the time held between 10:00 and 14:00 so that shadows stay short. The moon throws
 none: then the light at 1128 is not the sun at 112E, and all sets are skipped.
+
+08 (145C:60E0) is the shadow of an aircraft or a weapon: a list of `altitude,
+count, flag, v …` that ends with a negative word. From an entry on whose altitude
+is below the aircraft's, nothing is drawn. The vertices are those of the aircraft,
+turned with it. All are taken at the height of its origin, moved along the light of
+5538:1130 to the ground and joined to black polygons. A flag of 0 would test the
+side; all have 1. Bits C0 in byte +4 of the object's record switch the shadow
+off. From the cockpit distant shadows are left out by the detail setting at
+5538:00B1, and one's own shows only below 32 units and not at the lowest setting.
+
+D0 and D2 (145C:8857) repeat a parallelogram, the window, in rows and columns.
+Vertices are v0 to v2 for the window, then its place in the next row and in the
+next column. How many there are comes from 5538:[1160], +28 or +26 for the rows and
++24 for the columns; 52 sets the three. A window is lit if two patterns of 16 bits agree: one of
+five at 145C:8B7C, shifted by the building's place, and one at 145C:8C7C that has
+more bits the darker it is. The word at 5538:1136 is the brightness; from D000 up
+no window is lit. The new code does not draw them yet.
 
 These fill vertex slots:
 
@@ -332,7 +350,7 @@ And these choose what follows:
 | 64, 84 | by the position of the landing gear |
 | 66, 6C | by the state of engine and canopy |
 | 86 | a block, if a surface is turned away |
-| 88, 8C | to one of 16 steps of an animation, of 40 of an explosion |
+| 88, 8C | to one of 16 steps of an animation, of 40 of an explosion; past an age of 128 nothing |
 | 98 | the end of the list while a counter at 7B79:2DCE is below 6, probably the tail hook |
 | CC | by the state of the carrier |
 | AE | a block, except in replays |
@@ -410,6 +428,15 @@ while an eighth of the word at 7B7E:00B8 (00BE if 00AF is set) is between 450 an
 3150; what that word measures is not known yet. The new code always draws the
 roof.
 
+Between ground objects and solid ones the game scatters specks over the ground
+(145C:1D12), which give a feeling of speed. They stay in place: a field of 2048
+by 2048 units that repeats, out to 2 to 4 times 1024 units around the eye. There
+is a table for eyes up to 128 units high (4ACF:9118), one up to 224 (935A) and one
+above (953C). Each begins with the number of specks and the reach, then come x, z
+and a kind: dots of 1 or 2 pixels, or triangles of three sizes (-2, -4, -6;
+their shapes are at 96BE). Specks on water, color 9F, are light (24), all others
+dark (BA). Above 2048 units there are none.
+
 The original's view matrix is rounded to 1/256. Its picture is therefore up to
 half a degree off, more than 5 of its pixels when zoomed 4 times.
 
@@ -429,6 +456,5 @@ half a degree off, more than 5 of its pixels when zoomed 4 times.
   With `--depth` the order between objects no longer matters, but surfaces in
   the same plane, such as runway markings, fight for it.
 
-Still missing: joints, shadows of aircraft, dot patterns, darkness at night in a running
-flight, movement between the game's own pictures, and OpenXR. The game leaves
+Still missing: joints, lit windows and darkness at night in a running flight, movement between the game's own pictures, and OpenXR. The game leaves
 out objects outside its own view, which a wider one would show.

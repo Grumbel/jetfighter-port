@@ -139,6 +139,7 @@ struct Drawn {
     Primitive::Kind kind = Primitive::polygon;
     unsigned color = 0;
     std::vector<Vec3> vertices;
+    bool shadow = false; // of an aircraft
 };
 
 class Original {
@@ -187,7 +188,7 @@ class Original {
     // Draws one level of a model for an eye at whole units.
     std::vector<Drawn> draw(const Segment &segment, const Model &model, std::uint16_t list,
                             const Vec3 &eye, unsigned descriptor, unsigned header_shift,
-                            const Vec3 &shadow) {
+                            const Vec3 &shadow, int altitude) {
         drawn_.clear();
         failure_.clear();
         flat_ = model.flat;
@@ -220,13 +221,15 @@ class Original {
             data(at + 2, v & 0xffff);
         };
         wide(0x84, to.x * 256);
-        wide(0x88, to.y * 256);
+        // Aircraft fly at some height, everything else stands on the ground.
+        wide(0x88, (to.y - altitude) * 256);
         wide(0x8c, to.z * 256);
         data(0x96, int(to.x));
         data(0x98, int(to.z));
         wide(0x9a, to.y);
         for (unsigned at = 0x200; at < 0x216; at += 2)
             data(at, 0);
+        wide(0x20a, altitude * 256);
         wide(0x212, to.y * 256); // the height again, for turning objects
         data(0x7e, 0x80);
         byte(0xb4, 1); // no zoom
@@ -241,6 +244,7 @@ class Original {
         byte(0x21e, 0);
         for (unsigned at = 0x220; at < 0x228; ++at)
             byte(at, 0);
+        byte(0x222, altitude ? 0x40 : 0); // in the air
         byte(0x225, descriptor & 0x2000 ? 0 : 1);
         byte(0x10da, 0x30);
         byte(0x10de, 1);
@@ -259,7 +263,11 @@ class Original {
         group(0x2514, 0); // age of an explosion
         group(0x310, 0x0040);
         group(0x310 + 0x02, 0);
-        group(0x310 + 0x04, 0x80); // no aircraft shadow
+        group(0x310 + 0x04, 0);
+        group(0x310 + 0x10, altitude); // whole, and below in 1/256
+        group(0x310 + 0x18, altitude << 8);
+        group(0x310 + 0x1a, altitude >> 8);
+        byte(0xb1, 3); // shadows of aircraft at all distances
         group(0x310 + 0x7c, int(header_shift << 8));
         stack(0x2fc4, -1); // no target for the head-up display
         stack(0x15d, 1);
@@ -352,8 +360,8 @@ class Original {
         return std::int16_t(b[0] | b[1] << 8);
     }
     // From the scaled and turned position back to the model.
-    Vec3 back(int x, int y, int z) const {
-        return (axes_[0] * x + axes_[1] * y + axes_[2] * z) * unit() + eye_;
+    Vec3 back(int x, int y, int z, double scale = 1) const {
+        return (axes_[0] * x + axes_[1] * y + axes_[2] * z) * (unit() * scale) + eye_;
     }
 
     static void on_code(uc_engine *, std::uint64_t address, std::uint32_t, void *self) {
@@ -383,7 +391,15 @@ class Original {
         // The body of AD45 follows AD44, which is a NOP.
         Drawn d;
         d.color = unsigned(word(0xb2)) & 0xff;
-        const auto stored = [&](unsigned at) { return back(word(at), word(at + 2), word(at + 4)); };
+        const unsigned sp = reg(UC_X86_REG_SP);
+        std::uint8_t b[2];
+        check(uc_mem_read(uc_, ss() * 16 + sp, b, 2));
+        // The shadow of an aircraft is computed with fewer bits.
+        d.shadow = unsigned(b[0] | b[1] << 8) == 0x6473;
+        const double scale = d.shadow ? std::ldexp(1.0, word(0x104a) & 15) : 1;
+        const auto stored = [&](unsigned at) {
+            return back(word(at), word(at + 2), word(at + 4), scale);
+        };
         if (entry == 0xad44 || entry == 0xad45) {
             const int count = std::clamp(word(0x41a), 0, 64);
             for (int i = 0; i < count; ++i)
@@ -400,9 +416,6 @@ class Original {
                                std::int16_t(reg(UC_X86_REG_DX)) >> shift)};
         }
         drawn_.push_back(d);
-        const unsigned sp = reg(UC_X86_REG_SP);
-        std::uint8_t b[2];
-        check(uc_mem_read(uc_, ss() * 16 + sp, b, 2));
         reg(UC_X86_REG_SP, sp + 2);
         reg(UC_X86_REG_AX, 1);
         reg(UC_X86_REG_EFLAGS, 2);
@@ -452,6 +465,7 @@ int compare_with_original(const char *directory, const std::string &only) {
             continue;
         const Segment &segment = game.segments[m.segment];
         const bool scenery = m.flat || m.name.starts_with("OR") || m.name.starts_with("VDATA");
+        const int altitude = scenery ? 0 : 100;
         double low = 1;
         for (std::size_t lod = 0; lod < m.lods.size(); ++lod) {
             const Lod &level = m.lods[lod];
@@ -479,8 +493,10 @@ int compare_with_original(const char *directory, const std::string &only) {
                     // Slopes the original's 1/256 can hold.
                     view.shadow = {direction & 1 ? 8192.0 : -8192.0, -16384,
                                    direction & 2 ? 4096.0 : -4096.0};
-                    auto theirs =
-                        original.draw(segment, m, list, eye, descriptor, shift, view.shadow);
+                    auto theirs = original.draw(segment, m, list, eye, descriptor, shift,
+                                                view.shadow, altitude);
+                    view.aircraft_shadow = view.shadow;
+                    view.altitude = altitude;
                     view.eye = eye;
                     view.detail_distance = std::floor(length(eye));
                     DrawList ours;

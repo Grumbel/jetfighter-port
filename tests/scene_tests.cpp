@@ -28,16 +28,23 @@ struct Press {
     int at; // ms
     unsigned scancode;
 };
+struct Stick {
+    int at; // ms
+    double x, y;
+};
 struct Flight {
     int end; // ms
     std::vector<Press> presses;
     bool map = false;
+    std::vector<Stick> sticks = {};
 };
 const std::map<std::string, Flight> flights = {
     {"ahead", {24000, {}}},
     {"zoom", {22000, {{18500, 0x34}, {19000, 0x34}}}},
     {"outside", {24000, {{19000, 0x4a}}}},
     {"map", {22000, {{19000, 0x32}}, true}},
+    // Down to the ground, seen from behind, where the shadow comes into view.
+    {"low", {28800, {{24500, 0x4a}}, false, {{18000, 0, -1}, {24000, 0, 0}}}},
 };
 
 struct Point {
@@ -59,18 +66,27 @@ std::optional<Point> project(const Scene &scene, const DrawList &list, const Pri
 }
 
 struct Totals {
-    unsigned scenes = 0, compared = 0, missing = 0, native = 0, extra = 0, roofs = 0;
+    unsigned scenes = 0, compared = 0, missing = 0, native = 0, extra = 0, roofs = 0, specks = 0,
+             shadows = 0;
     double worst = 0;
     std::map<std::array<unsigned, 3>, unsigned> extra_of; // model, header, color
 };
 
+// Specks on the ground take their color from the pixel below: light on water,
+// else dark. The original also finds the panel there, where nobody sees them.
+bool same_color(unsigned original, unsigned native, bool specks) {
+    return original == native || (specks && original == 0xba && native == 0x24);
+}
+
 // Distance to the nearest primitive of the same kind, or a negative number.
 double nearest(const Scene &scene, const DrawList &list, std::size_t first, std::size_t end,
-               const Primitive &like, Point at) {
+               const Primitive &like, Point at, bool specks, bool like_native) {
     double best = -1;
     for (std::size_t i = first; i < end; ++i) {
         const Primitive &p = list.primitives[i];
-        if (p.kind != like.kind || p.count != like.count || p.color != like.color)
+        if (p.kind != like.kind || p.count != like.count ||
+            !(like_native ? same_color(p.color, like.color, specks)
+                          : same_color(like.color, p.color, specks)))
             continue;
         if (const auto q = project(scene, list, p)) {
             const double d = std::hypot(q->x - at.x, q->y - at.y);
@@ -90,6 +106,7 @@ void compare(const Scene &scene, Totals &totals) {
     };
     for (std::size_t i = 0; i < scene.parts.size(); ++i) {
         const auto &part = scene.parts[i];
+        const bool specks = part.base == 1;
         const bool last = i + 1 == scene.parts.size();
         const std::size_t end = last ? scene.list.primitives.size() : scene.parts[i + 1].first;
         const std::size_t original_end =
@@ -100,7 +117,9 @@ void compare(const Scene &scene, Totals &totals) {
             if (!visible(at))
                 continue;
             ++totals.compared;
-            const double d = nearest(scene, scene.list, part.first, end, p, *at);
+            totals.specks += specks;
+            totals.shadows += part.base > 1 && p.kind == Primitive::polygon && p.color <= 4;
+            const double d = nearest(scene, scene.list, part.first, end, p, *at, specks, false);
             if (d < 0 || d > limit) {
                 if (++totals.missing <= 10)
                     std::printf(
@@ -117,8 +136,8 @@ void compare(const Scene &scene, Totals &totals) {
             if (!visible(at))
                 continue;
             ++totals.native;
-            const double d =
-                nearest(scene, scene.original, part.original_first, original_end, p, *at);
+            const double d = nearest(scene, scene.original, part.original_first, original_end, p,
+                                     *at, specks, true);
             if (d < 0 || d > limit) {
                 // The original leaves out these roofs, see op 4E.
                 const bool roof = part.header == 0x60d2 && p.color >= 0xc0 && p.color <= 0xc1;
@@ -166,6 +185,9 @@ int fly(const char *game, const std::string &name) {
         for (int t = 0; t < flight.end; t += 10) {
             for (; !keys.empty() && keys.begin()->first <= t; keys.erase(keys.begin()))
                 machine.key(keys.begin()->second.first, keys.begin()->second.second);
+            for (const Stick &stick : flight.sticks)
+                if (stick.at == t)
+                    machine.joystick = Joystick{stick.x, stick.y, {}};
             machine.run_until(std::uint64_t(t) * 1000);
             capture.update();
             const Scene *scene = capture.shown();
@@ -183,9 +205,9 @@ int fly(const char *game, const std::string &name) {
     for (const auto &problem : problems)
         std::printf("problem: %s\n", problem.c_str());
     std::printf("%s: %u scenes, %u primitives compared, %u missing, worst %.2f of the limit; "
-                "%u native, %u extra, %u roofs\n",
+                "%u native, %u extra, %u roofs; %u specks, %u shadows\n",
                 name.c_str(), totals.scenes, totals.compared, totals.missing, totals.worst,
-                totals.native, totals.extra, totals.roofs);
+                totals.native, totals.extra, totals.roofs, totals.specks, totals.shadows);
     for (const auto &[key, count] : totals.extra_of)
         std::printf("extra: model %04x header %04x color %02x: %u\n", key[0], key[1], key[2],
                     count);
@@ -194,7 +216,7 @@ int fly(const char *game, const std::string &name) {
     if (flight.map)
         return !shown_before || shown_at_end || !problems.empty();
     return !problems.empty() || totals.scenes < 3 || totals.compared < 200 || totals.missing ||
-           totals.extra || lost;
+           totals.extra || lost || (name == "low" && !totals.shadows);
 }
 
 } // namespace
@@ -202,7 +224,7 @@ int fly(const char *game, const std::string &name) {
 int main(int argc, char **argv) {
     try {
         if (argc != 3 || !flights.count(argv[2])) {
-            std::cerr << "usage: scene-tests GAME_DIR ahead|zoom|outside|map\n";
+            std::cerr << "usage: scene-tests GAME_DIR ahead|zoom|outside|map|low\n";
             return 2;
         }
         return fly(argv[1], argv[2]);

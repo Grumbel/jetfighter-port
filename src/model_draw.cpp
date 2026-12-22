@@ -262,6 +262,34 @@ class Decoder {
         p += quadrant * size;
     }
 
+    // 60E0: polygons between the aircraft's vertices, brought to the level of
+    // its origin and then moved along the light to the ground. Each has the
+    // altitude it is left out above, and with it all that follow.
+    void aircraft_shadow(unsigned &p) {
+        const double fall = -dot(view_.aircraft_shadow, view_.up);
+        const bool drawn = view_.altitude >= 0 && fall > 0;
+        const Vec3 move = drawn ? view_.aircraft_shadow * (view_.altitude / fall) : Vec3{};
+        std::array<Vec3, 64> v;
+        for (unsigned guard = 0; guard < 64; ++guard) {
+            const int limit = s_.s16(p);
+            p += 2;
+            if (limit < 0 || !drawn || view_.altitude > limit)
+                return;
+            const unsigned count = s_.u16(p), any_side = s_.u16(p + 2);
+            p += 4;
+            if (count < 3 || count > v.size()) {
+                problem("shadow", count);
+                return;
+            }
+            for (unsigned i = 0; i < count; ++i, p += 2) {
+                const Vec3 &a = at(s_.u16(p));
+                v[i] = a - view_.up * dot(a, view_.up) + move;
+            }
+            if (any_side || dot(cross(v[1] - v[0], v[2] - v[0]), view_.up) >= 0)
+                emit(Primitive::polygon, 0, {v.data(), count});
+        }
+    }
+
     // ---- draw stream, 1335-1664 --------------------------------------------
     void draw_stream(unsigned at_) {
         unsigned p = at_;
@@ -576,8 +604,9 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         return finish_polygon(p, references, {v.data(), count});
     }
     case 0x08:
-        return true; // the aircraft's shadow, a program of its own
-    case 0x0c: {     // hatching between two edges
+        aircraft_shadow(p); // always the last of its list
+        return true;
+    case 0x0c: { // hatching between two edges
         const int count = std::min<int>(s_.s16(p), 32);
         const Vec3 a = at(arg(1)), b = at(arg(2)), c = at(arg(3)), d = at(arg(4));
         for (int i = 1; i < count; ++i) {
@@ -855,7 +884,7 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         return true; // parameters of the patterns below
     case 0x54:
         return true;
-    case 0xd0: // patterns of dots on a quad, by detail setting
+    case 0xd0: // lit windows of a building at night
     case 0xd2:
     case 0xe0:
     case 0xe2:
@@ -958,7 +987,9 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         return finish_polygon(p, references, {v.data(), 4});
     }
     case 0x8c: { // one of 40 steps of an explosion, by its age
-        const unsigned age = unsigned(view_.age < 0 ? int(view_.frame & 0x7f) : view_.age) & 0xff;
+        const unsigned age = view_.age < 0 ? view_.frame & 0x7f : unsigned(view_.age);
+        if (age > 0x80) // burnt out: the word that follows ends the list
+            return true;
         const int phase = int(age & 7) - 1;
         p += 2 + (phase <= 0 ? 0u : phase <= 2 ? 0x86u : phase <= 4 ? 0x10cu : 0x192u);
         if (age < 12)

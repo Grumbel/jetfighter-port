@@ -34,6 +34,8 @@ Vec3 transposed_times(const Rows &m, const Vec3 &v) {
     return vec(m[0]) * v.x + vec(m[1]) * v.y + vec(m[2]) * v.z;
 }
 
+constexpr unsigned speck_part = 1; // stands for the specks in Scene::parts
+
 // The scales the original puts into its view matrix, in 1/256.
 constexpr double scale_x = 168, scale_y = 252, scale_z = 128;
 
@@ -98,6 +100,10 @@ struct SceneCapture::Impl {
         // Past the point where city buildings get their shapes.
         on(renderer, 0x04a9, &Impl::on_solid);
         on(renderer, 0x5184, &Impl::on_flat);
+        on(renderer, 0x1dd8, &Impl::on_speckles);
+        for (const unsigned drawn : {0x1f82u, 0x20a6u, 0x20b5u})
+            on(renderer, drawn, &Impl::on_original_speckle);
+        on(renderer, 0x1f95, &Impl::on_object_end);
         for (const unsigned end : {0x33d9u, 0x3638u, 0x3899u})
             on(renderer, end, &Impl::on_object_end);
         for (const unsigned entry : {0xad45u, 0xa09bu, 0xa1c1u, 0x9f8bu, 0x9f90u, 0x9f96u, 0x9f9bu,
@@ -382,6 +388,13 @@ struct SceneCapture::Impl {
             look.shadow =
                 transposed_times(turn, {double(segment.s16(0x1134)), double(segment.s16(0x1132)),
                                         double(segment.s16(0x1130))});
+        if (turns && throws_shadow(record)) {
+            look.aircraft_shadow =
+                transposed_times(turn, {double(segment.s16(0x1134)), double(segment.s16(0x1132)),
+                                        double(segment.s16(0x1130))});
+            look.up = transposed_times(turn, {0, 1, 0});
+            look.altitude = std::max(0.0, position.y + next.height);
+        }
         look.night = lights_on();
         look.darkness = 0;
         const unsigned gear = u8(vars, record + 0x7c);
@@ -393,7 +406,8 @@ struct SceneCapture::Impl {
         look.engine_out = u8(vars, record + 2) & 8;
         look.outside = u8(vars, 0xaf);
         look.frame = u16(stack, 0x2c86);
-        look.age = s16(vars, 0x2510 + (segment.u16(0xaa) << 5) + 4) >> 2;
+        const int age = s16(vars, 0x2510 + (segment.u16(0xaa) << 5) + 4) >> 2;
+        look.age = age < 0 ? 0xff : age; // 574C: burnt out
 
         if (record_original)
             next.parts.push_back({model.base, segment.u16(0x218), header, position,
@@ -413,9 +427,120 @@ struct SceneCapture::Impl {
                 list.primitives[i].color = std::uint8_t(list.primitives[i].color + haze);
         }
     }
+    // 60E0-61BB: whether an aircraft or weapon shows its shadow. The distances
+    // depend on the detail setting.
+    bool throws_shadow(unsigned record) const {
+        if (u8(vars, record + 4) & 0xc0 || next.height > 4096)
+            return false;
+        const unsigned detail = u8(data, 0xb1);
+        if (u8(data, 0xaf) || detail >= 3)
+            return true;
+        if (u16(data, 0xac) == u16(data, 0x9e)) // the player's own, from its seat
+            return detail && next.height <= 32;
+        return u8(vars, record + 0x62) == 0x30 || next.height <= 256 || u8(vars, record) & 4 ||
+               (detail > 1 && next.height <= 2560);
+    }
     bool lights_on() const { // 22:00 to 6:00
         const std::uint32_t time = u16(vars, 0x2ff4) | std::uint32_t(u16(vars, 0x2ff6)) << 16;
         return time >= 79200 || time < 21600;
+    }
+
+    // ---- specks on the ground, 145C:1D12 -------------------------------
+    // A field of dots and small triangles that repeats every 2048 units gives
+    // a feeling of speed. The table for the height, at BX, holds x, z and a
+    // kind for each: 1 and 2 dots of that size, -2, -4 and -6 triangles.
+    void on_speckles() {
+        if (!drawing)
+            return;
+        source = Source::object;
+        if (record_original)
+            next.parts.push_back({speck_part,
+                                  0,
+                                  0,
+                                  {},
+                                  next.list.primitives.size(),
+                                  next.original.primitives.size()});
+        // The nearest corner of the field, relative to the eye in whole units.
+        const auto corner = [&](unsigned whole, unsigned exact) {
+            return s16(view, whole) + (u16(vars, exact + 2) & 0xff) / 256.0;
+        };
+        const double x = corner(0x468, 0x84), z = corner(0x470, 0x8c);
+        const unsigned table = machine.cpu_register(UC_X86_REG_BX) & 0xffff;
+        const unsigned count = u8(view, 0x8dc8), reach = u8(view, 0x8dca);
+        // Close to the ground the shapes are kept in 1/8 unit.
+        const bool close = u8(view, 0x8dc9);
+        const auto entries = bytes(view, table, 6 * count);
+        const auto shapes = bytes(view, 0x96be, 6 * 12);
+        const auto word = [](const std::vector<std::uint8_t> &b, std::size_t i) {
+            return int(std::int16_t(b[i] | b[i + 1] << 8));
+        };
+        const std::size_t ground = next.list.primitives.size();
+        for (std::size_t i = 0; i < entries.size(); i += 6) {
+            const Vec3 at{x + word(entries, i), -next.height, z + word(entries, i + 2)};
+            const double ax = std::abs(at.x), az = std::abs(at.z);
+            if (std::max(ax, az) + std::min(ax, az) / 2 >= reach * 1024.0)
+                continue;
+            const unsigned color = speck_color(at, ground);
+            const int kind = word(entries, i + 4);
+            if (kind >= 0) {
+                const Vec3 v[] = {at};
+                add(Primitive::point, color, v, kind == 2 ? 2 : 1);
+            } else if (kind >= -6) {
+                const std::size_t shape = std::size_t(-kind / 2 - 1) * 24 + (close ? 12 : 0);
+                std::array<Vec3, 3> v;
+                for (std::size_t k = 0; k < 3; ++k)
+                    v[k] = at + Vec3{double(word(shapes, shape + 4 * k)), 0,
+                                     double(word(shapes, shape + 4 * k + 2))} *
+                                    (close ? 0.125 : 1.0);
+                add(Primitive::polygon, color, v);
+            }
+        }
+    }
+    // 20CE reads the pixel below: light specks on water, dark ones elsewhere.
+    unsigned speck_color(const Vec3 &at, std::size_t end) const {
+        const DrawList &list = next.list;
+        for (std::size_t i = end; i-- > 0;) {
+            const Primitive &p = list.primitives[i];
+            const Vec3 *v = &list.vertices[p.first];
+            if (p.kind != Primitive::polygon || std::abs(v[0].y - at.y) > 0.01)
+                continue;
+            bool inside = false;
+            for (unsigned a = 0, b = p.count - 1u; a < p.count; b = a++)
+                if ((v[a].z > at.z) != (v[b].z > at.z) &&
+                    at.x < v[a].x + (v[b].x - v[a].x) * (at.z - v[a].z) / (v[b].z - v[a].z))
+                    inside = !inside;
+            if (inside)
+                return p.color == 0x9f ? 0x24 : 0xba;
+        }
+        return 0xba;
+    }
+    // For comparison: the pixels the original chose.
+    void on_original_speckle() {
+        if (!drawing || !record_original)
+            return;
+        // Back through the game's own rounded matrix.
+        const Rows m = rows(vars, 0x12, 256);
+        const Vec3 a = vec(m[0]), b = vec(m[1]), c = vec(m[2]);
+        const double determinant = dot(cross(a, b), c);
+        if (determinant == 0)
+            return;
+        const auto pixel = [&](double column, double row) {
+            const double x = (159.5 - column) / 160, y = (87.5 - row) / 88;
+            return (cross(b, c) * x + cross(c, a) * y + cross(a, b)) * (1000 / determinant);
+        };
+        const unsigned color = u8(view, 0xb2);
+        const unsigned entry = std::uint32_t(machine.cpu_register(UC_X86_REG_CS)) * 16 +
+                               machine.cpu_register(UC_X86_REG_IP) - address(renderer, 0);
+        if (entry == 0x1f82) {
+            std::array<Vec3, 3> v;
+            for (unsigned i = 0; i < 3; ++i)
+                v[i] = pixel(s16(view, 0x29a + 4 * i), s16(view, 0x29c + 4 * i));
+            add(next.original, Primitive::polygon, color, v, 1);
+        } else {
+            const Vec3 v[] = {pixel(double(machine.cpu_register(UC_X86_REG_AX) & 0xffff),
+                                    double(machine.cpu_register(UC_X86_REG_BX) & 0xffff))};
+            add(next.original, Primitive::point, color, v, entry == 0x20b5 ? 2 : 1);
+        }
     }
 
     // ---- everything else, 145C:9E3D-AD45 -------------------------------
