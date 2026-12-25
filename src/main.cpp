@@ -29,8 +29,10 @@ namespace {
 
 constexpr const char *usage = R"(Usage: jetfighter-port [OPTION]... GAME_DIRECTORY
 
-Run the original JetFighter II program files on an emulated CPU, with DOS,
-the BIOS and the PC hardware replaced by SDL3.
+Run the original JetFighter program files on an emulated CPU, with DOS,
+the BIOS and the PC hardware replaced by SDL3. A directory with JF2.EXE
+starts JetFighter II; one with JF.EXE and no JF2.EXE starts JetFighter I.
+JetFighter I skips its startup screens when their picture files are absent.
 
 Without one of the first four, the game starts with its title and menus:
 
@@ -44,7 +46,8 @@ Without one of the first four, the game starts with its title and menus:
   --weapons LOAD        with --mission: its weapons load, such as "dogfight",
                         "ground attack" or "empty" (default: the first)
   --list-missions       print the missions, aircraft and loads, then exit
-  --program FILE        program to start (default JF2.EXE)
+  --program FILE        program to start (default JF2.EXE, or JF.EXE for
+                        JetFighter I)
   --args TEXT           its command line
   --cycles N            instructions per millisecond (default 12000)
   --flight-time HH:MM   time of day at which flights begin; Instant Flight by
@@ -96,6 +99,7 @@ struct Options {
     std::uint64_t run_ms = 0;
     int width = 0, height = 0; // of the window
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
+    bool program_set = false;
     bool native = false, gles = false, stereo = false, scene_stats = false, vr = false;
     std::optional<jf2::SimulatedHead> simulated_head;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
@@ -197,9 +201,10 @@ Options parse(int argc, char **argv) {
             options.weapons = value();
         else if (arg == "--list-missions")
             options.list_missions = true;
-        else if (arg == "--program")
+        else if (arg == "--program") {
             options.program = value();
-        else if (arg == "--args")
+            options.program_set = true;
+        } else if (arg == "--args")
             options.arguments = " " + value();
         else if (arg == "--cycles") {
             options.cycles = unsigned(number(value()));
@@ -408,6 +413,13 @@ bool prepare_flight(Options &options, jf2::Drive &drive) {
 
 int run(Options options) {
     jf2::Drive drive(options.game, options.state);
+    if (!options.program_set && !drive.exists("JF2.EXE") && drive.exists("JF.EXE"))
+        options.program = "JF.EXE";
+    // The intro is three pictures. Without them the menu never appears;
+    // "JF B" is the game's own way past that.
+    if (options.arguments.empty() && jf2::Drive::normalize(options.program) == "JF.EXE" &&
+        !drive.exists("ELOGO6.PCC") && !drive.exists("EVEL2.PCC") && !drive.exists("SBOR.PCX"))
+        options.arguments = " B";
     if (options.list_missions)
         return list_missions(drive);
     default_to_adlib(options, drive);
@@ -415,7 +427,7 @@ int run(Options options) {
     if (options.flight) {
         if (prepare_flight(options, drive))
             starter.emplace(*options.flight);
-        else if (options.flight->kind == jf2::FlightSetup::instant) {
+        else if (options.flight->kind == jf2::FlightSetup::instant && drive.exists("JF2.EXE")) {
             // The title ignores keys, so wait until the main menu is up.
             add_key(options, 2000000, "1", 100000);
             add_key(options, 16000000, "8", 100000);

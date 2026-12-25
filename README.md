@@ -15,10 +15,13 @@ The Nix flake also unpacks a local copy of the game and can run it in
 DOSBox-X for comparison. The game files are not part of this repository
 and are never copied into the Nix store.
 
-Two distributions are supported. The 1996 hard-disk package **v 1.05wp**
-is the one that reaches the cockpit. The 1991 floppy set reaches the
-menus, and Instant Flight on those disks returns to the main menu. The
-notes on both builds are in [docs/findings.md](docs/findings.md).
+Three distributions are supported. The 1996 hard-disk package **v 1.05wp**
+is the JetFighter II that reaches the cockpit, and the one whose flight
+the OpenGL view rebuilds. The 1991 floppy set reaches the menus, and
+Instant Flight on those disks returns to the main menu. *JetFighter: The
+Adventure* (1992, `JF.EXE`) runs from its own directory: the same window,
+sound and input, with the original EGA picture in the view. The notes
+are in [docs/findings.md](docs/findings.md).
 
 ## Run the port
 
@@ -56,6 +59,23 @@ nix run .#port -- --native --approach oakland --flight-time 23:00 local/jf2-105
 These options skip title, menus and briefing. Leaving the flight leads to the
 main menu as usual. The original menu does not offer the F-16 for missions that
 start on the carrier; `--mission` does not check that.
+
+### JetFighter I
+
+A directory that has `JF.EXE` and no `JF2.EXE` starts JetFighter I.
+`--program` overrides that.
+
+```sh
+nix run .#port -- --native ../jetfighter
+```
+
+The startup screens are `ELOGO6.PCC`, `EVEL2.PCC` and `SBOR.PCX`. When
+all three are missing and `--args` was not given, the port passes `B`,
+which is the game's own way past those screens. The flight is the
+original 320x200 EGA picture. `--native` draws that picture in the same
+window; the rebuilt 3D world is the v1.05wp simulator, whose code
+addresses are not this game's. `--instant` and the mission options are
+v1.05wp as well.
 
 The game directory is only read. Files the game writes, such as
 `ROSTER.DAT`, go to `$XDG_STATE_HOME/jetfighter-port` (by default
@@ -101,8 +121,9 @@ ctest --test-dir build
 
 `src/flight_setup.cpp` starts flights without the menu,
 `src/machine.cpp` is the CPU, ports and interrupts, `src/bios.cpp` and
-`src/dos.cpp` the services, `src/vga.cpp` the display, `src/gamepad.cpp`
-the gamepad layout, `src/sdl_host.cpp` the window, sound and input.
+`src/dos.cpp` the services, `src/prefetch.cpp` the 1991 decryptor,
+`src/vga.cpp` the display, `src/gamepad.cpp` the gamepad layout,
+`src/sdl_host.cpp` the window, sound and input.
 
 ## Native 3D view
 
@@ -112,8 +133,9 @@ fills the window, whatever its shape, and follows when it is resized: a wide
 window shows more to the sides, a high one more sky. The instruments keep their
 4:3 shape in the middle. So do menus and the map, which stay pictures.
 Unlike in the original, water fades into the haze like the land does.
-`--gles` uses OpenGL ES 2.0, `--stereo` draws both eyes side by side. This is
-new and works with v1.05wp in VGA only.
+`--gles` uses OpenGL ES 2.0, `--stereo` draws both eyes side by side. The
+rebuilt world is the v1.05wp VGA simulator. Other builds show their own
+picture in that window.
 
 `--vr` shows the same on a headset through OpenXR (SteamVR, Monado, WiVRn), with
 the panel in front of the seat and the head free to look around. `Ctrl`+`R`

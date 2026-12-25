@@ -22,7 +22,7 @@ target_include_directories(nuked_opl3 SYSTEM PUBLIC third_party/nuked-opl3)
 
 add_library(jf2_machine STATIC
   src/bios.cpp src/dos.cpp src/drive.cpp src/flight_setup.cpp src/gamepad.cpp src/keyboard.cpp src/machine.cpp
-  src/opl.cpp src/pit.cpp src/png.cpp src/vga.cpp)
+  src/opl.cpp src/pit.cpp src/png.cpp src/prefetch.cpp src/vga.cpp)
 target_include_directories(jf2_machine PUBLIC src)
 target_include_directories(jf2_machine SYSTEM PRIVATE third_party/font8x8)
 target_compile_options(jf2_machine PRIVATE -Wall -Wextra)

@@ -5,11 +5,16 @@
 #include "flight_setup.hpp"
 #include "gamepad.hpp"
 #include "machine.hpp"
+#include "prefetch.hpp"
+#include <algorithm>
 #include <bit>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
+#include <optional>
+#include <string_view>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -312,6 +317,104 @@ void planar_write() {
     expect(vga.pixel(1, 0) == 11 && vga.pixel(0, 0) == 0, "write mode 2 with bit mask");
 }
 
+void handle_count() {
+    // mov bx,40; mov ax,6700h; int 21h; mov ax,[32h]; mov ah,4ch; int 21h
+    Sandbox box;
+    const int code =
+        run(box, {0xbb, 0x28, 0x00, 0xb8, 0x00, 0x67, 0xcd, 0x21, 0xa1, 0x32, 0x00, 0xb4, 0x4c,
+                  0xcd, 0x21});
+    expect(code == 40, "AH=67h sets the handle count, got " + std::to_string(code));
+}
+
+Bytes read_bytes(const fs::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+std::uint64_t mix_bytes(const Bytes &data) {
+    std::uint64_t mix = 0;
+    for (const auto byte : data)
+        mix = mix * 131 + byte;
+    return mix;
+}
+
+std::optional<fs::path> first_present(std::initializer_list<fs::path> paths) {
+    for (const auto &path : paths)
+        if (fs::is_regular_file(path))
+            return path;
+    return {};
+}
+
+void expect_prefetch(const fs::path &path, std::uint64_t want, std::string_view first) {
+    const auto image = read_bytes(path);
+    const auto plain = jf2::decrypt_prefetch_stub(image);
+    expect(plain.has_value(), "decrypts " + path.string());
+    if (!plain)
+        return;
+    std::string head;
+    for (std::size_t i = 0; i < 16 && i < plain->size(); ++i) {
+        constexpr char digits[] = "0123456789abcdef";
+        head += digits[(*plain)[i] >> 4];
+        head += digits[(*plain)[i] & 15];
+    }
+    expect(plain->size() == image.size() && mix_bytes(*plain) == want && head == first,
+           path.filename().string() + " plaintext, got " + head + " mix " +
+               std::to_string(mix_bytes(*plain)));
+    const auto again = read_bytes(path);
+    expect(again.size() >= 3 && again[0] == 0xeb && again[1] == 0x33 && again[2] == 0x90,
+           "source file stays encrypted: " + path.string());
+}
+
+void prefetch_stub() {
+    expect(!jf2::decrypt_prefetch_stub(Bytes{0xe9, 0x4d, 0x1b}), "v1.05 entry is not a stub");
+    const auto vdata = first_present({"local/jf2/VDATA.EXE", "../local/jf2/VDATA.EXE"});
+    const auto edata = first_present({"local/jf2/EDATA.EXE", "../local/jf2/EDATA.EXE"});
+    const auto cdata = first_present({"local/jf2/CDATA.EXE", "../local/jf2/CDATA.EXE"});
+    const auto jf1 = first_present({"../jetfighter/EDATA.EXE", "../../jetfighter/EDATA.EXE"});
+    if (!vdata && !edata && !cdata && !jf1) {
+        std::cout << "prefetch golden skipped (no 1991 game files)\n";
+        return;
+    }
+    if (vdata)
+        expect_prefetch(*vdata, 0x9f61fb739b212c17, "e94d1ba9be45e4f3e6e4e4c4e464c91b");
+    if (edata)
+        expect_prefetch(*edata, 0xabf8df44561ac6d5, "e94d1b9f88e1d2ddd0d2d2f2d214f92d");
+    if (cdata)
+        expect_prefetch(*cdata, 0x64f583d71e7dcf42, "e94d1baabd4ee6f6e5e7e7c7e716ca18");
+    if (jf1)
+        expect_prefetch(*jf1, 0x70c5ca2b70838d9a, "e94d1b2433a1686f6b69694969444696");
+
+    const fs::path *sample = nullptr;
+    const char *head = nullptr;
+    if (jf1) {
+        sample = &*jf1;
+        head = "\xe9\x4d\x1b\x24\x33\xa1\x68\x6f\x6b\x69\x69\x49\x69\x44\x46\x96";
+    } else if (edata) {
+        sample = &*edata;
+        head = "\xe9\x4d\x1b\x9f\x88\xe1\xd2\xdd\xd0\xd2\xd2\xf2\xd2\x14\xf9\x2d";
+    } else if (vdata) {
+        sample = &*vdata;
+        head = "\xe9\x4d\x1b\xa9\xbe\x45\xe4\xf3\xe6\xe4\xe4\xc4\xe4\x64\xc9\x1b";
+    } else {
+        sample = &*cdata;
+        head = "\xe9\x4d\x1b\xaa\xbd\x4e\xe6\xf6\xe5\xe7\xe7\xc7\xe7\x16\xca\x18";
+    }
+    Sandbox box;
+    const auto image = read_bytes(*sample);
+    box.file("EDATA.EXE", image);
+    jf2::Drive drive(box.game, box.state);
+    jf2::Machine machine(drive, {});
+    machine.start("EDATA.EXE", "");
+    const auto memory = machine.read(0x10000, 0x90000);
+    bool found = false;
+    for (std::size_t i = 0; i + 16 <= memory.size(); ++i)
+        if (std::equal(head, head + 16, reinterpret_cast<const char *>(memory.data() + i)))
+            found = true;
+    expect(found, "loaded COM image starts decrypted");
+    const auto left = read_bytes(*sample);
+    expect(left == image, "loading does not rewrite the game file");
+}
+
 void pit_rate() {
     jf2::Pit pit;
     pit.out(0x43, 0x36);
@@ -334,7 +437,7 @@ void pit_rate() {
 int main() {
     for (auto test : {exit_code, divide_fault, timer_hook, user_timer_hook, test_registers,
                       parse_file_name, keyboard, joystick, gamepad, exec_child, flight_setup,
-                      state_overlay, video, planar_write, pit_rate})
+                      state_overlay, video, planar_write, handle_count, prefetch_stub, pit_rate})
         try {
             test();
         } catch (const std::exception &error) {

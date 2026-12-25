@@ -268,7 +268,7 @@ struct SdlHost::Impl {
 SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     // Leave SIGINT to the OS so that Ctrl-C works whatever the guest does.
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-    SDL_SetAppMetadata("JetFighter II", nullptr, nullptr);
+    SDL_SetAppMetadata("JetFighter", nullptr, nullptr);
     if (options.vr)
         VrHeadset::prepare_video();
     checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
@@ -290,7 +290,7 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
         impl_->native = std::make_unique<GlPresenter>(gl);
         impl_->window = impl_->native->window();
     } else
-        checked(SDL_CreateWindowAndRenderer("JetFighter II", options.width ? options.width : 960,
+        checked(SDL_CreateWindowAndRenderer("JetFighter", options.width ? options.width : 960,
                                             options.height          ? options.height
                                             : options.square_pixels ? 600
                                                                     : 720,

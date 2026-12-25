@@ -125,19 +125,32 @@ the store. A 486, and DOSBox-X with `cputype=auto`, snoops the store and
 flushes the queue. The stub then never finishes decrypting and the
 machine sits there. `cputype=auto` on current DOSBox-X is a 486.
 
-`cputype=386_prefetch` (prefetch queue of 16 bytes, stores do not
-invalidate it) lets the stub run. An emulator that refills the queue
-only when it is empty, and that flushes on jumps, taken branches, INT
-and IRET, reproduces the decrypt. A queue length of 0 (read memory on
-every fetch, the 486 model) diverges. For `VDATA.EXE` the XOR key is the
-byte at file offset `0x2C`, value `0xCD`. The decrypted program begins
-at `PSP:0100` with `E9 4D 1B`, which is `jmp 0x1C50`. The flight code is
-not the 10KB stub. The stub decompresses `VDATA.DAT`.
+`cputype=386_prefetch` lets the stub run. The queue that matches it is
+the one in DOSBox's `core_prefetch`: 16 bytes; a fetch whose address is
+inside the queue uses the buffered byte; when the next address falls in
+the last 4 bytes the queue slides to that address and the rest is filled
+from memory; an address outside the queue loads 16 fresh bytes. Stores
+do not invalidate it. After a control-flow opcode (`70`–`7F`, `9A`,
+`C2`, `C3`, `C8`–`CF`, `E0`–`E3`, `E8`–`EB`, `FF`) and after every `0F`
+opcode, the queue is dropped at the start of the next instruction, taken
+or not. A queue length of 0 (read memory on every fetch, the 486 model)
+diverges. For `VDATA.EXE` the XOR key is the byte at file offset `0x2C`,
+value `0xCD`. The decrypted program begins at `PSP:0100` with `E9 4D 1B`,
+which is `jmp 0x1C50`. The flight code is not the 10KB stub. The stub
+decompresses `VDATA.DAT`.
+
+The port does not run the guest in that CPU mode. Unicorn follows the
+486 rule and would invalidate the queue, so the stub would never finish.
+`src/prefetch.cpp` runs the stub once, in a private machine, and the DOS
+loader (`execute` and overlay load) writes the plaintext in its place.
+The file on disk is not changed. v1.05wp already starts with `E9 4D 1B`
+and is left as it is. JetFighter I's `EDATA.EXE` is the same stub; see
+the last section.
 
 The committed launcher originally left `cputype` unset, so Instant
-Flight on the 1991 disks could not get past this stub. Setting the
-prefetch CPU type gets past it. It does not keep the simulator running.
-See the next section.
+Flight on the 1991 disks could not get past this stub in DOSBox-X.
+Setting the prefetch CPU type gets past it there. It does not keep the
+simulator running. See the next section.
 
 ## After the stub, the 1991 simulator exits on purpose
 
@@ -495,3 +508,34 @@ that Instant Flight on that build returns to the menu. Default speed is
 Game bytes stay in the install directory. The Nix closure contains
 DOSBox-X, 7zz, mtools, coreutils, and the extractor sources (`blast.c`
 plus `extract_shr.c`). It does not contain `_f2.shr` or the disk images.
+
+## JetFighter I uses the same stub, and a different simulator
+
+*JetFighter: The Adventure* (the 1992 `JF.EXE`, version string V1.6B)
+is EGA only. It has no `VDATA` or `CDATA`. `JF.EXE` loads `EDATA.EXE`
+with INT 21h `AH=4Bh` `AL=03` (an overlay, not a child process) and
+that overlay is the 9703-byte `EB 33 90` stub, the same container as
+the 1991 JetFighter II flight programs. The port decrypts it on load.
+The picture files `ELOGO6.PCC`, `EVEL2.PCC` and `SBOR.PCX` are the
+startup screens; the game's own `JF B` skips them, and the port passes
+`B` when all three are missing and no `--args` was given.
+
+The unpacked simulator is a relative of the JetFighter II code, not a
+relocated copy of the v1.05wp one. Identical runs are a few hundred
+bytes, and the v1.05wp watches (renderer, terrain, the `7B7E` variables,
+the joystick signature) are not in this image. The rebuilt OpenGL world
+therefore stays on v1.05wp. `--native` still opens the same window: with
+no scene to draw it shows the original EGA picture, which is the 320x200
+16-color flight.
+
+Two DOS results in a trace of this launch are the program's own memory
+use, not a missing service. The overlay loader allocates a block, then
+reads `EDATA.DAT` (265160 bytes) in 32KB pairs that step a segment by
+64KB, which walks through an MCB the program still owns. A later
+`AH=4Ah` then reports error 7, "memory control block destroyed", and
+the flight continues. `AH=67h` with `BX=20` is the C runtime asking for
+the handle count DOS 5 already has; the port accepts 20 through 40,
+which is its handle table.
+
+`AH=52h` (Get List of Lists) is not implemented. The call returns
+"invalid function" and the flight continues.

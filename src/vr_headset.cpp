@@ -271,7 +271,7 @@ struct VrHeadset::Impl {
         }
         XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
         std::snprintf(create.applicationInfo.applicationName, XR_MAX_APPLICATION_NAME_SIZE,
-                      "JetFighter II");
+                      "JetFighter");
         create.applicationInfo.applicationVersion = 1;
         create.applicationInfo.apiVersion = XR_API_VERSION_1_0;
         create.enabledExtensionCount = std::uint32_t(enabled.size());

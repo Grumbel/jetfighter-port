@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "machine.hpp"
+#include "prefetch.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -162,7 +163,9 @@ void Machine::make_psp(std::uint16_t segment, std::uint16_t top, std::uint16_t e
 void Machine::execute(std::string_view program, std::string_view tail,
                       std::uint16_t parent_environment) {
     const auto name = Drive::normalize(program);
-    const auto file = drive_.load(program);
+    auto file = drive_.load(program);
+    if (auto plain = decrypt_prefetch_stub(file))
+        file = std::move(*plain);
     simulator_data_ = 0;
     const bool mz = file.size() >= 28 &&
                     ((file[0] == 'M' && file[1] == 'Z') || (file[0] == 'Z' && file[1] == 'M'));
@@ -276,7 +279,9 @@ void Machine::start(std::string_view program, std::string_view tail) {
 
 void Machine::load_overlay(std::string_view program, std::uint16_t segment,
                            std::uint16_t relocation) {
-    const auto file = drive_.load(program);
+    auto file = drive_.load(program);
+    if (auto plain = decrypt_prefetch_stub(file))
+        file = std::move(*plain);
     std::size_t header = 0;
     const bool mz = file.size() >= 28 && file[0] == 'M' && file[1] == 'Z';
     if (mz)
@@ -861,6 +866,12 @@ void Machine::dos_call(unsigned function) {
     case 0x51:
     case 0x62:
         reg(UC_X86_REG_BX, psp_);
+        break;
+    case 0x67: // DOS 3.3+ set handle count. The runtime asks for 20.
+        if (bx < 20 || bx > 40)
+            throw DosError(4, "too many open files");
+        poke16(psp_ * 16u + 0x32, bx);
+        success();
         break;
     case 0x54:
         reg8(UC_X86_REG_AL, 0);
