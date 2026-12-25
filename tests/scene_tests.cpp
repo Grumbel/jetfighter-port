@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "drive.hpp"
+#include "flight_setup.hpp"
+#include "jetfighter1.hpp"
 #include "machine.hpp"
 #include "scene_capture.hpp"
 #include <algorithm>
@@ -10,6 +12,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -38,7 +41,11 @@ struct Flight {
     bool map = false;
     std::vector<Stick> sticks = {};
     std::optional<int> minutes = {}; // of the day
+    // JetFighter I, set up by its menu. All other times count from the moment the
+    // flight begins.
+    std::optional<FlightSetup> first = {};
 };
+constexpr auto practice = FlightSetup::free_flight;
 const std::map<std::string, Flight> flights = {
     {"ahead", {24000, {}}},
     // On to the buildings of San Francisco, of which only the tall have red lights.
@@ -50,6 +57,39 @@ const std::map<std::string, Flight> flights = {
     {"low", {28800, {{24500, 0x4a}}, false, {{18000, 0, -1}, {24000, 0, 0}}}},
     {"night", {28000, {{18500, 0x34}, {19000, 0x34}}, false, {}, 23 * 60 + 30}},
     {"dusk", {24000, {}, false, {}, 20 * 60}},
+    // Los Angeles ahead, a turn over it, and the F-14 from outside.
+    {"first-approach",
+     {14000,
+      {{8000, 0x4a}},
+      false,
+      {{2000, 1, 0}, {3000, 0, 0.5}, {7000, 0, 0}},
+      {},
+      FlightSetup{practice, 1, 0, true, 0}}},
+    {"first-carrier",
+     {9000, {{4000, 0x4a}}, false, {}, 23 * 60 + 30, FlightSetup{practice, 1, 5, false, 1}}},
+    {"first-city",
+     {12000, {{6000, 0x4a}}, false, {}, 6 * 60 + 10, FlightSetup{practice, 1, 2, true, 2}}},
+    {"first-zoom",
+     {8000, {{500, 0x34}, {1000, 0x34}}, false, {}, {}, FlightSetup{practice, 1, 3, true, 0}}},
+    // Chaff and a flare seen from the seat and from outside, the cannon, a missile.
+    {"first-weapons",
+     {15000,
+      {{800, 0x2e},
+       {1500, 0x21},
+       {2500, 0x4a},
+       {4000, 0x2e},
+       {5000, 0x21},
+       {6500, 0x4a},
+       {7500, 0x39},
+       {8500, 0x1c},
+       {9500, 0x39},
+       {11500, 0x4a},
+       {12500, 0x39}},
+      false,
+      {},
+      {},
+      FlightSetup{practice, 1, 1, true, 1}}},
+    {"first-map", {7000, {{2000, 0x32}}, true, {}, {}, FlightSetup{practice, 1, 1, false, 0}}},
 };
 
 struct Point {
@@ -65,28 +105,73 @@ std::optional<Point> project(const Scene &scene, const DrawList &list, const Pri
         if (z <= 1)
             return {};
         sum.x += 160 - dot(v, scene.right_to_left) / z / scene.tan_side * 160;
-        sum.y += 88 - dot(v, scene.up) / z / scene.tan_up * 88;
+        const double middle = scene.rows / 2.0;
+        sum.y += middle - dot(v, scene.up) / z / scene.tan_up * middle;
     }
     return Point{sum.x / p.count, sum.y / p.count};
 }
 
 // The frame of the head-up display's glass is marked, and nothing within it, where
 // the symbols are. The outside views have none.
-bool glass_frame_right(const Machine &machine, bool in_seat) {
+// JetFighter I draws it with thin lines.
+bool glass_frame_right(const Machine &machine, bool in_seat, bool first) {
     const auto layers = machine.layers();
     unsigned frame = 0, within = 0;
     for (int y = 0; y < 200; ++y)
         for (int x = 0; x < 320; ++x)
             if (layers[std::size_t(y * 320 + x)] == Vga::Layer::glass_frame) {
                 ++frame;
-                within += x > 84 && x < 234 && y > 46 && y < 113;
+                within += first ? x > 100 && x < 218 && y > 50 && y < 110
+                                : x > 84 && x < 234 && y > 46 && y < 113;
             }
-    return in_seat ? frame > 200 && !within : !frame;
+    return in_seat ? frame > (first ? 100 : 200) && !within : !frame;
+}
+
+// The part of the picture around a primitive, from the first to the last column and
+// row. Nothing if it reaches behind the eye.
+struct Extent {
+    double left = 1e9, right = -1e9, top = 1e9, bottom = -1e9;
+};
+std::optional<Extent> extent(const Scene &scene, const DrawList &list, const Primitive &p) {
+    Extent e;
+    for (unsigned i = 0; i < p.count; ++i) {
+        Primitive corner = p;
+        corner.first += i;
+        corner.count = 1;
+        const auto at = project(scene, list, corner);
+        if (!at)
+            return {};
+        e = {std::min(e.left, at->x), std::max(e.right, at->x), std::min(e.top, at->y),
+             std::max(e.bottom, at->y)};
+    }
+    return e;
+}
+
+// Not even a pixel wide.
+bool seen_edge_on(const Scene &scene, const DrawList &list, const Primitive &p) {
+    const auto e = p.kind == Primitive::point || p.kind == Primitive::disc ? std::nullopt
+                                                                           : extent(scene, list, p);
+    if (!e)
+        return false;
+    double area = 0;
+    const auto corner = [&](unsigned i) {
+        Primitive one = p;
+        one.first += i % p.count;
+        one.count = 1;
+        return *project(scene, list, one);
+    };
+    for (unsigned i = 0; i < p.count; ++i) {
+        const Point a = corner(i), b = corner(i + 1);
+        area += (a.x * b.y - b.x * a.y) / 2;
+    }
+    const double wide = e->right - e->left, high = e->bottom - e->top;
+    return p.kind == Primitive::line ? std::max(wide, high) < 1 || high < 1
+                                     : std::abs(area) < std::max({wide, high, 1.0});
 }
 
 struct Totals {
     unsigned scenes = 0, compared = 0, missing = 0, native = 0, extra = 0, roofs = 0, specks = 0,
-             shadows = 0, windows = 0, lights = 0, extra_lights = 0;
+             others = 0, shadows = 0, windows = 0, lights = 0, extra_lights = 0, thin = 0;
     // Things as a whole: in both, only in the original, only in the scene.
     unsigned parts = 0, unknown = 0, added = 0;
     double worst = 0;
@@ -97,7 +182,9 @@ struct Totals {
 // Specks on the ground take their color from the pixel below: light on water,
 // else dark. The original also finds the panel there, where nobody sees them.
 bool same_color(unsigned original, unsigned native, bool specks) {
-    return original == native || (specks && original == 0xba && native == 0x24);
+    return original == native ||
+           (specks && ((original == 0xba && native == 0x24) || (original == 0 && native == 3) ||
+                       (original == 3 && native == 0)));
 }
 
 // Distance to the nearest primitive of the same kind, or a negative number.
@@ -123,13 +210,20 @@ bool roof_light(const Scene::Part &part, const Primitive &p) {
     return part.base == 0x5fd8 && p.kind == Primitive::point && p.color == 0x81;
 }
 
-void compare(const Scene &scene, Totals &totals) {
+void compare(const Scene &scene, Totals &totals, bool first) {
     ++totals.scenes;
+    totals.others += scene.stats.other;
     const double zoom = 128.0 / 168 / scene.tan_side;
     // The original's matrix is rounded, and so are its vertices.
-    const double limit = 2 + 1.5 * zoom;
-    const auto visible = [](const std::optional<Point> &p) {
-        return p && p->x > 4 && p->x < 316 && p->y > 4 && p->y < 172;
+    const double usual_limit = 2 + 1.5 * zoom;
+    // Its rounding moves things the more the farther they are from the middle, and
+    // JetFighter I has shorelines that reach far beyond the picture.
+    const auto limit_for = [&](const DrawList &list, const Primitive &p) {
+        const auto e = first ? extent(scene, list, p) : std::nullopt;
+        return usual_limit + (e ? 0.015 * std::max(160 - e->left, e->right - 160) : 0);
+    };
+    const auto visible = [&](const std::optional<Point> &p) {
+        return p && p->x > 4 && p->x < 316 && p->y > 4 && p->y < scene.rows - 4;
     };
     const auto seen = [&](const Scene::Part &part) {
         for (std::size_t k = part.original_first; k < part.original_end; ++k)
@@ -169,7 +263,12 @@ void compare(const Scene &scene, Totals &totals) {
             totals.windows += part.base == 0x5fd8 && (p.color == 0xa1 || p.color == 0xa2);
             totals.lights += roof_light(part, p);
             const double d = nearest(scene, scene.list, part.first, end, p, *at, specks, false);
+            const double limit = limit_for(scene.original, p);
             if (d < 0 || d > limit) {
+                if (first && seen_edge_on(scene, scene.original, p)) {
+                    ++totals.thin;
+                    continue;
+                }
                 if (++totals.missing <= 10)
                     std::printf(
                         "missing: model %04x header %04x color %02x, %u vertices at %.0f,%.0f, "
@@ -187,13 +286,23 @@ void compare(const Scene &scene, Totals &totals) {
             ++totals.native;
             const double d = nearest(scene, scene.original, part.original_first, original_end, p,
                                      *at, specks, true);
-            if (d < 0 || d > limit) {
+            if (d < 0 || d > limit_for(scene.list, p)) {
+                // Seen edge-on: JetFighter I rounds the eye's place to the scale of the
+                // object, which can put it on the other side of a surface.
+                if (first && seen_edge_on(scene, scene.list, p)) {
+                    ++totals.thin;
+                    continue;
+                }
                 // The original leaves out these roofs, see op 4E.
                 const bool roof = part.header == 0x60d2 && p.color >= 0xc0 && p.color <= 0xc2;
                 ++(roof ? totals.roofs : totals.extra);
                 totals.extra_lights += roof_light(part, p);
-                if (!roof)
-                    ++totals.extra_of[{part.base, part.header, p.color}];
+                if (!roof && ++totals.extra_of[{part.base, part.header, p.color}] <= 3)
+                    std::printf(
+                        "extra: model %04x header %04x color %02x, %u vertices at %.0f,%.0f, "
+                        "nearest %.1f, distance %.0f\n",
+                        part.base, part.header, p.color, unsigned(p.count), at->x, at->y, d,
+                        part.distance);
             }
         }
     }
@@ -225,14 +334,30 @@ int fly(const char *game, const std::string &name) {
         capture.flight_time = flight.minutes;
         // Past the title, then the first flight in the menu.
         std::vector<Press> presses = {{2000, 2}, {16000, 9}};
+        if (flight.first)
+            presses.clear();
         presses.insert(presses.end(), flight.presses.begin(), flight.presses.end());
         std::multimap<int, std::pair<unsigned, bool>> keys;
         for (const Press &p : presses) {
             keys.insert({p.at, {p.scancode, true}});
             keys.insert({p.at + 100, {p.scancode, false}});
         }
-        machine.start("JF2.EXE", "");
-        const int settled = presses.back().at + 1500;
+        int begin = 0; // of the flight, ms
+        if (flight.first) {
+            std::ofstream file(state / "JFCON.DAT", std::ios::binary);
+            for (const std::uint8_t byte : calibrated_joystick(drive.load("JFCON.DAT")))
+                file.put(char(byte));
+            file.close();
+            machine.start("JF.EXE", " B");
+            FlightStarter starter(*flight.first, Game::jetfighter1);
+            while (begin < 60000 && starter.update(machine)) {
+                begin += 10;
+                machine.run_until(std::uint64_t(begin) * 1000);
+                capture.update();
+            }
+        } else
+            machine.start("JF2.EXE", "");
+        const int settled = presses.empty() ? 0 : presses.back().at + 1500;
         std::uint64_t seen = 0;
         for (int t = 0; t < flight.end; t += 10) {
             for (; !keys.empty() && keys.begin()->first <= t; keys.erase(keys.begin()))
@@ -240,16 +365,18 @@ int fly(const char *game, const std::string &name) {
             for (const Stick &stick : flight.sticks)
                 if (stick.at == t)
                     machine.joystick = Joystick{stick.x, stick.y, {}};
-            machine.run_until(std::uint64_t(t) * 1000);
+            machine.run_until(std::uint64_t(begin + t) * 1000);
             capture.update();
             const Scene *scene = capture.shown();
             shown_at_end = scene != nullptr;
             shown_before |= shown_at_end;
             lost += shown_before && !shown_at_end;
-            if (scene && t >= settled && scene->number >= seen + 5) {
+            const bool ready = flight.first ? t >= 500 : t >= settled;
+            if (scene && ready && scene->number >= seen + 5) {
                 seen = scene->number;
-                compare(*scene, totals);
-                frames_wrong += !glass_frame_right(machine, scene->in_seat);
+                compare(*scene, totals, flight.first.has_value());
+                frames_wrong +=
+                    !glass_frame_right(machine, scene->in_seat, flight.first.has_value());
             }
         }
         problems = capture.take_problems();
@@ -257,11 +384,11 @@ int fly(const char *game, const std::string &name) {
     std::filesystem::remove_all(state);
     for (const auto &problem : problems)
         std::printf("problem: %s\n", problem.c_str());
-    std::printf("%s: %u scenes, %u primitives compared, %u missing, worst %.2f of the limit; "
-                "%u native, %u extra, %u roofs; %u specks, %u shadows, %u lit windows\n",
-                name.c_str(), totals.scenes, totals.compared, totals.missing, totals.worst,
-                totals.native, totals.extra, totals.roofs, totals.specks, totals.shadows,
-                totals.windows);
+    std::printf(
+        "%s: %u scenes, %u primitives compared, %u missing, worst %.2f of the limit; "
+        "%u native, %u extra, %u roofs, %u edge-on; %u specks, %u shadows, %u lit windows\n",
+        name.c_str(), totals.scenes, totals.compared, totals.missing, totals.worst, totals.native,
+        totals.extra, totals.roofs, totals.thin, totals.specks, totals.shadows, totals.windows);
     for (const auto &[key, count] : totals.extra_of)
         std::printf("extra: model %04x header %04x color %02x: %u\n", key[0], key[1], key[2],
                     count);
@@ -279,13 +406,15 @@ int fly(const char *game, const std::string &name) {
         return !shown_before || shown_at_end || !problems.empty();
     if (frames_wrong)
         return true;
+    std::printf("%u pieces of smoke and the like\n", totals.others);
     std::printf("%u roof lights, %u extra\n", totals.lights, totals.extra_lights);
     // Late in this flight a bridge differs by one step of haze; only the lights count.
     if (name == "city")
         return !problems.empty() || lost || !totals.lights || totals.extra_lights;
     return !problems.empty() || totals.scenes < 3 || totals.compared < 200 || totals.missing ||
            totals.extra || lost || totals.unknown * 500 > totals.parts ||
-           (name == "low" && !totals.shadows) || (flight.minutes && !totals.windows);
+           (name == "low" && !totals.shadows) || (name == "first-weapons" && totals.others < 100) ||
+           (flight.minutes && !flight.first && !totals.windows);
 }
 
 } // namespace
@@ -293,7 +422,9 @@ int fly(const char *game, const std::string &name) {
 int main(int argc, char **argv) {
     try {
         if (argc != 3 || !flights.count(argv[2])) {
-            std::cerr << "usage: scene-tests GAME_DIR ahead|city|zoom|outside|map|low|night|dusk\n";
+            std::cerr << "usage: scene-tests GAME_DIR FLIGHT\n";
+            for (const auto &[name, flight] : flights)
+                std::cerr << "  " << name << (flight.first ? " (JetFighter I)\n" : "\n");
             return 2;
         }
         return fly(argv[1], argv[2]);

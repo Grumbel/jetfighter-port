@@ -51,7 +51,9 @@ class GlView {
         bool depth_test = false;
         float line_width = 1, point_scale = 1; // pixels per original pixel
     };
-    void upload(const DrawList &list, bool wireframe);
+    // With the eye of the original's picture, polygons that it sees edge-on become
+    // lines, which is how the game draws them. OpenGL would leave them out.
+    void upload(const DrawList &list, bool wireframe, const Vec3 *eye = nullptr);
     // Draws what was uploaded into a rectangle of the current framebuffer.
     void draw(int x, int y, int width, int height, const Mat4 &view_projection,
               const Options &options);

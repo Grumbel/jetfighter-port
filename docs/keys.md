@@ -164,7 +164,7 @@ the keys listed here. Buttons are named as on an Xbox pad.
 | Y | Next target (`T`) | Full power, at 100% again for the afterburner (`0`) |
 | LB | Missile view (`F9`) | |
 | Back | Map (`M`) | Pause (`P`) |
-| Start | Menu (`Esc`) | Eject (`Ctrl`+`E`) |
+| Start | Menu (`Esc`) | Eject (`Ctrl`+`E`; `Shift`+`E` in JetFighter I) |
 | Left stick click | Chaff (`C`) | Outside view (keypad `-`) |
 | Right stick click | Flare (`F`) | Tower view (keypad `*`) |
 | D-pad up | Speed brakes (`Backspace`) | HUD (`H`) |
@@ -202,3 +202,17 @@ The game itself was used to decide, except where noted.
 * Yaw with the joystick: figure 1-14 on p. 24 shows a third stick
   movement labeled "Joystick 3" for yaw. The simulator reads two axes and
   two buttons only, and p. 200 says that rudder pedals are not supported.
+
+## JetFighter I
+
+From its in-flight help (`Esc`, INFO, THE KEYBOARD CONTROLS). Flight, throttle,
+weapons and views have the keys above. Different are:
+
+| Key | Action |
+| --- | --- |
+| `E` | Engine sounds |
+| `Shift`+`E` | Eject |
+| `S` | Sounds on / off |
+| `Shift`+`Y` | Center the joystick |
+| `F1` / `F2` | Next page of the left / right display |
+| `F3` … `F8` | Right display: flight info, time and position, airborne targets, countermeasures, ground targets (`F7`, `F8`) |

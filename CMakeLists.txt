@@ -21,8 +21,9 @@ add_library(nuked_opl3 STATIC third_party/nuked-opl3/opl3.c)
 target_include_directories(nuked_opl3 SYSTEM PUBLIC third_party/nuked-opl3)
 
 add_library(jf2_machine STATIC
-  src/bios.cpp src/dos.cpp src/drive.cpp src/flight_setup.cpp src/gamepad.cpp src/keyboard.cpp src/machine.cpp
-  src/opl.cpp src/pit.cpp src/png.cpp src/prefetch.cpp src/vga.cpp)
+  src/bios.cpp src/dos.cpp src/drive.cpp src/flight_setup.cpp src/gamepad.cpp
+  src/jetfighter1.cpp src/keyboard.cpp src/machine.cpp
+  src/opl.cpp src/pit.cpp src/png.cpp src/prefetch.cpp src/simulator.cpp src/vga.cpp)
 target_include_directories(jf2_machine PUBLIC src)
 target_include_directories(jf2_machine SYSTEM PRIVATE third_party/font8x8)
 target_compile_options(jf2_machine PRIVATE -Wall -Wextra)
@@ -92,6 +93,12 @@ if(BUILD_TESTING AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine_tests.cpp)
   target_link_libraries(scene-tests PRIVATE jf2_models)
   # Needs the game, which is not part of the repository.
   set(JF2_GAME_DIR "" CACHE PATH "Unpacked v1.05wp, to compare models with the original code")
+  set(JF1_GAME_DIR "" CACHE PATH "JetFighter I, to compare its scenes with the original code")
+  if(JF1_GAME_DIR)
+    foreach(flight approach carrier city zoom weapons map)
+      add_test(NAME first-${flight} COMMAND scene-tests ${JF1_GAME_DIR} first-${flight})
+    endforeach()
+  endif()
   if(JF2_GAME_DIR)
     foreach(part RANGE 1 4)
       add_test(NAME models-original-${part} COMMAND model-tests ${JF2_GAME_DIR} ${part}/4)

@@ -7,12 +7,14 @@
 #include <cstdio>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <span>
 
 // Native version of the simulator's model interpreter (code segment 145C of
 // v1.05wp, routine 0364 for solid and 50F0 for ground objects). Comments
 // give the address of the original code. docs/model_format.md describes the
-// data.
+// data, docs/jetfighter1.md the differences in JetFighter I, whose addresses
+// begin with 12A6.
 
 namespace jf2 {
 namespace {
@@ -440,8 +442,43 @@ class Decoder {
         problem("endless list", p);
     }
 
+    // 12A6:15F2: as turned_away, but what a plane's flags refer to follows them
+    // at once.
+    bool early_away(unsigned flags, unsigned &p, std::span<const Vec3> v) const {
+        if (flags & 0x0c00)
+            return behind_axis(flags, s_.u16(p - 4) & 0x3fff);
+        if (flags & 0x3000) {
+            p += 2;
+            return behind_plane(model_.base + s_.u16(p - 2));
+        }
+        return away_from_eye(v[0], v[1], v[2]);
+    }
+    // 12A6:5309 and 53BF: the flags have the color in their low byte, that of the
+    // back comes last. False: nothing to see.
+    bool early_color(unsigned &p, std::span<const Vec3> v, unsigned &color) const {
+        const unsigned flags = s_.u16(p);
+        p += 2;
+        color = flags & 0xff;
+        if (flags & 0x8000)
+            return true;
+        const bool away = early_away(flags, p, v);
+        if (!(flags & 0x4000))
+            return !away;
+        if (away)
+            color = s_.u16(p) & 0xff;
+        p += 2;
+        return true;
+    }
+
     // The words after a polygon's vertices: flags, then what color to use.
     bool finish_polygon(unsigned &p, unsigned references, std::span<const Vec3> v) { // 5B0B
+        if (first_game_) {
+            unsigned color = 0;
+            const bool seen = early_color(p, v, color);
+            if (seen)
+                emit(Primitive::polygon, color, v);
+            return seen;
+        }
         const unsigned flags = s_.u16(p);
         p += 2;
         const bool lit = flags & 0x40, two_sided = flags & 0x4000;
@@ -595,6 +632,8 @@ class Decoder {
     }
 
     bool operation(unsigned op, unsigned &p);
+    std::optional<bool> early_operation(unsigned op, unsigned &p);
+    void wings(unsigned reference, bool tail);
     void aircraft_vertices(unsigned v);
     void structure_vertices(unsigned op);
     void swing_vertices(unsigned v);
@@ -603,6 +642,7 @@ class Decoder {
     const Model &model_;
     const ModelView &view_;
     const double distance_;
+    const bool first_game_ = model_.game == Game::jetfighter1;
     const Vec3 position_;
     DrawList &list_;
     DecodeResult &result_;
@@ -615,7 +655,7 @@ class Decoder {
     // Parameters of a building: which details it has and its windows. The game
     // chooses them, and the shape with them, for each city building it draws;
     // 0 in data from a file, whose only shape fits none of them.
-    unsigned details_ = s_.u16(0x1160);
+    unsigned details_ = first_game_ ? 0 : s_.u16(0x1160);
     std::array<unsigned, 3> windows_{};
     bool own_windows_ = false;
     double cos_ = 1, sin_ = 0; // of the last part turned
@@ -632,6 +672,13 @@ bool Decoder::operation(unsigned op, unsigned &p) {
     const auto arg = [&](unsigned i) { return unsigned(s_.u16(p + 2 * i)); };
     const auto color = [&](unsigned i) { return arg(i) & 0xff; };
     std::array<Vec3, 64> v;
+    if (first_game_)
+        if (const auto done = early_operation(op, p))
+            return *done;
+    // JetFighter I has a color where JetFighter II has a place in its table.
+    const auto own_color = [&](unsigned later, unsigned early) {
+        return first_game_ ? early : later;
+    };
     switch (op) {
     case 0x00:
         return true;
@@ -759,13 +806,13 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         if (!edge)
             v[3] = v[2] - v[1] + v[0];
         const bool away = away_from_eye(v[0], v[1], v[2]);
-        emit(Primitive::polygon, away != edge ? 0xba : color(0), {v.data(), 4});
+        emit(Primitive::polygon, away != edge && !first_game_ ? 0xba : color(0), {v.data(), 4});
         p += edge ? 8 : 10;
         return true;
     }
     case 0x24: // quads until a negative word
         for (unsigned guard = 0; guard < 200 && !(arg(0) & 0x8000); ++guard, p += 8)
-            quad(0x75, at(arg(0)), at(arg(1)), at(arg(2)), at(arg(3)));
+            quad(own_color(0x75, 8), at(arg(0)), at(arg(1)), at(arg(2)), at(arg(3)));
         p += 2;
         return true;
     case 0xb4:   // left out in low video modes, as B6 is
@@ -782,7 +829,7 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         return true;
     }
     case 0x28:
-        stripes(0x7a, p);
+        stripes(own_color(0x7a, 7), p);
         return true;
     case 0x40: {
         const unsigned c = color(0);
@@ -791,7 +838,7 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         return true;
     }
     case 0x2a:
-        boxes(0x7a, p, 0x7fff, 0);
+        boxes(own_color(0x7a, 7), p, 0x7fff, 0);
         return true;
     case 0x72: {
         const unsigned c = color(0);
@@ -838,7 +885,7 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         for (unsigned i = 0; i < count; ++i)
             v[i] = op == 0x30 ? at(arg(1 + i)) : op == 0x32 ? at(0, i) : at(arg(1), i);
         p += op == 0x30 ? 4 + 2 * arg(0) : 4;
-        const unsigned c = op == 0x34 ? 0x75 : s_.u8(p - 2);
+        const unsigned c = op == 0x34 ? own_color(0x75, 8) : s_.u8(p - 2);
         emit(Primitive::polygon, c, {v.data(), count});
         return true;
     }
@@ -993,7 +1040,7 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         p += view_.canopy_closed ? 2 : 0;
         return true; // one operation less
     case 0x6e: {     // polygons behind each other: table, offsets
-        const unsigned table = p + arg(0);
+        const unsigned table = first_game_ ? arg(0) : p + arg(0);
         p += 2;
         for (unsigned guard = 0; guard < 200; ++guard) {
             const unsigned entry = s_.u16(p);
@@ -1001,7 +1048,14 @@ bool Decoder::operation(unsigned op, unsigned &p) {
             if (entry & 0x8000)
                 break;
             unsigned q = table + entry;
-            const unsigned count = read_vertices(q, v), flags = s_.u16(q);
+            const unsigned count = read_vertices(q, v);
+            if (first_game_) {
+                unsigned c = 0;
+                if (early_color(q, v, c))
+                    emit(Primitive::polygon, c, {v.data(), count});
+                continue;
+            }
+            const unsigned flags = s_.u16(q);
             q += 2;
             unsigned c = s_.u16(q);
             if (!(flags & 0x8000) && turned_away(flags, q, v[0], v[1], v[2])) {
@@ -1146,6 +1200,95 @@ bool Decoder::operation(unsigned op, unsigned &p) {
         failed_ = true;
         return false;
     }
+}
+
+// What only JetFighter I has, or has in another form. Nothing: as below.
+std::optional<bool> Decoder::early_operation(unsigned op, unsigned &p) {
+    const auto arg = [&](unsigned i) { return unsigned(s_.u16(p + 2 * i)); };
+    switch (op) {
+    case 0x52: // nothing yet
+        return true;
+    case 0x54: // 6C3C, 6AAB, 6BE2: more of an aircraft from its first vertices
+    case 0x56:
+    case 0x58:
+    case 0x9c: // 745C
+    case 0x9e:
+    case 0xa0: {
+        const unsigned a = arg(0);
+        const auto v = [&](unsigned i) -> Vec3 & { return at(a, i); };
+        p += 2;
+        if (op == 0x54) {
+            wings(a, true);
+            v(100) = ((v(13) + v(14)) * 0.5 + v(10)) * 0.5;
+        } else if (op == 0x56)
+            wings(a, false);
+        else if (op == 0x58) {
+            v(5) = (v(1) + v(0)) * 0.5;
+            v(6) = (v(5) + v(1)) * 0.5;
+        } else
+            v(110) = ((v(18) + v(19)) * 0.5 + v(16)) * 0.5;
+        return true;
+    }
+    case 0x62: { // a point on a surface, with flags as in 06
+        const Vec3 v[] = {at(arg(0)), at(arg(1)), at(arg(2))};
+        unsigned color = 0;
+        p += 6;
+        if (early_color(p, v, color))
+            point(color, v[0], point_size());
+        return true;
+    }
+    case 0x86: { // 501C
+        const Vec3 v[] = {at(arg(0)), at(arg(1)), at(arg(2))};
+        const unsigned flags = arg(3);
+        p += 8;
+        if (early_away(flags, p, v))
+            p += 18;
+        return true;
+    }
+    case 0x88: // 4FF7: one of 16 steps
+        p += 0x34 * (view_.frame & 15);
+        return true;
+    case 0x90: // 4FEB
+        p += 0x12 * (view_.frame & 15);
+        return true;
+    case 0xbc: // 77FC: lights, all left out
+    case 0xbe:
+    case 0xc0:
+        p += 12;
+        return true;
+    default:
+        return {};
+    }
+}
+
+// 6C98 and 6AD2: an aircraft's wings and tail.
+void Decoder::wings(unsigned reference, bool tail) {
+    const auto v = [&](unsigned i) -> Vec3 & { return at(reference, i); };
+    const auto middle = [](const Vec3 &a, const Vec3 &b) { return (a + b) * 0.5; };
+    if (!tail) {
+        const Vec3 d = v(5) - v(3);
+        v(14) = d + v(4);
+        v(15) = v(7) - v(3) + v(4);
+        v(10) = (v(6) - v(3) - v(4)) * -1;
+        v(11) = middle(v(3), v(4)) + d * 0.25;
+        v(12) = middle(v(11), v(0));
+        v(13) = v(7) + (v(9) - v(7)) * 0.375;
+        return;
+    }
+    const Vec3 d = v(5) - v(3), e = v(6) - v(1);
+    v(25) = d + v(4);
+    v(17) = v(3) - v(8) + v(4);
+    v(23) = v(17) + d;
+    v(27) = e + v(6);
+    v(18) = e + v(2);
+    v(28) = v(18) + e;
+    v(26) = e + v(9);
+    v(19) = e * 0.5 + v(7);
+    v(20) = e * 0.5 + v(16);
+    v(21) = middle(v(3), v(4)) + e * 2.5;
+    v(22) = middle(v(21), v(0));
+    v(29) = e * 0.5 + v(0);
+    v(24) = middle(v(8), v(11));
 }
 
 // 90F4, 9218, 7D9F, 7EE4: vertices of particular models, spelled out as code.

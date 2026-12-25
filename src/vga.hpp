@@ -44,16 +44,18 @@ class Vga {
     std::uint16_t start_address() const { return std::uint16_t(crtc_[0x0c] << 8 | crtc_[0x0d]); }
 
     // What writes to graphics memory are remembered as belonging to: the 3D
-    // view, the frame of the head-up display's glass, or anything else. A byte
+    // view, the frame of the head-up display's glass, or anything else. A pixel
     // keeps its mark until it is written again.
     enum class Layer : std::uint8_t { other, world, glass_frame };
     void drawing(Layer layer) { layer_ = layer; }
-    // For each pixel of a mode 13h picture: what drew it last.
+    // For each pixel of a picture in mode 13h or 0Dh: what drew it last.
     std::vector<Layer> layers() const;
     void attribute(unsigned index, std::uint8_t value) { attr_[index & 31] = value; }
     std::uint8_t attribute(unsigned index) const { return attr_[index & 31]; }
     void dac(std::uint8_t index, std::uint8_t r, std::uint8_t g, std::uint8_t b);
     std::array<std::uint8_t, 3> dac(std::uint8_t index) const { return dac_[index]; }
+    // Of the DAC's colors, the one a pixel of this value shows.
+    unsigned dac_index(unsigned color) const;
     void cga_color(std::uint8_t value) { cga_color_ = value; }
     std::uint8_t cga_color() const { return cga_color_; }
     void glyph(unsigned character, std::span<const std::uint8_t, 8> rows);
@@ -71,7 +73,13 @@ class Vga {
     bool chain4() const { return seq_[4] & 8; }
     std::uint8_t mode_ = 3;
     std::array<std::array<std::uint8_t, 65536>, 4> planes_{};
+    // A layer for each byte in mode 13h. In planar modes the bits of a pixel are in
+    // four bytes of one address, so there it is a plane of bits for each layer
+    // but Layer::other.
     std::array<std::array<Layer, 65536>, 4> marks_{};
+    std::array<std::array<std::uint8_t, 65536>, 2> pixel_marks_{};
+    std::array<std::uint8_t, 2> mark_latch_{};
+    void mark_pixels(std::uint16_t offset, std::uint8_t mask);
     Layer layer_ = Layer::other;
     std::array<std::uint8_t, 4> latch_{};
     std::array<std::uint8_t, 256> seq_{}, gc_{}, crtc_{};

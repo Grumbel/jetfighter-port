@@ -233,6 +233,8 @@ std::uint8_t Vga::read(std::uint16_t offset) {
         return planes_[offset & 3][offset >> 2];
     for (unsigned p = 0; p < 4; ++p)
         latch_[p] = planes_[p][offset];
+    for (unsigned i = 0; i < 2; ++i)
+        mark_latch_[i] = pixel_marks_[i][offset];
     if (!(gc_[5] & 8))
         return latch_[gc_[4] & 3];
     std::uint8_t result = 255;
@@ -250,6 +252,13 @@ void Vga::write(std::uint16_t offset, std::uint8_t value) {
     }
     const unsigned mode = gc_[5] & 3, rotate = gc_[3] & 7;
     const std::uint8_t rotated = (value >> rotate) | (value << ((8 - rotate) & 7));
+    if (seq_[2] & 15) {
+        if (mode == 1) // copies pixels, with what they belong to
+            for (unsigned i = 0; i < 2; ++i)
+                pixel_marks_[i][offset] = mark_latch_[i];
+        else
+            mark_pixels(offset, mode == 3 ? gc_[8] & rotated : gc_[8]);
+    }
     for (unsigned p = 0; p < 4; ++p) {
         if (!(seq_[2] & (1 << p)))
             continue;
@@ -276,6 +285,13 @@ void Vga::write(std::uint16_t offset, std::uint8_t value) {
             break;
         }
         target = (source & mask) | (latch_[p] & ~mask);
+    }
+}
+
+void Vga::mark_pixels(std::uint16_t offset, std::uint8_t mask) {
+    for (unsigned i = 0; i < 2; ++i) {
+        auto &marks = pixel_marks_[i][offset];
+        marks = std::uint8_t(marks & ~mask) | (unsigned(layer_) == i + 1 ? mask : 0);
     }
 }
 
@@ -331,6 +347,18 @@ std::uint32_t Vga::rgb(unsigned index) const {
 
 std::vector<Vga::Layer> Vga::layers() const {
     std::vector<Layer> out(std::size_t(width()) * std::size_t(height()));
+    if (mode_ == 0x0d) {
+        const unsigned pan = attr_[0x13] & 7;
+        for (unsigned y = 0; y < 200; ++y)
+            for (unsigned x = 0; x < 320; ++x) {
+                const unsigned at = start_address() + y * crtc_[0x13] * 2 + (x + pan) / 8;
+                const unsigned bit = 0x80u >> ((x + pan) & 7);
+                for (unsigned i = 0; i < 2; ++i)
+                    if (pixel_marks_[i][at & 0xffff] & bit)
+                        out[y * 320 + x] = Layer(i + 1);
+            }
+        return out;
+    }
     if (mode_ != 0x13)
         return out;
     const unsigned pan = (attr_[0x13] >> 1) & 3;
@@ -342,22 +370,23 @@ std::vector<Vga::Layer> Vga::layers() const {
     return out;
 }
 
+unsigned Vga::dac_index(unsigned color) const {
+    if (mode_ == 0x13)
+        return color;
+    unsigned index = attr_[color & 15] & 63;
+    if (attr_[0x10] & 0x80)
+        index = (index & 15) | ((attr_[0x14] & 3) << 4);
+    return index | (attr_[0x14] & 12) << 4;
+}
+
 std::vector<std::uint32_t> Vga::pixels(std::span<const std::uint8_t> text) const {
     if (text.size() < 32768)
         throw std::runtime_error("text memory is 32K");
     const unsigned w = width(), h = height();
     std::vector<std::uint32_t> out(std::size_t(w) * h);
     std::array<std::uint32_t, 256> palette;
-    for (unsigned i = 0; i < 256; ++i) {
-        unsigned color = i;
-        if (mode_ != 0x13) {
-            color = attr_[i & 15] & 63;
-            if (attr_[0x10] & 0x80)
-                color = (color & 15) | ((attr_[0x14] & 3) << 4);
-            color |= (attr_[0x14] & 12) << 4;
-        }
-        palette[i] = rgb(color);
-    }
+    for (unsigned i = 0; i < 256; ++i)
+        palette[i] = rgb(dac_index(i));
     const unsigned start = (unsigned(crtc_[0x0c]) << 8) | crtc_[0x0d];
     if (text_mode()) {
         const unsigned cols = columns();

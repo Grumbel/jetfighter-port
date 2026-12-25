@@ -527,12 +527,11 @@ std::uint8_t Machine::port_in8(std::uint16_t port) {
     case 0x201: {
         // Each axis is a one-shot whose length follows the stick. Software
         // times it by counting reads, so count reads as well: the result then
-        // does not depend on the emulated speed. The range is the one that
-        // JetFighter II assumes before calibration, 300 in the center and
-        // 150 to 450 at the limits.
+        // does not depend on the emulated speed.
         const unsigned reads = joystick_reads_ < 1000 ? joystick_reads_++ : 1000;
         auto running = [&](double axis) {
-            return reads < unsigned(std::lround(300 + 150 * std::clamp(axis, -1.0, 1.0)));
+            return reads < unsigned(std::lround(Joystick::center +
+                                                Joystick::reach * std::clamp(axis, -1.0, 1.0)));
         };
         return 0xc0 | (joystick.buttons[0] ? 0 : 0x10) | (joystick.buttons[1] ? 0 : 0x20) | 0x0c |
                (running(joystick.x) ? 1 : 0) | (running(joystick.y) ? 2 : 0);
@@ -616,9 +615,10 @@ void Machine::nudge_mouse(double dx, double dy) {
 Screen Machine::screen() const {
     if (!simulator_data_)
         return Screen::main_menu;
-    // 2C06h is set while a menu or the pause stops the world, and bit 6 of
-    // 2BE2h once the briefing is over.
-    return peek8(simulator_data_ + 0x2c06) || !(peek8(simulator_data_ + 0x2be2) & 0x40)
+    // The first is set while a menu or the pause stops the world, and bit 6 of
+    // the other once the briefing is over.
+    const Simulator &sim = Simulator::of(game_);
+    return peek8(simulator_data_ + sim.menu_shown) || !(peek8(simulator_data_ + sim.briefed) & 0x40)
                ? Screen::panel
                : Screen::flight;
 }
@@ -654,10 +654,25 @@ void Machine::prepare_simulator() {
     if (found == memory.end())
         return;
     simulator_data_ = reg(UC_X86_REG_DS) * 16u;
+    game_ = Game::jetfighter2;
     // The joystick is off for a pilot who never saved a setting. Turn the
     // first instruction into "mov al,1" to have it on instead.
     constexpr std::uint8_t on[]{0xb0, 0x01};
     write(std::uint32_t(found - memory.begin()), on);
+}
+
+// The same for JetFighter I, whose settings are in JFCON.DAT. Whether the
+// joystick is on is one of them, see calibrated_joystick().
+void Machine::prepare_first_simulator() {
+    const Simulator &sim = Simulator::of(Game::jetfighter1);
+    const std::uint32_t data = reg(UC_X86_REG_DS) * 16u;
+    const std::int64_t renderer = std::int64_t(data) + (sim.renderer - sim.vars) * 16;
+    if (renderer < 0 ||
+        !std::ranges::equal(read(std::uint32_t(renderer) + sim.signature_at, sim.signature.size()),
+                            sim.signature))
+        return;
+    simulator_data_ = data;
+    game_ = Game::jetfighter1;
 }
 
 void Machine::mouse_button(unsigned index, bool down) {

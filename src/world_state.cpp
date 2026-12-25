@@ -8,26 +8,25 @@
 #include <stdexcept>
 #include <utility>
 
-// docs/model_format.md, "The world in memory". Addresses are for v1.05wp.
+// docs/model_format.md, "The world in memory". Comments give the addresses of
+// JetFighter II v1.05wp, Simulator has those of the running program.
 
 namespace jf2 {
 namespace {
 
-constexpr int vars = 0x7b7e, view = 0x4acf, data = 0x5538, map = 0x6a31;
-
 constexpr double near_cell = 16384, far_cell = 65536; // of the object maps
 constexpr int near_tile = 65536, far_tile = 1 << 20;  // of the terrain
-constexpr unsigned group_table = 0x1516, groups = 4;
-constexpr unsigned aircraft_records = 0x310, aircraft_size = 0x200, small_records = 0x2510,
-                   small_size = 0x20, slots = 16;
+constexpr unsigned groups = 4, aircraft_size = 0x200, small_size = 0x20, slots = 16;
 constexpr int reach = 2; // cells in each direction, the most the game looks at
 
 int floor_div(double a, double b) { return int(std::floor(a / b)); }
 
 } // namespace
 
-WorldState::WorldState(std::vector<std::uint8_t> memory, std::uint32_t variables)
-    : memory_(std::move(memory)), variables_(variables) {
+WorldState::WorldState(std::vector<std::uint8_t> memory, std::uint32_t variables,
+                       const Simulator &simulator)
+    : sim_(simulator), vars(sim_.vars), view(sim_.view), data(sim_.data), map(sim_.terrain),
+      memory_(std::move(memory)), variables_(variables) {
     const std::uint32_t at = address(data, 0);
     if (std::size_t(at) + 0x10000 > memory_.size())
         throw std::out_of_range("the simulator's data segment");
@@ -35,12 +34,12 @@ WorldState::WorldState(std::vector<std::uint8_t> memory, std::uint32_t variables
     const auto high_first = [&](unsigned o) {
         return std::int32_t(std::uint32_t(u16(vars, o)) << 16 | u16(vars, o + 2)) / 256.0;
     };
-    cell_ = {u16(vars, 0x80), u16(vars, 0x82)};
-    eye_x_ = cell_[0] * near_cell - high_first(0x84);
-    eye_z_ = cell_[1] * near_cell - high_first(0x8c);
-    height_ = -high_first(0x88);
-    zoom_ = std::max<int>(u16(vars, 0x7e), 1) / 128.0;
-    raw_distance_ = u8(vars, 0xb4);
+    cell_ = {u16(vars, sim_.low(0x80)), u16(vars, sim_.low(0x82))};
+    eye_x_ = cell_[0] * near_cell - high_first(sim_.low(0x84));
+    eye_z_ = cell_[1] * near_cell - high_first(sim_.low(0x8c));
+    height_ = -high_first(sim_.low(0x88));
+    zoom_ = std::max<int>(u16(vars, sim_.low(0x7e)), 1) / 128.0;
+    raw_distance_ = u8(vars, sim_.low(0xb4));
 }
 
 std::uint32_t WorldState::address(int segment, unsigned offset) const {
@@ -116,7 +115,7 @@ void WorldState::tile(bool near, int column, int row, unsigned index,
     // The word before the list is the place of a simpler one, 145C:25E2.
     bool simple = false;
     if (near && index == 4)
-        simple = u8(view, 0xb87);
+        simple = u8(view, sim_.simple_tile);
     else if (near && height <= 0xc80) {
         const unsigned step = std::min(unsigned(std::max(height, 0.0)) >> 8, 0x11u);
         const double limit = u16(map, 0x16a0 + 2 * step) * 256.0 * (raw_distance_ ? 1 : 1 / zoom_);
@@ -129,6 +128,7 @@ void WorldState::tile(bool near, int column, int row, unsigned index,
     if (simple)
         at = simpler;
 
+    const bool first = sim_.game == Game::jetfighter1;
     // Polygons, each with conditions, 145C:270F. The limit stops bad data.
     for (unsigned n = 0; n < 1000; ++n) {
         unsigned word = u16(map, at);
@@ -136,10 +136,10 @@ void WorldState::tile(bool near, int column, int row, unsigned index,
         if (word >> 8 == 0xff)
             return;
         Polygon polygon;
-        polygon.color = u8(data, 0x1361);
+        polygon.color = first ? 1 : u8(data, 0x1361); // water
         if (word & 0x4000) {
             if (!(word & 0x8000) && word & 0xff)
-                polygon.color = u8(data, 0x1327);
+                polygon.color = first ? 6 : u8(data, 0x1327);
             // The nearer tiles that show the same.
             const int tiles = s16(map, at);
             at += 2;
@@ -187,7 +187,7 @@ void WorldState::placed_objects(unsigned number, bool ground, std::vector<Object
     const int eye_x = floor_div(eye_x_, size), eye_z = floor_div(eye_z_, size);
     const Segment &s = segment_;
     for (unsigned group = 0; group < groups; ++group) {
-        const unsigned g = group_table + 16 * group;
+        const unsigned g = sim_.groups + 16 * group;
         if (!s.u16(g) || s.u16(g) == 0xffff)
             continue;
         const unsigned table = s.u16(g + 4) + 0x40 * number;
@@ -218,7 +218,7 @@ void WorldState::placed_objects(unsigned number, bool ground, std::vector<Object
                     o.kind = Object::fixed;
                     o.number = s.u8(entry + 1);
                     o.group = flags & 0x40 ? 4 : group;
-                    o.entry = s.u16(group_table + 16 * o.group) + 4 * o.number;
+                    o.entry = s.u16(sim_.groups + 16 * o.group) + 4 * o.number;
                     o.ground = ground;
                     out.push_back(o);
                 }
@@ -229,7 +229,7 @@ void WorldState::placed_objects(unsigned number, bool ground, std::vector<Object
 
 // Aircraft, ships and weapons, 3738:8BC2 and 145C:430C.
 void WorldState::moving_objects(std::vector<Object> &out) const {
-    const unsigned types = segment_.u16(group_table + 16 * 4);
+    const unsigned types = segment_.u16(sim_.groups + 16 * 4);
     const auto add = [&](Object::Kind kind, unsigned slot, unsigned record, unsigned type) {
         const double x = u32(vars, record + 0x14) / 256.0, z = u32(vars, record + 0x1c) / 256.0;
         const double y = std::int32_t(u32(vars, record + 0x18)) / 256.0;
@@ -250,12 +250,12 @@ void WorldState::moving_objects(std::vector<Object> &out) const {
         out.push_back(o);
     };
     for (unsigned i = 0; i < slots; ++i) {
-        const unsigned record = aircraft_records + aircraft_size * i;
+        const unsigned record = sim_.aircraft_records + aircraft_size * i;
         if (u8(vars, record) & 0x40)
             add(Object::aircraft, i, record, i);
     }
     for (unsigned i = 0; i < slots; ++i) {
-        const unsigned record = small_records + small_size * i;
+        const unsigned record = sim_.small_records + small_size * i;
         if (u8(vars, record) & 0x40)
             add(Object::small, i, record, u16(vars, record + 2));
     }
@@ -264,12 +264,12 @@ void WorldState::moving_objects(std::vector<Object> &out) const {
 std::vector<WorldState::Object> WorldState::objects(bool ground) const {
     std::vector<Object> out;
     // 3738:835B and 145C:3681
-    const int mode = std::int8_t(u8(vars, 0xd3));
+    const int mode = std::int8_t(u8(vars, sim_.low(0xd3)));
     const bool placed = mode > 0 || (mode == 0 && height_ < 0x80000);
     if (ground) {
         // 3738:0C86 is not understood; both words are 4000 in all flights seen.
-        if (!placed || height_ >= 0x80000 || u16(vars, 0x2bca) != 0x4000 ||
-            u16(vars, 0x2bcc) != 0x4000)
+        if (!placed || height_ >= 0x80000 || u16(vars, sim_.ground_steps) != 0x4000 ||
+            u16(vars, sim_.ground_steps + 2) != 0x4000)
             return out;
         for (const unsigned number : {0u, 1u}) {
             std::vector<Object> part;
@@ -295,22 +295,23 @@ std::vector<WorldState::Object> WorldState::objects(bool ground) const {
 bool WorldState::own_aircraft(Drawing &drawing, unsigned &list, unsigned other_list) const {
     const Segment &s = segment_;
     const unsigned type = u8(vars, drawing.record + 0x62);
-    const int turned = s16(vars, 0x2ee8), panned = s16(vars, 0x2f4a);
+    const int turned = s16(vars, sim_.turned), panned = s16(vars, sim_.panned);
     const bool to_the_side = turned >= 0x3840 || turned <= 0x960;
     const bool ahead =
         (type & 0xf0) != 0x30 && (!to_the_side || (panned >= -0x180 && panned < 0x180));
     if (!ahead || aircraft_around_seat) {
         drawing.from_seat = true;
-        drawing.seat = type == 0x10            ? Vec3{0, 0xe8, 0x800}
-                       : type == 0x13          ? Vec3{0, 0x1a0, 0x670}
-                       : (type & 0xf0) == 0x30 ? Vec3{0, 1, -43}
-                                               : Vec3{0, 0x110, 0x560};
+        const bool first = sim_.game == Game::jetfighter1;
+        drawing.seat = type == (first ? 0x18 : 0x10) ? Vec3{0, 0xe8, 0x800}
+                       : type == 0x13 && !first      ? Vec3{0, 0x1a0, 0x670}
+                       : (type & 0xf0) == 0x30       ? Vec3{0, 1, -43}
+                                                     : Vec3{0, 0x110, 0x560};
         return true;
     }
     if (list == other_list)
         return true;
     list = other_list;
-    const unsigned detail = u8(data, 0xb1);
+    const unsigned detail = u8(data, sim_.low(0xb1));
     if (u8(data, 0x226) || detail >= 3 || (detail && height_ <= 32))
         return true;
     // Its first level would be the closest one; go on to the next.
@@ -338,12 +339,12 @@ bool WorldState::prepare(const Object &object, Drawing &drawing) {
     unsigned base = s.u16(object.entry + 2), list = base, other_list = base;
     unsigned kind = 0, building = 0; // of the city
     if (routine & 0x8000) {
-        const unsigned t = s.u16(group_table + 16 * object.group + 2) + (routine & 0x7fff);
+        const unsigned t = s.u16(sim_.groups + 16 * object.group + 2) + (routine & 0x7fff);
         routine = s.u16(t);
         base = s.u16(t + 2);
         list = s.u16(t + 4);
         other_list = s.u16(t + 6);
-    } else if (!object.ground && routine & 0x7000) {
+    } else if (!object.ground && routine & 0x7000 && sim_.game == Game::jetfighter2) {
         // 37F3: the number of a building instead of a routine.
         const unsigned number = routine & 0x7ff;
         kind = routine & 0x4000 ? 1 : routine & 0x2000 ? 2 : 3;
@@ -352,10 +353,10 @@ bool WorldState::prepare(const Object &object, Drawing &drawing) {
                                : 0x6d98 + 0x2a * number;
     }
     drawing.base = std::uint16_t(base);
-    drawing.file_base = s.u16(group_table + 16 * object.group + 6);
+    drawing.file_base = s.u16(sim_.groups + 16 * object.group + 6);
     if (object.group == 4)
         drawing.file_base = 0;
-    drawing.record = (aircraft_records + (object.number << 9)) & 0xffff;
+    drawing.record = (sim_.aircraft_records + (object.number << 9)) & 0xffff;
     const unsigned record = drawing.record;
     const bool small = object.kind == Object::small;
 
@@ -391,16 +392,17 @@ bool WorldState::prepare(const Object &object, Drawing &drawing) {
                 return false;
             break;
         case 0x12: // 00B5
-            if (record != aircraft_records && !(u8(vars, record) & 0x40))
+            if (record != sim_.aircraft_records && !(u8(vars, record) & 0x40))
                 return false;
             break;
         case 0x15: { // 00DD: by the time since it was hit
             const int state = s16(vars, record + 0x4c);
-            list = state < 0    ? 0x5916
-                   : state == 0 ? 0x591a
-                   : state < 3  ? 0x5908
-                   : state < 5  ? 0x58fa
-                                : 0x58da;
+            const auto &levels = sim_.hit_levels;
+            list = state < 0    ? levels[0]
+                   : state == 0 ? levels[1]
+                   : state < 3  ? levels[2]
+                   : state < 5  ? levels[3]
+                                : levels[4];
             other_list = list;
             break;
         }
@@ -408,11 +410,12 @@ bool WorldState::prepare(const Object &object, Drawing &drawing) {
             const int state = s16(vars, record + 0x4c);
             if (state > 0)
                 drawing.gear_bits = 1;
-            list = state < 0    ? 0x5b84
-                   : state == 0 ? (u8(vars, record + 0x7c) & 15 ? 0x5b7c : 0x5b84)
-                   : state < 3  ? 0x5b82
-                   : state < 5  ? 0x5b80
-                                : 0x5b7e;
+            const auto &levels = sim_.geared_hit_levels;
+            list = state < 0    ? levels[0]
+                   : state == 0 ? levels[u8(vars, record + 0x7c) & 15 ? 1 : 2]
+                   : state < 3  ? levels[3]
+                   : state < 5  ? levels[4]
+                                : levels[5];
             other_list = list;
             break;
         }
@@ -424,16 +427,19 @@ bool WorldState::prepare(const Object &object, Drawing &drawing) {
         if (routine == 0x06 || routine >= 0x12) { // 0246
             if (small)
                 return false;
-            if (!u8(data, 0xaf) && object.kind == Object::aircraft &&
-                object.number << 9 == u16(data, 0x9e) && !own_aircraft(drawing, list, other_list))
+            if (!u8(data, sim_.low(0xaf)) && object.kind == Object::aircraft &&
+                object.number << 9 == u16(data, sim_.low(0x9e)) &&
+                !own_aircraft(drawing, list, other_list))
                 return false;
         }
     }
 
     // The level of detail, 145C:03BC and 5135. In a zoomed view the game
     // counts things as nearer than they are.
+    const bool first = sim_.game == Game::jetfighter1;
     const double sixteenth = object.distance / 16;
-    const double distance = raw_distance_ ? sixteenth : sixteenth * zoom_ * (drawing.flat ? 1 : 2);
+    const double distance =
+        raw_distance_ ? sixteenth : sixteenth * zoom_ * (drawing.flat || first ? 1 : 2);
     drawing.detail_distance = distance;
     unsigned at = list;
     bool found = false;
@@ -487,12 +493,14 @@ bool WorldState::prepare(const Object &object, Drawing &drawing) {
         // the near map's; bit 13 tells the two apart.
         if (object.ground ? !(word & 0x2000) && zoom_ >= 1 : bool(word & 0x2000))
             return false;
-        drawing.header = std::uint16_t(base + (word & 0x1fff));
+        drawing.header = std::uint16_t(base + (word & sim_.header_mask));
         drawing.stream = std::uint16_t(at);
     }
     if (!found)
         return false;
 
+    if (sim_.game == Game::jetfighter1) // has no window patterns
+        return true;
     // 3F51: the game's own scale for the place, which shifts window patterns.
     const double far =
         std::max({std::abs(object.position.x), std::abs(object.position.z), height_});

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "simulator.hpp"
 #include <array>
 #include <cstdint>
 #include <map>
@@ -42,11 +43,12 @@ struct Lod {
 
 struct Model {
     std::string name;
-    std::uint8_t segment = 0;    // index into GameModels::segments
-    bool flat = false;           // ground object: x and z only
-    std::uint16_t base = 0;      // offsets in the draw stream count from here
-    std::uint16_t file_base = 0; // "long" references count from here
-    std::uint16_t list = 0;      // the levels of detail
+    std::uint8_t segment = 0;      // index into GameModels::segments
+    bool flat = false;             // ground object: x and z only
+    Game game = Game::jetfighter2; // whose operations its draw stream uses
+    std::uint16_t base = 0;        // offsets in the draw stream count from here
+    std::uint16_t file_base = 0;   // "long" references count from here
+    std::uint16_t list = 0;        // the levels of detail
     std::vector<Lod> lods;
 };
 

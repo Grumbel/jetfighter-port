@@ -20,7 +20,7 @@ is the JetFighter II that reaches the cockpit, and the one whose flight
 the OpenGL view rebuilds. The 1991 floppy set reaches the menus, and
 Instant Flight on those disks returns to the main menu. *JetFighter: The
 Adventure* (1992, `JF.EXE`) runs from its own directory: the same window,
-sound and input, with the original EGA picture in the view. The notes
+sound and input, and the OpenGL view rebuilds its flights as well. The notes
 are in [docs/findings.md](docs/findings.md).
 
 ## Run the port
@@ -71,11 +71,13 @@ nix run .#port -- --native ../jetfighter
 
 The startup screens are `ELOGO6.PCC`, `EVEL2.PCC` and `SBOR.PCX`. When
 all three are missing and `--args` was not given, the port passes `B`,
-which is the game's own way past those screens. The flight is the
-original 320x200 EGA picture. `--native` draws that picture in the same
-window; the rebuilt 3D world is the v1.05wp simulator, whose code
-addresses are not this game's. `--instant` and the mission options are
-v1.05wp as well.
+which is the game's own way past those screens.
+
+`--native`, `--stereo` and `--vr` work as for JetFighter II, and so do
+`--free-flight`, `--approach` and `--flight-time`; `--aircraft` takes the F-14
+(default), F-16 and F/A-18. There is no Instant Flight, and the missions follow the
+pilot's progress, so `--instant`, `--mission` and `--weapons` do not apply.
+[docs/jetfighter1.md](docs/jetfighter1.md) describes the differences inside.
 
 The game directory is only read. Files the game writes, such as
 `ROSTER.DAT`, go to `$XDG_STATE_HOME/jetfighter-port` (by default
@@ -101,6 +103,10 @@ The game's joystick setting is on for a pilot who never saved a different
 one. It can be switched in flight with `Esc`, `Enter`, JOYSTICK SETTINGS
 and is saved when leaving through EXIT TO DOS. No calibration is needed;
 the emulated stick matches the game's built-in range.
+
+JetFighter I comes with the joystick switched off. As long as the state directory
+has no `JFCON.DAT` other than the original, the port writes one there with its
+joystick calibrated and on. Delete it to get that back after a change in the game.
 
 ### Sound
 
@@ -134,8 +140,8 @@ window shows more to the sides, a high one more sky. The instruments keep their
 4:3 shape in the middle. So do menus and the map, which stay pictures.
 Unlike in the original, water fades into the haze like the land does.
 `--gles` uses OpenGL ES 2.0, `--stereo` draws both eyes side by side. The
-rebuilt world is the v1.05wp VGA simulator. Other builds show their own
-picture in that window.
+rebuilt worlds are those of v1.05wp in VGA and of JetFighter I. Other builds show
+their own picture in that window.
 
 `--vr` shows the same on a headset through OpenXR (SteamVR, Monado, WiVRn), with
 the panel in front of the seat and the head free to look around. `Ctrl`+`R`
@@ -168,6 +174,7 @@ polygons and lines, `src/gl_view.cpp` draws them. With
 with what the original code draws.
 It also makes eight flights, two of them in the dark, and checks that the native view holds
 everything the original drew.
+`-DJF1_GAME_DIR=DIR` does the same with seven flights of JetFighter I.
 
 ## Run in DOSBox-X
 

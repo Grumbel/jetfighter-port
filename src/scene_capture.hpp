@@ -23,8 +23,9 @@ struct Scene {
     bool valid = false; // false: a map, a menu or a briefing, no 3D view
     DrawList list;
     Vec3 right_to_left{1, 0, 0}, up{0, 1, 0}, forward{0, 0, 1};
-    // Tangents of half the picture's 320x176 pixels; zooming shrinks them.
+    // Tangents of half the picture's 320 pixels and rows; zooming shrinks them.
     double tan_side = 128.0 / 168, tan_up = 128.0 / 252;
+    int rows = 176; // of the original's picture, 180 in JetFighter I
     // Of the ground, towards palette color 6F. The original has it in bands of
     // color below the horizon; terrain on top of them, such as water, has none.
     std::vector<HazeBand> haze;
@@ -33,7 +34,7 @@ struct Scene {
     // Everything else over the world belongs to the head-up display, of which
     // Vga::Layer::glass_frame marks the frame.
     static constexpr int panel_top = 0x77;
-    std::array<std::array<int, 2>, 43> panel{};
+    std::array<std::array<int, 2>, 61> panel{};
     bool in_seat = false;   // looking ahead from the pilot's seat
     double height = 0;      // of the eye above the ground, in units
     std::uint16_t page = 0; // the display start address it was drawn for
@@ -59,7 +60,7 @@ struct Scene {
     } stats;
 };
 
-// Builds a scene for each picture of v1.05wp from the state of the simulator,
+// Builds a scene for each picture of v1.05wp or JetFighter I from the state of the simulator,
 // see WorldState. Watches the original renderer at work for the moment to do
 // so, for the camera, and for smoke, tracers and the like.
 class SceneCapture {

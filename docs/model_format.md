@@ -5,6 +5,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Models, map tiles and palette
 
+JetFighter I has an earlier form of the same; [jetfighter1.md](jetfighter1.md)
+lists the differences.
+
 How v1.05wp stores its 3D world. The engine is the one of F/A-18
 Interceptor, moved from the 68000 to the 8086: level of detail lists,
 packed vertices, draw streams with dividing planes and the 32×32 cell maps

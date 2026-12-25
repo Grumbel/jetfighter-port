@@ -3,6 +3,7 @@
 
 #include "scene_capture.hpp"
 #include "machine.hpp"
+#include "simulator.hpp"
 #include "world_state.hpp"
 #include <algorithm>
 #include <cmath>
@@ -10,19 +11,11 @@
 #include <unicorn/unicorn.h>
 
 // docs/model_format.md, "A running flight", describes the variables and code
-// addresses. All are for v1.05wp; the segments keep their distances wherever
-// DOS loads the program.
+// addresses. Comments give them for JetFighter II v1.05wp, Simulator has those
+// of the running program.
 
 namespace jf2 {
 namespace {
-
-// Segments relative to the simulator's variables at 7B7E.
-constexpr int vars = 0x7b7e;
-constexpr std::uint32_t at(int segment, unsigned offset) { // relative to vars
-    return std::uint32_t((segment - vars) * 16 + int(offset));
-}
-constexpr int renderer = 0x145c, frame_code = 0x3738, math = 0x289a, sky_code = 0x471f,
-              view = 0x4acf, data = 0x5538, raster = 0x6538, terrain = 0x6a31, stack = 0x7b79;
 
 using Row = std::array<double, 3>;
 using Rows = std::array<Row, 3>;
@@ -35,8 +28,7 @@ Vec3 transposed_times(const Rows &m, const Vec3 &v) {
     return vec(m[0]) * v.x + vec(m[1]) * v.y + vec(m[2]) * v.z;
 }
 
-constexpr unsigned aircraft_records = 0x310; // in the variables
-constexpr unsigned speck_part = 1;           // stands for the specks in Scene::parts
+constexpr unsigned speck_part = 1; // stands for the specks in Scene::parts
 
 // The scales the original puts into its view matrix, in 1/256.
 constexpr double scale_x = 168, scale_y = 252, scale_z = 128;
@@ -52,10 +44,25 @@ struct SceneCapture::Impl {
     const std::optional<int> &flight_time;
     const bool &head_turns;
     std::uint32_t base = 0; // the variables, 0: nothing is watched
+    // Of the running program, with its segments under short names.
+    const Simulator *sim = &Simulator::of(Game::jetfighter2);
+    int vars = 0, renderer = 0, view = 0, data = 0, raster = 0, terrain = 0, stack = 0;
+    void use(const Simulator &simulator) {
+        sim = &simulator;
+        vars = sim->vars;
+        renderer = sim->renderer;
+        view = sim->view;
+        data = sim->data;
+        raster = sim->raster;
+        terrain = sim->terrain;
+        stack = sim->stack;
+    }
+    unsigned low(unsigned offset) const { return sim->low(offset); }
+    bool first_game() const { return sim->game == Game::jetfighter1; }
     Scene next;
     // The game draws in turn to pages 0000, 4000 and 8000 and may be done with
     // the next picture while the one before is still on display.
-    std::array<Scene, 4> scenes;
+    std::array<Scene, 8> scenes; // by page
     std::uint64_t count = 0;
     Rows camera{}, precise{};
     std::array<double, 3> original_scale{1, 1, 1}; // of the view matrix
@@ -67,7 +74,9 @@ struct SceneCapture::Impl {
     std::vector<Scene::Part> drawn;          // by the original, if it is recorded
 
     // ---- memory --------------------------------------------------------
-    std::uint32_t address(int segment, unsigned offset) const { return base + at(segment, offset); }
+    std::uint32_t address(int segment, unsigned offset) const {
+        return base + std::uint32_t((segment - vars) * 16 + int(offset));
+    }
     std::vector<std::uint8_t> bytes(int segment, unsigned offset, std::size_t size) const {
         return machine.read(address(segment, offset), size);
     }
@@ -99,33 +108,39 @@ struct SceneCapture::Impl {
                     (this->*handler)();
             });
         };
-        on(math, 0x153d, &Impl::on_view_angles);
-        on(frame_code, 0x0652, &Impl::on_begin);
-        on(frame_code, 0x069c, &Impl::on_sky);
-        on(frame_code, 0x06a1, &Impl::on_sky_end);
-        on(renderer, 0x31ad, &Impl::on_terrain_end);
-        on(frame_code, 0x0726, &Impl::on_ground_end);
-        on(renderer, 0x3404, &Impl::on_solids);
-        on(renderer, 0x27b8, &Impl::on_terrain);
-        // Past the point where city buildings get their shapes.
-        on(renderer, 0x04a9, &Impl::on_solid);
-        on(renderer, 0x5184, &Impl::on_flat);
-        on(renderer, 0x1dd8, &Impl::on_speckles);
-        for (const unsigned drawn : {0x1f82u, 0x20a6u, 0x20b5u})
+        const auto &code = sim->code;
+        on(sim->math, code.view_angles, &Impl::on_view_angles);
+        on(sim->frame_code, code.begin, &Impl::on_begin);
+        on(sim->frame_code, code.sky, &Impl::on_sky);
+        on(sim->frame_code, code.sky_end, &Impl::on_sky_end);
+        if (code.stars) {
+            on(sim->frame_code, code.stars, &Impl::on_stars);
+            on(sim->frame_code, code.stars_end, &Impl::on_stars_end);
+        }
+        on(renderer, code.terrain_end, &Impl::on_terrain_end);
+        on(sim->frame_code, code.ground_end, &Impl::on_ground_end);
+        on(renderer, code.solids, &Impl::on_solids);
+        on(renderer, code.terrain, &Impl::on_terrain);
+        on(renderer, code.solid, &Impl::on_solid);
+        on(renderer, code.flat, &Impl::on_flat);
+        on(renderer, code.specks, &Impl::on_speckles);
+        for (const unsigned drawn : {code.speck_polygon, code.speck_small, code.speck_medium})
             on(renderer, drawn, &Impl::on_original_speckle);
-        on(renderer, 0x1f95, &Impl::on_object_end);
-        for (const unsigned end : {0x33d9u, 0x3638u, 0x3899u})
+        for (const unsigned end : code.object_ends)
             on(renderer, end, &Impl::on_object_end);
-        // Not 9F8B, which computes a place in the picture and draws nothing.
         for (const unsigned entry :
-             {0xad45u, 0xa09bu, 0xa1c1u, 0x9f90u, 0x9f96u, 0x9f9bu, 0x9fb4u, 0x9efau, 0x9e3du})
+             {code.polygon, code.lines[0], code.lines[1], code.scaled_point, code.large_point,
+              code.medium_point, code.small_point, code.disc, code.dot})
             on(renderer, entry, &Impl::on_primitive);
+        if (code.burst) {
+            on(sim->frame_code, code.burst_corner, &Impl::on_burst_corner);
+            on(sim->frame_code, code.burst, &Impl::on_burst);
+        }
         // The world is complete; head-up display and panel follow.
-        on(frame_code, 0x079d, &Impl::on_end);
-        on(frame_code, 0x07c3, &Impl::on_end);
-        on(frame_code, 0x07df, &Impl::on_end);
-        on(math, 0xa92f, &Impl::on_glass_frame);
-        on(math, 0xa92e, &Impl::on_glass_frame_end);
+        for (const unsigned end : code.ends)
+            on(sim->frame_code, end, &Impl::on_end);
+        on(sim->math, code.glass_frame, &Impl::on_glass_frame);
+        on(sim->math, code.glass_frame_end, &Impl::on_glass_frame_end);
     }
 
     // Before a flight's first picture; the game follows its clock from there.
@@ -134,8 +149,8 @@ struct SceneCapture::Impl {
             return;
         time_set = true;
         const auto seconds = std::uint32_t(*flight_time) * 60;
-        machine.poke16(address(vars, 0x2ff4), std::uint16_t(seconds));
-        machine.poke16(address(vars, 0x2ff6), std::uint16_t(seconds >> 16));
+        machine.poke16(address(vars, sim->time), std::uint16_t(seconds));
+        machine.poke16(address(vars, sim->time + 2), std::uint16_t(seconds >> 16));
     }
 
     // ---- camera --------------------------------------------------------
@@ -144,7 +159,7 @@ struct SceneCapture::Impl {
     void on_view_angles() {
         if (machine.cpu_register(UC_X86_REG_DI) != 0x12)
             return;
-        const auto value = [&](unsigned i) { return s16(vars, 0x2f20 + i) / 16384.0; };
+        const auto value = [&](unsigned i) { return s16(vars, sim->sines + i) / 16384.0; };
         const auto reg = [&](int id) { return std::int16_t(machine.cpu_register(id)) / 16384.0; };
         const double sp = value(0), cp = reg(UC_X86_REG_BP), sy = value(4), cy = value(6),
                      sr = reg(UC_X86_REG_AX), cr = reg(UC_X86_REG_DX);
@@ -184,14 +199,15 @@ struct SceneCapture::Impl {
         next.right_to_left = l;
         next.up = u;
         next.forward = f;
-        next.height = -s32(vars, 0x88) / 256.0;
+        next.height = -s32(vars, low(0x88)) / 256.0;
     }
 
     // docs/cockpit.md, "Order within a picture" and "Looking around".
     void read_panel() {
-        next.in_seat = !u8(vars, 0xaf) && s16(vars, 0x2f4a) == 0;
-        for (unsigned i = 0; i < next.panel.size(); ++i)
-            next.panel[i] = {s16(raster, 0x3b6 + 4 * i), s16(raster, 0x3b8 + 4 * i)};
+        next.in_seat = !u8(vars, low(0xaf)) && s16(vars, sim->panned) == 0;
+        next.panel.fill({0, 319});
+        for (unsigned i = 0; i < std::min<std::size_t>(sim->panel_rows, next.panel.size()); ++i)
+            next.panel[i] = {s16(raster, sim->panel + 4 * i), s16(raster, sim->panel + 4 * i + 2)};
     }
 
     // The model has a canopy and the pilot's helmet, a ball, around the eye.
@@ -230,11 +246,15 @@ struct SceneCapture::Impl {
         if (record_original)
             match_original();
         next.number = ++count;
-        next.page = u16(raster, 0x30dc);
+        next.page = u16(raster, sim->page);
+        next.rows = sim->rows;
         read_panel();
-        std::swap(scenes[next.page >> 14], next);
+        // JetFighter II has its pages 4000 apart, JetFighter I 2000.
+        std::swap(scenes[next.page >> 13], next);
     }
     // The lines around the head-up display, in between its symbols.
+    void on_stars() { in_sky = drawing; }
+    void on_stars_end() { in_sky = false; }
     void on_glass_frame() { machine.vga().drawing(Vga::Layer::glass_frame); }
     void on_glass_frame_end() { machine.vga().drawing(Vga::Layer::other); }
     void add(Primitive::Kind kind, unsigned color, std::span<const Vec3> vertices,
@@ -281,9 +301,9 @@ struct SceneCapture::Impl {
         const bool graded = u8(stack, sky ? 0x445a : 0x445b);
         const unsigned first = sky ? 0x40 : 0x60;
         const double scale = u16(view, sky ? 0x368 : 0x36a) / 256.0, sign = sky ? 1 : -1;
-        const double horizon = s16(vars, 0x88) / 4.0;
+        const double horizon = s16(vars, low(0x88)) / 4.0;
         constexpr double top = 40; // up to here rings, then a lid
-        const unsigned table = u16(sky_code, sky ? 0x11ad : 0x11a2);
+        const unsigned table = u16(sim->sky_code, sky ? 0x11ad : 0x11a2);
         double previous = sign * top;
         const auto fill = [&](double edge, unsigned color) {
             if (previous == sign * top)
@@ -294,10 +314,10 @@ struct SceneCapture::Impl {
         if (!graded || table < 0xa00 || table > 0xc00)
             return fill(horizon / 8192, first + (sky ? 0x15 : 5));
         for (unsigned i = 0; i < 16; ++i) {
-            const int elevation = s16(sky_code, table + 4 * i);
+            const int elevation = s16(sim->sky_code, table + 4 * i);
             if (elevation < 0)
                 break;
-            const unsigned color = u16(sky_code, table + 4 * i + 2) & 0xff;
+            const unsigned color = u16(sim->sky_code, table + 4 * i + 2) & 0xff;
             // 65 is the bare ground, 6F the horizon, evenly mixed between.
             if (!sky)
                 next.haze.push_back({previous, std::clamp((int(color) - 5) / 10.0, 0.0, 1.0)});
@@ -311,11 +331,10 @@ struct SceneCapture::Impl {
                           double(s16(segment, offset + 4))});
     }
     // 471F:1B42: sun and moon are balls of a size in pixels.
-    void body(unsigned offset, unsigned color, int size) {
-        const double grown = std::max<double>(u16(sky_code, 0xa72), 0xb000) / 65536;
-        const Vec3 center = sky_vector(sky_code, offset) * sky_distance;
+    void body(unsigned offset, unsigned color, double size) {
+        const Vec3 center = sky_vector(sim->sky_code, offset) * sky_distance;
         Vec3 side = next.right_to_left, up = next.up;
-        double radius = size * grown / 160 * sky_distance;
+        double radius = size / 160 * sky_distance;
         if (head_turns) {
             // The lenses of a headset undo the perspective, so there it is a
             // circle in the sky, facing the eye, whatever the game's camera does.
@@ -350,20 +369,62 @@ struct SceneCapture::Impl {
             return;
         in_sky = false;
         // The map has no sky and is left to the original picture.
-        next.valid = !u8(vars, 0xb5);
-        bands(true);
-        if (u8(stack, 0x2c8a) == 0 && u8(view, 0xb88))
+        next.valid = !u8(vars, low(0xb5));
+        if (first_game())
+            plain_sky();
+        else
+            bands(true);
+        if (u8(stack, sim->night_sky) == 0 && u8(view, sim->sky_visible))
             for (unsigned i = 0; i < 200; ++i) {
-                const unsigned star = 0x8e06 + 6 * i;
+                const unsigned star = sim->stars + 6 * i;
                 if (!s16(view, star) && !s16(view, star + 2) && !s16(view, star + 4))
                     break;
                 const Vec3 v[] = {sky_vector(view, star) * sky_distance};
                 add(Primitive::point, 3, v);
             }
-        body(0x1966, 0x30, 0xf);
-        body(0x1972, 0x8f, 0xb);
         next.haze.clear();
+        if (first_game()) {
+            sun_or_moon();
+            plain_ground();
+            return;
+        }
+        const double grown = std::max<double>(u16(sim->sky_code, 0xa72), 0xb000) / 65536;
+        body(0x1966, 0x30, 0xf * grown);
+        body(0x1972, 0x8f, 0xb * grown);
         bands(false);
+    }
+
+    // JetFighter I, 12A6:9343: one color each for sky and ground, that of the sky
+    // by the time of day.
+    void plain_sky() {
+        const double horizon = s16(vars, low(0x88)) / 4.0 / 8192;
+        lid(40, u8(stack, sim->night_sky));
+        ring(horizon, 40, u8(stack, sim->night_sky));
+    }
+    void plain_ground() {
+        const double horizon = s16(vars, low(0x88)) / 4.0 / 8192;
+        const unsigned color = u8(stack, sim->night_sky + 2);
+        lid(-40, color);
+        ring(-40, horizon, color);
+    }
+    // 12A6:9A23: the sun, or the moon with a piece in the color of the sky. Each
+    // time of the day has two directions, for the two parts.
+    void sun_or_moon() {
+        constexpr unsigned directions = 0x992a;
+        const auto [place, moon] = [&]() -> std::pair<unsigned, bool> {
+            const std::uint32_t time = seconds();
+            constexpr std::uint32_t hour = 3600;
+            return time < 2 * hour              ? std::pair{2u, true}
+                   : time < 6 * hour            ? std::pair{3u, true}
+                   : time < 6 * hour + hour / 2 ? std::pair{0u, false}
+                   : time < 65536               ? std::pair{1u, false}
+                   : time < 21 * hour           ? std::pair{3u, false}
+                   : time < 22 * hour           ? std::pair{0u, true}
+                                                : std::pair{1u, true};
+        }();
+        body(directions + 12 * place, moon ? 15 : 14, 8);
+        if (moon)
+            body(directions + 12 * place + 6, u8(stack, sim->night_sky), 9);
     }
 
     // ---- the world -----------------------------------------------------
@@ -371,7 +432,7 @@ struct SceneCapture::Impl {
     void on_ground_end() {
         if (!drawing || world)
             return;
-        world.emplace(machine.read(0, 0xa0000), base);
+        world.emplace(machine.read(0, 0xa0000), base, *sim);
         world->aircraft_around_seat = head_turns;
         for (const auto &polygon : world->terrain()) {
             const std::size_t first = next.list.primitives.size();
@@ -411,6 +472,7 @@ struct SceneCapture::Impl {
         model.base = how.base;
         model.file_base = how.file_base;
         model.lods = {{0, how.header, how.stream}};
+        model.game = sim->game;
 
         const unsigned record = how.record;
         Vec3 position = object.position;
@@ -425,40 +487,45 @@ struct SceneCapture::Impl {
                     times(turn, how.seat * -std::ldexp(1.0, -(segment.u8(how.header + 6) & 15)));
         }
 
-        const auto window_lights = segment.u16(0x1136) < 0xd000
+        const bool lit = !first_game(); // JetFighter I knows no light
+        const auto window_lights = lit && segment.u16(0x1136) < 0xd000
                                        ? bytes(renderer, 0x8b7c, window_lights_size)
                                        : std::vector<std::uint8_t>{};
         ModelView look;
         look.eye = transposed_times(turn, position * -1);
         look.detail_distance = how.detail_distance;
-        look.sunlight =
-            transposed_times(turn, {double(segment.s16(0x1128)), double(segment.s16(0x1126)),
-                                    double(segment.s16(0x1124))});
-        // The moon lights but throws no shadows (6CF5).
-        const Vec3 shadow{double(segment.s16(0x1134)), double(segment.s16(0x1132)),
-                          double(segment.s16(0x1130))};
-        if (segment.u16(0x1128) == segment.u16(0x112e))
-            look.shadow = transposed_times(turn, shadow);
+        Vec3 shadow{0, -1, 0}; // straight below
+        if (lit) {
+            look.sunlight =
+                transposed_times(turn, {double(segment.s16(0x1128)), double(segment.s16(0x1126)),
+                                        double(segment.s16(0x1124))});
+            // The moon lights but throws no shadows (6CF5).
+            shadow = {double(segment.s16(0x1134)), double(segment.s16(0x1132)),
+                      double(segment.s16(0x1130))};
+            if (segment.u16(0x1128) == segment.u16(0x112e))
+                look.shadow = transposed_times(turn, shadow);
+            look.brightness = segment.u16(0x1136);
+            look.window_lights = window_lights;
+            look.night = lights_on();
+        }
         if (turns && throws_shadow(record)) {
             look.aircraft_shadow = transposed_times(turn, shadow);
             look.up = transposed_times(turn, {0, 1, 0});
-            look.altitude = std::max(0.0, position.y + next.height);
+            look.altitude =
+                std::max(0.0, position.y + next.height - shadow_level(record).value_or(0));
         }
-        look.night = lights_on();
-        look.brightness = segment.u16(0x1136);
-        look.window_lights = window_lights;
         look.place_x = how.place_x;
         look.place_z = how.place_z;
         const unsigned gear = u8(vars, record + 0x7c) | how.gear_bits;
         look.gear = gear & 15;
         look.gear_angle = std::min((gear & 0x70) << 6, 0x1c20u) / 80.0;
-        look.sweep_angle = s16(vars, 0x2bdc) / 80.0;
-        look.hook_angle = std::min((u8(vars, 0x2d7e) & 0x7f) * 1024u, 0xe10u) / 80.0;
+        look.sweep_angle = s16(vars, sim->sweep) / 80.0;
+        look.hook_angle = std::min((u8(vars, sim->hook) & 0x7f) * 1024u, 0xe10u) / 80.0;
         look.canopy_closed = (gear & 0x70) < 0x60;
         look.engine_out = u8(vars, record + 2) & 8;
-        look.outside = u8(vars, 0xaf);
-        look.frame = u16(stack, 0x2c86);
-        const int age = s16(vars, 0x2510 + (object.number << 5) + 4) >> 2;
+        look.outside = u8(vars, low(0xaf));
+        look.frame = sim->animation ? u16(stack, sim->animation) : 0;
+        const int age = s16(vars, sim->small_records + (object.number << 5) + 4) >> 2;
         look.age = age < 0 ? 0xff : age; // 574C: burnt out
 
         DrawList &list = next.list;
@@ -472,7 +539,7 @@ struct SceneCapture::Impl {
         if (how.from_seat && head_turns)
             clear_view_ahead(begin, times(turn, {0, 0, 1}));
         // 03A0: distance bleaches colors by up to four steps.
-        if (segment.u8(0x10da) & 0x10) {
+        if (lit && segment.u8(0x10da) & 0x10) {
             const unsigned haze = std::min(unsigned(how.detail_distance) >> 9, 4u);
             for (std::size_t i = begin; i < list.primitives.size(); ++i)
                 list.primitives[i].color = std::uint8_t(list.primitives[i].color + haze);
@@ -534,7 +601,7 @@ struct SceneCapture::Impl {
                              (word(2 * i + 1) + origin(0x1679, 0x162a)) * unit});
             position = middle(v);
         }
-        begin_original(Source::terrain, 0, 0, u8(terrain, 0xb2), position);
+        begin_original(Source::terrain, 0, 0, u8(terrain, low(0xb2)), position);
     }
     void on_solid() { on_object(false, u16(data, 0x0216), u16(data, 0x0218)); }
     void on_flat() {
@@ -547,13 +614,14 @@ struct SceneCapture::Impl {
         if (record_original) {
             const double scale = std::ldexp(1.0, u8(data, 0x21e) & 15);
             const auto wide = [&](unsigned o) { return s32(data, o) / 256.0; };
-            position = {wide(0x84) + wide(0x206) * scale, wide(0x88) + wide(0x20a) * scale,
-                        wide(0x8c) + wide(0x20e) * scale};
+            position = {wide(low(0x84)) + wide(0x206) * scale,
+                        wide(low(0x88)) + wide(0x20a) * scale,
+                        wide(low(0x8c)) + wide(0x20e) * scale};
             if (flat)
-                position = {s16(data, 0x96) + s16(data, 0x200) * scale, wide(0x88),
-                            s16(data, 0x98) + s16(data, 0x204) * scale};
+                position = {s16(data, low(0x96)) + s16(data, 0x200) * scale, wide(low(0x88)),
+                            s16(data, low(0x98)) + s16(data, 0x204) * scale};
         }
-        begin_original(Source::object, u16(data, 0x1066), stream, header, position);
+        begin_original(Source::object, u16(data, sim->base), stream, header, position);
         if (record_original)
             drawn.back().distance = 16 * std::ldexp(double(u16(data, 0x21c)), u8(data, 0x21e) & 15);
     }
@@ -605,20 +673,34 @@ struct SceneCapture::Impl {
     }
     // 60E0-61BB: whether an aircraft or weapon shows its shadow. The distances
     // depend on the detail setting.
+    // The level an aircraft's shadow falls on (60E5): the ground, or the deck of the
+    // carrier while it is above that.
+    std::optional<double> shadow_level(unsigned record) const {
+        const unsigned place = u8(vars, record + 4) & 0xc0;
+        if (place == 0xc0)
+            return s16(vars, record + 0x4e);
+        return place ? std::nullopt : std::optional(0.0);
+    }
     bool throws_shadow(unsigned record) const {
-        if (u8(vars, record + 4) & 0xc0 || next.height > 4096)
+        const auto level = shadow_level(record);
+        const double height = next.height - level.value_or(0);
+        if (!level || height < 0 || height > 4096)
             return false;
-        const unsigned detail = u8(data, 0xb1);
-        if (u8(data, 0xaf) || detail >= 3)
+        const unsigned detail = u8(data, low(0xb1));
+        if (u8(data, low(0xaf)) || detail >= 3)
             return true;
-        if (record == aircraft_records + u16(data, 0x9e)) // the player's own, from its seat
-            return detail && next.height <= 32;
-        return u8(vars, record + 0x62) == 0x30 || next.height <= 256 || u8(vars, record) & 4 ||
-               (detail > 1 && next.height <= 2560);
+        // The player's own, from its seat.
+        if (record == sim->aircraft_records + u16(data, low(0x9e)))
+            return detail && height <= 32;
+        const unsigned type = u8(vars, record + 0x62);
+        const bool large = first_game() ? type == 0x14 : bool(u8(vars, record) & 4);
+        return type == 0x30 || height <= 256 || large || (detail > 1 && height <= 2560);
+    }
+    std::uint32_t seconds() const { // of the day
+        return u16(vars, sim->time) | std::uint32_t(u16(vars, sim->time + 2)) << 16;
     }
     bool lights_on() const { // 22:00 to 6:00
-        const std::uint32_t time = u16(vars, 0x2ff4) | std::uint32_t(u16(vars, 0x2ff6)) << 16;
-        return time >= 79200 || time < 21600;
+        return seconds() >= 79200 || seconds() < 21600;
     }
 
     // ---- specks on the ground, 145C:1D12 -------------------------------
@@ -635,13 +717,13 @@ struct SceneCapture::Impl {
         const auto corner = [&](unsigned whole, unsigned exact) {
             return s16(view, whole) + (u16(vars, exact + 2) & 0xff) / 256.0;
         };
-        const double x = corner(0x468, 0x84), z = corner(0x470, 0x8c);
+        const double x = corner(0x468, low(0x84)), z = corner(0x470, low(0x8c));
         const unsigned table = machine.cpu_register(UC_X86_REG_BX) & 0xffff;
-        const unsigned count = u8(view, 0x8dc8), reach = u8(view, 0x8dca);
+        const unsigned count = u8(view, sim->speck_count), reach = u8(view, sim->speck_reach);
         // Close to the ground the shapes are kept in 1/8 unit.
-        const bool close = u8(view, 0x8dc9);
+        const bool close = u8(view, sim->speck_close);
         const auto entries = bytes(view, table, 6 * count);
-        const auto shapes = bytes(view, 0x96be, 6 * 12);
+        const auto shapes = bytes(view, sim->speck_shapes, 6 * 12);
         const auto word = [](const std::vector<std::uint8_t> &b, std::size_t i) {
             return int(std::int16_t(b[i] | b[i + 1] << 8));
         };
@@ -686,9 +768,9 @@ struct SceneCapture::Impl {
                     at.x < v[a].x + (v[b].x - v[a].x) * (at.z - v[a].z) / (v[b].z - v[a].z))
                     inside = !inside;
             if (inside)
-                return p.color == 0x9f ? 0x24 : 0xba;
+                return first_game() ? (p.color & 1 ? 3 : 0) : p.color == 0x9f ? 0x24 : 0xba;
         }
-        return 0xba;
+        return first_game() ? 0 : 0xba;
     }
     // For comparison: the pixels the original chose.
     void on_original_speckle() {
@@ -701,13 +783,14 @@ struct SceneCapture::Impl {
         if (determinant == 0)
             return;
         const auto pixel = [&](double column, double row) {
-            const double x = (159.5 - column) / 160, y = (87.5 - row) / 88;
+            const double middle = sim->rows / 2.0;
+            const double x = (159.5 - column) / 160, y = (middle - 0.5 - row) / middle;
             return (cross(b, c) * x + cross(c, a) * y + cross(a, b)) * (1000 / determinant);
         };
-        const unsigned color = u8(view, 0xb2);
+        const unsigned color = u8(view, low(0xb2));
         const unsigned entry = std::uint32_t(machine.cpu_register(UC_X86_REG_CS)) * 16 +
                                machine.cpu_register(UC_X86_REG_IP) - address(renderer, 0);
-        if (entry == 0x1f82) {
+        if (entry == sim->code.speck_polygon) {
             std::array<Vec3, 3> v;
             for (unsigned i = 0; i < 3; ++i)
                 v[i] = pixel(s16(view, 0x29a + 4 * i), s16(view, 0x29c + 4 * i));
@@ -716,11 +799,49 @@ struct SceneCapture::Impl {
             const Vec3 v[] = {pixel(double(machine.cpu_register(UC_X86_REG_AX) & 0xffff),
                                     double(machine.cpu_register(UC_X86_REG_BX) & 0xffff))};
             add(next.original, Primitive::point, color, v,
-                entry == 0x20b5 ? medium_dot : small_dot);
+                entry == sim->code.speck_medium ? medium_dot : small_dot);
         }
     }
 
     // ---- everything else, 145C:9E3D-AD45 -------------------------------
+    // JetFighter I's smoke, chaff and explosions, 3CF3:9C61. It puts them into the
+    // picture itself: a line, a triangle or a ball from corners in view space, of
+    // which only their places in the picture are left when it draws.
+    std::vector<Vec3> burst;
+    std::uint32_t frame_variable(unsigned below) const {
+        return std::uint32_t(machine.cpu_register(UC_X86_REG_SS)) * 16 +
+               ((machine.cpu_register(UC_X86_REG_BP) - below) & 0xffff);
+    }
+    void on_burst_corner() {
+        if ((machine.cpu_register(UC_X86_REG_DI) & 0xffff) == 0x29a)
+            burst.clear();
+        if (!drawing || burst.size() >= 3)
+            return;
+        const auto reg = [&](int id) { return double(std::int16_t(machine.cpu_register(id))); };
+        // Shifted twice to fit into 16 bits.
+        const double scale = std::ldexp(1.0, 2 * (machine.read(frame_variable(0x22), 1)[0] & 15));
+        burst.push_back(transposed_times(camera, {reg(UC_X86_REG_DX) / original_scale[0],
+                                                  reg(UC_X86_REG_CX) / original_scale[1],
+                                                  reg(UC_X86_REG_AX) / original_scale[2]}) *
+                        scale);
+    }
+    void on_burst() {
+        if (!drawing || burst.empty())
+            return;
+        const unsigned kind = machine.read(frame_variable(0x38), 1)[0], color = u8(data, low(0xb2));
+        ++next.stats.other;
+        if (kind == 3) {
+            const auto radius = machine.read(frame_variable(0x46), 2);
+            const double depth = length(burst[0]) > 0 ? dot(burst[0], next.forward) : 0;
+            add(Primitive::disc, color, std::span(burst).first(1),
+                (radius[0] | radius[1] << 8) * std::max(depth, 0.0) * next.tan_side / 160);
+        } else if (kind == 0 && burst.size() >= 2)
+            add(Primitive::line, color, std::span(burst).first(2));
+        else if (burst.size() == 3)
+            add(Primitive::polygon, color, burst);
+        burst.clear();
+    }
+
     // Smoke, tracers and the like have no list of their own. They arrive
     // here transformed to the original's view, from where they can be turned
     // back. How far away they are is lost when the game has enlarged them.
@@ -738,10 +859,12 @@ struct SceneCapture::Impl {
         const auto stored = [&](unsigned o) {
             return back(s16(ds, o), s16(ds, o + 2), s16(ds, o + 4));
         };
-        const unsigned color = u8(ds, 0xb2) + u8(raster, 0x316c);
+        const auto &code = sim->code;
+        const unsigned color = u8(ds, low(0xb2)) +
+                               (sim->color_shift < 0 ? 0u : u8(raster, unsigned(sim->color_shift)));
         DrawList &list = source == Source::other ? next.list : next.original;
         next.stats.other += source == Source::other;
-        if (entry == 0xad45) {
+        if (entry == code.polygon) {
             const int number = s16(ds, 0x41a);
             if (number < 3 || number > 40)
                 return;
@@ -749,7 +872,7 @@ struct SceneCapture::Impl {
             for (int i = 0; i < number; ++i)
                 v.push_back(stored(unsigned(0x41c + 6 * i)));
             add(list, Primitive::polygon, color, v, 1);
-        } else if (entry == 0xa09b || entry == 0xa1c1) {
+        } else if (entry == code.lines[0] || entry == code.lines[1]) {
             const Vec3 v[] = {stored(0x282), stored(0x288)};
             add(list, Primitive::line, color, v, 1);
         } else {
@@ -759,14 +882,14 @@ struct SceneCapture::Impl {
             if (z <= 0)
                 return;
             // 9EFA has the radius in pixels in DI.
-            if (entry == 0x9efa)
+            if (entry == code.disc)
                 add(list, Primitive::disc, color, v,
                     reg(UC_X86_REG_DI) * z / original_scale[0] / 160);
             else
                 add(list, Primitive::point, color, v,
-                    entry == 0x9f96   ? large_dot
-                    : entry == 0x9f9b ? medium_dot
-                                      : small_dot);
+                    entry == code.large_point    ? large_dot
+                    : entry == code.medium_point ? medium_dot
+                                                 : small_dot);
         }
     }
 };
@@ -791,15 +914,16 @@ void SceneCapture::update() {
     s.base = s.machine.simulator_data();
     if (!s.base)
         return;
+    s.use(Simulator::of(s.machine.game()));
     // Only this build has the renderer at these places.
-    const auto code = s.bytes(renderer, 0x0470, 4);
-    if (code == std::vector<std::uint8_t>{0x25, 0xff, 0x1f, 0x8b})
+    const auto code = s.bytes(s.renderer, s.sim->signature_at, s.sim->signature.size());
+    if (std::ranges::equal(code, s.sim->signature))
         s.install();
 }
 
 const Scene *SceneCapture::shown() const {
     const Impl &s = *impl_;
-    if (!s.base || s.machine.vga().mode() != 0x13)
+    if (!s.base || s.machine.vga().mode() != s.sim->video_mode)
         return nullptr;
     const auto start = s.machine.vga().start_address();
     for (const Scene &scene : s.scenes)

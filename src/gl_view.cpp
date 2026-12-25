@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -254,7 +255,30 @@ void GlView::add(unsigned mode, std::span<const Vertex> vertices) {
     batches_.back().count += int(vertices.size());
 }
 
-void GlView::upload(const DrawList &list, bool wireframe) {
+// The ends of the line that is all to be seen of a polygon from its plane.
+static std::optional<std::pair<Vec3, Vec3>> edge_on(std::span<const Vec3> v, const Vec3 &eye) {
+    constexpr double pixel = 0.001; // about one in a window of usual size
+    const Vec3 normal = cross(v[1] - v[0], v[2] - v[0]);
+    const double size = length(normal);
+    if (size == 0)
+        return {};
+    const double height = std::abs(dot(v[0] - eye, normal)) / size;
+    for (const Vec3 &corner : v)
+        if (height >= pixel * length(corner - eye))
+            return {};
+    std::pair<Vec3, Vec3> ends{v[0], v[1]};
+    double widest = 2;
+    for (std::size_t i = 0; i < v.size(); ++i)
+        for (std::size_t j = i + 1; j < v.size(); ++j)
+            if (const double cosine = dot(normalize(v[i] - eye), normalize(v[j] - eye));
+                cosine < widest) {
+                widest = cosine;
+                ends = {v[i], v[j]};
+            }
+    return ends;
+}
+
+void GlView::upload(const DrawList &list, bool wireframe, const Vec3 *eye) {
     vertices_.clear();
     batches_.clear();
     std::uint32_t order = 0;
@@ -289,11 +313,16 @@ void GlView::upload(const DrawList &list, bool wireframe) {
                     const Vertex a[] = {vertex(v[0]), vertex(v[i - 1]), vertex(v[i])};
                     add(GL_TRIANGLES, a);
                 }
+            if (const auto ends = eye && !wireframe && p.count >= 3 ? edge_on({v, p.count}, *eye)
+                                                                    : std::nullopt) {
+                const Vertex a[] = {vertex(ends->first), vertex(ends->second)};
+                add(GL_LINES, a);
+            }
             break;
         case Primitive::disc: {
-            // Without the eye's direction here, three crossed octagons stand
-            // in for a ball.
-            constexpr unsigned corners = 12;
+            // Without the eye's direction here, three crossed circles stand in
+            // for a ball. Smoke can fill the picture, so they need many corners.
+            constexpr unsigned corners = 40;
             for (unsigned plane = 0; plane < 3; ++plane) {
                 Vec3 rim[corners];
                 for (unsigned i = 0; i < corners; ++i) {

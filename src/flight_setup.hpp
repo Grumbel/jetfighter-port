@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "simulator.hpp"
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -52,10 +53,14 @@ std::vector<std::uint8_t> hand_over(const FlightSetup &setup, std::span<const st
 // fit the hour on the clock.
 constexpr std::uint8_t start_mark(int hour) { return std::uint8_t(0x42 + hour); }
 
+// JetFighter I has the first three aircraft and the same airports, but its
+// missions follow the pilot's progress.
+constexpr unsigned first_game_aircraft = 3;
+
 // Goes through the simulator's own menu or briefing until the flight begins.
 class FlightStarter {
   public:
-    explicit FlightStarter(const FlightSetup &setup);
+    explicit FlightStarter(const FlightSetup &setup, Game game = Game::jetfighter2);
     // To be called for each frame. False once the flight has begun.
     bool update(Machine &machine);
 
@@ -64,10 +69,13 @@ class FlightStarter {
         std::uint16_t key;
         unsigned wait_ms; // after it
     };
+    bool menu_ready(Machine &machine);
+    void press(Machine &machine, Step step);
+    Game game_;
     std::vector<Step> steps_;
     std::size_t next_ = 0;
     std::optional<std::uint16_t> held_;
-    std::optional<std::uint64_t> due_; // us
+    std::optional<std::uint64_t> due_, menu_since_; // us
     std::uint64_t released_ = 0, flying_since_ = 0;
     bool done_ = false;
 };

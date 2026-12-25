@@ -6,6 +6,7 @@
 #include "keyboard.hpp"
 #include "opl.hpp"
 #include "pit.hpp"
+#include "simulator.hpp"
 #include "vga.hpp"
 #include <array>
 #include <cstdint>
@@ -28,6 +29,9 @@ namespace jf2 {
 struct Joystick {
     double x = 0, y = 0; // -1..1
     bool buttons[2]{};
+    // Reads of port 201h while an axis is in the middle, and how many more or
+    // fewer at its limits: the range that JetFighter II assumes before calibration.
+    static constexpr unsigned center = 300, reach = 150;
 };
 
 // What the player is looking at, as far as input is concerned.
@@ -100,6 +104,7 @@ class Machine {
     // For looking into the simulator while it runs. The address of its data
     // segment is 0 while it does not.
     std::uint32_t simulator_data() const { return simulator_data_; }
+    Game game() const { return game_; } // which simulator it is
     // Calls back just before the instruction at a linear address runs. Not
     // to be used from within a callback.
     void watch(std::uint32_t address, std::function<void()> callback);
@@ -140,6 +145,7 @@ class Machine {
     template <class F> void guarded(F &&function);
     void install_rom();
     void prepare_simulator();
+    void prepare_first_simulator();
 
     // Flags seen by the caller of a host service live in its INT frame.
     void frame_flag(std::uint16_t flag, bool value);
@@ -231,6 +237,7 @@ class Machine {
     std::uint64_t keyboard_next_ = 0;
     unsigned joystick_reads_ = 1000;   // since the axes were triggered
     std::uint32_t simulator_data_ = 0; // address of its data segment, while it runs
+    Game game_ = Game::jetfighter2;
     double nudge_x_ = 0, nudge_y_ = 0; // less than a pixel so far
     bool extended_ = false;
     std::vector<std::int16_t> speaker_;

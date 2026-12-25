@@ -145,8 +145,27 @@ std::vector<std::uint8_t> hand_over(const FlightSetup &setup,
     return data;
 }
 
-FlightStarter::FlightStarter(const FlightSetup &setup) {
+FlightStarter::FlightStarter(const FlightSetup &setup, Game game) : game_(game) {
     constexpr std::uint16_t enter = 0x1c, up = 0xe048, down = 0xe050, a = 0x1e, k = 0x25, l = 0x26;
+    if (game == Game::jetfighter1) {
+        // PRACTICE, FREE FLIGHT, and then a page with a line for the aircraft, two
+        // below it for a takeoff and three below it for a landing.
+        steps_ = {{0xe04d, 400}, {enter, 600}, {enter, 600}};
+        const auto lines_down = [&](unsigned count) {
+            for (unsigned i = 0; i < count; ++i)
+                steps_.push_back({down, 250});
+        };
+        if (setup.aircraft) { // The F-14 is chosen already.
+            steps_.push_back({enter, 600});
+            lines_down(setup.aircraft);
+            steps_.push_back({enter, 1200}); // This list closes by itself.
+        }
+        lines_down(setup.landing ? 3 : 2);
+        steps_.push_back({enter, 600});
+        lines_down(setup.airport);
+        steps_.push_back({enter, 800});
+        return;
+    }
     if (setup.kind == FlightSetup::mission)
         steps_.push_back({enter, 800}); // ends the briefing
     if (setup.kind == FlightSetup::free_flight) {
@@ -162,6 +181,30 @@ FlightStarter::FlightStarter(const FlightSetup &setup) {
             steps_.push_back({down, 200});
         steps_.push_back({enter, 800});
     }
+}
+
+void FlightStarter::press(Machine &machine, Step step) {
+    machine.key(step.key, true);
+    held_ = step.key;
+    released_ = machine.now_us() + 80000;
+    due_ = machine.now_us() + std::max(step.wait_ms, 100u) * 1000;
+}
+
+// JetFighter I first shows the pilot. For one with missions flown it then waits
+// for a key, of which Escape leads to the menu.
+bool FlightStarter::menu_ready(Machine &machine) {
+    if (game_ != Game::jetfighter1 || next_ > 0)
+        return true;
+    const auto now = machine.now_us();
+    if (machine.read(machine.simulator_data() + Simulator::of(game_).menu_shown, 1)[0]) {
+        if (!menu_since_)
+            menu_since_ = now;
+        return now - *menu_since_ >= 700000; // It takes a moment to come up.
+    }
+    menu_since_.reset();
+    if (now >= *due_ + 7000000)
+        press(machine, {0x01, 1000});
+    return false;
 }
 
 bool FlightStarter::update(Machine &machine) {
@@ -185,19 +228,16 @@ bool FlightStarter::update(Machine &machine) {
         done_ = true;
         return false;
     }
-    if (now < *due_)
+    if (now < *due_ || !menu_ready(machine))
         return true;
     // Enter also ends the zoom into the map, but in flight it would select a
-    // weapon.
-    Step step{0x1c, 1500};
+    // weapon. In JetFighter I Space shortens the zoom.
+    Step step{std::uint16_t(game_ == Game::jetfighter1 ? 0x39 : 0x1c), 1500};
     if (next_ < steps_.size())
         step = steps_[next_++];
     else if (flight || steps_.empty())
         return true;
-    machine.key(step.key, true);
-    held_ = step.key;
-    released_ = now + 80000;
-    due_ = now + std::max(step.wait_ms, 100u) * 1000;
+    press(machine, step);
     return true;
 }
 

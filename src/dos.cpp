@@ -696,6 +696,8 @@ void Machine::dos_call(unsigned function) {
         reg(UC_X86_REG_AX, std::uint16_t(new_handle(drive_.open(name, al), name, al & 7)));
         if (program_.ends_with("DATA.EXE") && Drive::normalize(name) == "JF2Z.DAT")
             prepare_simulator();
+        else if (Drive::normalize(name) == "JFCON.DAT")
+            prepare_first_simulator();
         success();
         break;
     }

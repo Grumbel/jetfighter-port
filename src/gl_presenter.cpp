@@ -24,7 +24,7 @@ namespace {
 struct Rectangle {
     int x = 0, y = 0, width = 0, height = 0;
 };
-constexpr double view_rows = 176, picture_rows = 200;
+constexpr double picture_rows = 200;
 // The panel and the status bar of the outside views begin below this row.
 constexpr int panel_row = Scene::panel_top;
 // The status bar has a frame, inside of which its color begins.
@@ -33,7 +33,9 @@ constexpr double eye_distance = 0.064; // metres, without a headset
 
 // On a headset, in metres. The panel has the size at which it covers the same
 // part of the view as in the original, whose picture has these tangents.
-constexpr double tan_side = 128.0 / 168, tan_row = 128.0 / 252 / 88;
+constexpr double tan_side = 128.0 / 168;
+// Of a row of the picture, whose view has its middle at half of its rows.
+double row_tangent(const Scene &scene) { return 128.0 / 252 / (scene.rows / 2.0); }
 constexpr double panel_distance = 0.7, tub_behind = 0.6;
 constexpr double screen_distance = 2, screen_width = 2.2;
 
@@ -83,7 +85,7 @@ struct Frame {
             glass_frame[i] = layers[i] == Vga::Layer::glass_frame;
         }
         for (unsigned i = 0; i < 256; ++i) {
-            const auto c = machine.vga().dac(std::uint8_t(i));
+            const auto c = machine.vga().dac(std::uint8_t(machine.vga().dac_index(i)));
             for (unsigned k = 0; k < 3; ++k)
                 palette[i][k] = std::uint8_t(c[k] << 2 | c[k] >> 4);
         }
@@ -140,7 +142,8 @@ struct GlPresenter::Impl {
     void upload(const Frame &frame) {
         view->palette(frame.palette);
         view->haze(frame.palette[0x6f], frame.scene->haze);
-        view->upload(frame.scene->list, false);
+        constexpr Vec3 eye{}; // of the scene, whose list counts from it
+        view->upload(frame.scene->list, false, &eye);
     }
 
     // False if the headset takes no picture now.
@@ -189,6 +192,7 @@ struct GlPresenter::Impl {
             const auto to_world = [&](const Vec3 &v) {
                 return scene->right_to_left * v.x + scene->up * v.y + scene->forward * v.z;
             };
+            const double tan_row = row_tangent(*scene), middle_row = scene->rows / 2.0;
             GlView::Options look;
             look.point_scale = float(std::sqrt(eye.width / (eye.right - eye.left) * tan_side / 160 *
                                                eye.height / (eye.up_tangent - eye.down) * tan_row));
@@ -196,9 +200,10 @@ struct GlPresenter::Impl {
                        multiply(lens, look_along(to_world(eye.position) * (1 / metres_per_unit),
                                                  to_world(eye.forward), to_world(eye.up))),
                        look);
-            // The middle of the view is that of the upper 176 rows.
+            // The middle of the view is that of its rows, not of the picture.
             const auto screen = [&](double distance) {
-                const double low = (88 - picture_rows) * tan_row, high = 88 * tan_row;
+                const double low = (middle_row - picture_rows) * tan_row,
+                             high = middle_row * tan_row;
                 return rectangle(Vec3{0, (low + high) / 2, 1} * distance,
                                  Vec3{-tan_side * distance, 0, 0},
                                  Vec3{0, (high - low) / 2 * distance, 0});
@@ -207,7 +212,7 @@ struct GlPresenter::Impl {
             picture(image, display, columns, rows,
                     multiply(lens, look_along({}, eye.forward, eye.up)), screen(1));
             if (scene->in_seat)
-                tub(image, panel, columns, rows, seat, picture);
+                tub(*scene, image, panel, columns, rows, seat, picture);
             picture(image, panel, columns, rows, seat, screen(panel_distance));
             headset->end_eye(i);
         }
@@ -219,10 +224,12 @@ struct GlPresenter::Impl {
     // The original's cockpit ends at the edges of its picture. Its outer columns
     // go on around the seat, and there is a floor.
     template <typename Picture>
-    static void tub(std::span<const std::uint32_t> image, std::span<const std::uint8_t> hole,
-                    int columns, int rows, const Mat4 &seat, const Picture &picture) {
-        const double side = tan_side * panel_distance, high = 88 * tan_row * panel_distance,
-                     low = (88 - picture_rows) * tan_row * panel_distance;
+    static void tub(const Scene &scene, std::span<const std::uint32_t> image,
+                    std::span<const std::uint8_t> hole, int columns, int rows, const Mat4 &seat,
+                    const Picture &picture) {
+        const double tan_row = row_tangent(scene), middle_row = scene.rows / 2.0;
+        const double side = tan_side * panel_distance, high = middle_row * tan_row * panel_distance,
+                     low = (middle_row - picture_rows) * tan_row * panel_distance;
         const double middle = (panel_distance - tub_behind) / 2,
                      deep = (panel_distance + tub_behind) / 2;
         std::vector<std::uint32_t> color(std::size_t(rows), 0);
@@ -326,6 +333,7 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height) {
             Rectangle r = picture(width / eyes, height);
             const int left = eye * (width / eyes), full = width / eyes;
             r.x += left;
+            const double view_rows = scene->rows;
             const int rows = int(r.height * view_rows / picture_rows + 0.5);
             const double offset =
                 options.stereo ? (eye ? 0.5 : -0.5) * eye_distance / metres_per_unit : 0;

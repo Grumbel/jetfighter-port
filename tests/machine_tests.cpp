@@ -4,6 +4,7 @@
 // Runs small hand-assembled COM programs. No game data is involved.
 #include "flight_setup.hpp"
 #include "gamepad.hpp"
+#include "jetfighter1.hpp"
 #include "machine.hpp"
 #include "prefetch.hpp"
 #include <algorithm>
@@ -205,6 +206,42 @@ void gamepad() {
     expect(!state.set("lx=101") && !state.set("lx=") && !state.set("q"), "bad gamepad token");
 }
 
+// JFCON.DAT as shipped, but for what the port changes.
+void first_joystick() {
+    const auto data = jf2::calibrated_joystick(std::vector<std::uint8_t>(64));
+    const auto word = [&](unsigned i) { return data.at(2 * i) | data.at(2 * i + 1) << 8; };
+    expect(word(0) == 150 && word(1) == 450 && word(2) == 150 && word(3) == 450, "stick limits");
+    expect(word(4) == 0x7f00 / 150 && word(7) == 0x7f00 / 150, "stick scale");
+    expect(word(8) == 300 && word(9) == 300 && word(14) == 1, "stick center and switch");
+    expect(jf2::calibrated_joystick(std::vector<std::uint8_t>(63)).empty(), "another JFCON.DAT");
+}
+
+// In planar modes each pixel of a byte remembers who drew it.
+void planar_layers() {
+    jf2::Vga vga;
+    vga.set_mode(0x0d);
+    const auto graphics = [&](unsigned index, unsigned value) {
+        vga.out(0x3ce, std::uint8_t(index));
+        vga.out(0x3cf, std::uint8_t(value));
+    };
+    vga.out(0x3c4, 2);
+    vga.out(0x3c5, 15);
+    vga.drawing(jf2::Vga::Layer::world);
+    vga.write(0, 0xff);
+    vga.drawing(jf2::Vga::Layer::other);
+    graphics(8, 0xf0); // the left four pixels
+    vga.write(0, 0xff);
+    auto layers = vga.layers();
+    expect(layers[3] == jf2::Vga::Layer::other && layers[4] == jf2::Vga::Layer::world,
+           "layers within a byte");
+    graphics(5, 1); // copies pixels
+    vga.read(0);
+    vga.write(1, 0);
+    layers = vga.layers();
+    expect(layers[11] == jf2::Vga::Layer::other && layers[12] == jf2::Vga::Layer::world,
+           "layers of copied pixels");
+}
+
 void exec_child() {
     // The child exits with 93h, the parent passes AH=4Dh's code on.
     // 100: mov sp,0400h; mov ah,4ah; mov bx,40h; int 21h
@@ -320,9 +357,8 @@ void planar_write() {
 void handle_count() {
     // mov bx,40; mov ax,6700h; int 21h; mov ax,[32h]; mov ah,4ch; int 21h
     Sandbox box;
-    const int code =
-        run(box, {0xbb, 0x28, 0x00, 0xb8, 0x00, 0x67, 0xcd, 0x21, 0xa1, 0x32, 0x00, 0xb4, 0x4c,
-                  0xcd, 0x21});
+    const int code = run(box, {0xbb, 0x28, 0x00, 0xb8, 0x00, 0x67, 0xcd, 0x21, 0xa1, 0x32, 0x00,
+                               0xb4, 0x4c, 0xcd, 0x21});
     expect(code == 40, "AH=67h sets the handle count, got " + std::to_string(code));
 }
 
@@ -435,9 +471,10 @@ void pit_rate() {
 } // namespace
 
 int main() {
-    for (auto test : {exit_code, divide_fault, timer_hook, user_timer_hook, test_registers,
-                      parse_file_name, keyboard, joystick, gamepad, exec_child, flight_setup,
-                      state_overlay, video, planar_write, handle_count, prefetch_stub, pit_rate})
+    for (auto test :
+         {exit_code, divide_fault, timer_hook, user_timer_hook, test_registers, parse_file_name,
+          keyboard, joystick, first_joystick, gamepad, exec_child, flight_setup, state_overlay,
+          video, planar_write, planar_layers, handle_count, prefetch_stub, pit_rate})
         try {
             test();
         } catch (const std::exception &error) {

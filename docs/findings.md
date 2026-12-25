@@ -520,13 +520,10 @@ The picture files `ELOGO6.PCC`, `EVEL2.PCC` and `SBOR.PCX` are the
 startup screens; the game's own `JF B` skips them, and the port passes
 `B` when all three are missing and no `--args` was given.
 
-The unpacked simulator is a relative of the JetFighter II code, not a
-relocated copy of the v1.05wp one. Identical runs are a few hundred
-bytes, and the v1.05wp watches (renderer, terrain, the `7B7E` variables,
-the joystick signature) are not in this image. The rebuilt OpenGL world
-therefore stays on v1.05wp. `--native` still opens the same window: with
-no scene to draw it shows the original EGA picture, which is the 320x200
-16-color flight.
+The unpacked simulator is an earlier state of the JetFighter II code. Identical
+runs of bytes are short, but tables, variables and most routines have a
+counterpart at another address; [jetfighter1.md](jetfighter1.md) has them and
+what differs.
 
 Two DOS results in a trace of this launch are the program's own memory
 use, not a missing service. The overlay loader allocates a block, then

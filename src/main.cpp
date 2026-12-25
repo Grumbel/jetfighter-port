@@ -3,6 +3,7 @@
 
 #include "flight_setup.hpp"
 #include "gamepad.hpp"
+#include "jetfighter1.hpp"
 #include "machine.hpp"
 #include "png.hpp"
 #include "scene_capture.hpp"
@@ -42,7 +43,8 @@ Without one of the first four, the game starts with its title and menus:
                         "los angeles", vandenberg, "san francisco", oakland,
                         moffett or constellation
   --approach PLACE      the same, but already in the air and about to land there
-  --aircraft NAME       for these three: f-14, f-16, f-18, f-22 or f-23 (default)
+  --aircraft NAME       for these three: f-14, f-16, f-18, f-22 or f-23 (default);
+                        JetFighter I has the first three (default f-14)
   --weapons LOAD        with --mission: its weapons load, such as "dogfight",
                         "ground attack" or "empty" (default: the first)
   --list-missions       print the missions, aircraft and loads, then exit
@@ -364,6 +366,24 @@ void default_to_adlib(const Options &options, jf2::Drive &drive) {
     write_file((options.state / "ROSTER.DAT").string(), roster);
 }
 
+// JetFighter I comes with the joystick off. As long as nobody has saved other
+// settings, make that the port's.
+void default_to_joystick(const Options &options, jf2::Drive &drive) {
+    std::vector<std::uint8_t> settings;
+    try {
+        settings = jf2::Drive(options.game, {}).load("JFCON.DAT");
+        if (drive.load("JFCON.DAT") != settings)
+            return;
+    } catch (const jf2::DosError &) {
+        return;
+    }
+    const auto data = jf2::calibrated_joystick(settings);
+    if (data.empty())
+        return;
+    fs::create_directories(options.state);
+    write_file((options.state / "JFCON.DAT").string(), data);
+}
+
 std::vector<std::string> missions(const jf2::Drive &drive) {
     return drive.exists("MTM.MD0") ? jf2::mission_names(drive.load("MTM.MD0"))
                                    : std::vector<std::string>{};
@@ -372,7 +392,7 @@ std::vector<std::string> missions(const jf2::Drive &drive) {
 int list_missions(const jf2::Drive &drive) {
     const auto names = missions(drive);
     if (names.empty())
-        throw std::runtime_error("no missions found; this needs v1.05wp");
+        throw std::runtime_error("no missions found; this needs JetFighter II v1.05wp");
     for (std::size_t i = 0; i < names.size(); ++i)
         std::cout << (i < 9 ? "  " : i < 99 ? " " : "") << i + 1 << "  " << names[i] << '\n';
     for (unsigned type = 0; type < jf2::aircraft_names().size(); ++type) {
@@ -423,8 +443,19 @@ int run(Options options) {
     if (options.list_missions)
         return list_missions(drive);
     default_to_adlib(options, drive);
+    default_to_joystick(options, drive);
     std::optional<jf2::FlightStarter> starter;
-    if (options.flight) {
+    if (options.flight && jf2::Drive::normalize(options.program) == "JF.EXE") {
+        auto &flight = *options.flight;
+        if (flight.kind != jf2::FlightSetup::free_flight)
+            throw std::runtime_error("JetFighter I has only --free-flight and --approach; its "
+                                     "missions are in its menu, for a pilot who has qualified");
+        if (options.aircraft.empty())
+            flight.aircraft = 0;
+        if (flight.aircraft >= jf2::first_game_aircraft)
+            throw UsageError("JetFighter I has the F-14, F-16 and F/A-18");
+        starter.emplace(flight, jf2::Game::jetfighter1);
+    } else if (options.flight) {
         if (prepare_flight(options, drive))
             starter.emplace(*options.flight);
         else if (options.flight->kind == jf2::FlightSetup::instant && drive.exists("JF2.EXE")) {
@@ -484,7 +515,7 @@ int run(Options options) {
         throw std::runtime_error("built without SDL3; only --headless is available");
 #endif
     machine.start(options.program, options.arguments);
-    if (starter) {
+    if (starter && jf2::Drive::normalize(options.program) != "JF.EXE") {
         std::tm now{};
         ::localtime_r(&config.start_time, &now);
         machine.poke16(0x500, jf2::start_mark(now.tm_hour));

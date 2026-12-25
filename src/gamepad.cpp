@@ -14,7 +14,7 @@ using Keys = std::vector<std::uint16_t>;
 constexpr std::uint16_t click = 0xffff; // the left mouse button
 
 // Scan codes, see docs/keys.md for what the game does with them.
-Keys flight_keys(Pad button, bool shifted) {
+Keys flight_keys(Pad button, bool shifted, Game game) {
     if (shifted)
         switch (button) {
         case Pad::a:
@@ -26,7 +26,8 @@ Keys flight_keys(Pad button, bool shifted) {
         case Pad::back:
             return {0x19}; // P: pause
         case Pad::start:
-            return {0x1d, 0x12}; // Ctrl+E: eject
+            // Ctrl+E, or Shift+E in JetFighter I: eject
+            return {std::uint16_t(game == Game::jetfighter1 ? 0x2a : 0x1d), 0x12};
         case Pad::left_stick:
             return {0x4a}; // keypad -: outside view
         case Pad::right_stick:
@@ -137,7 +138,7 @@ void Gamepad::update(Machine &machine, const PadState &state, double seconds) {
     Keys keys;
     for (std::size_t i = 0; i < bound_.size(); ++i) {
         if (state.buttons[i] && !previous_.buttons[i])
-            bound_[i] = flight ? flight_keys(Pad(i), shifted)
+            bound_[i] = flight ? flight_keys(Pad(i), shifted, machine.game())
                                : menu_keys(Pad(i), screen == Screen::main_menu);
         else if (!state.buttons[i])
             bound_[i].clear();

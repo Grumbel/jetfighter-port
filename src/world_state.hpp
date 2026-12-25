@@ -4,6 +4,7 @@
 #pragma once
 #include "model_data.hpp"
 #include "model_draw.hpp"
+#include "simulator.hpp"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -11,14 +12,16 @@
 namespace jf2 {
 
 // What stands and moves around the eye, read from the memory of the running
-// simulator v1.05wp: the map, the objects on it, aircraft and wrecks. Unlike
+// simulator: the map, the objects on it, aircraft and wrecks. Unlike
 // the game's own lists it holds what lies in any direction, not only what the
 // original's view of 75 degrees can show. docs/model_format.md, "The world in
 // memory", describes the tables.
 class WorldState {
   public:
-    // memory is all conventional memory, variables the address of 7B7E:0000.
-    WorldState(std::vector<std::uint8_t> memory, std::uint32_t variables);
+    // memory is all conventional memory, variables the address of the segment
+    // Simulator::vars.
+    WorldState(std::vector<std::uint8_t> memory, std::uint32_t variables,
+               const Simulator &simulator);
 
     // Positions are relative to the eye, with the axes of the world.
     struct Polygon {
@@ -82,6 +85,8 @@ class WorldState {
     Object object_at(double x, double z, double y, double cell) const;
     bool own_aircraft(Drawing &drawing, unsigned &list, unsigned other_list) const;
 
+    const Simulator &sim_;
+    const int vars, view, data, map; // its segments
     std::vector<std::uint8_t> memory_;
     std::uint32_t variables_;
     Segment segment_;
