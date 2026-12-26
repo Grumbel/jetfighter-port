@@ -4,6 +4,7 @@
 // Runs small hand-assembled COM programs. No game data is involved.
 #include "flight_setup.hpp"
 #include "gamepad.hpp"
+#include "governor.hpp"
 #include "jetfighter1.hpp"
 #include "jetfighter3.hpp"
 #include "machine.hpp"
@@ -603,14 +604,34 @@ void sound_blaster() {
     expect(audio.size() >= 1900 && audio[1600] == 0, "sound of the second block");
 }
 
+void governor() {
+    // A computer that needs a hundredth of a step for each instruction per ms.
+    const auto settle = [](jf2::Governor &g, double full_load, unsigned speed) {
+        double worst = 0;
+        for (int step = 0; step < 2000; ++step) {
+            speed = g.update(speed / 1000.0 * full_load);
+            if (step > 1000)
+                worst = std::max(worst, speed / 1000.0 * full_load);
+        }
+        return std::pair(speed, worst);
+    };
+    jf2::Governor g(1000);
+    expect(settle(g, 0.5, 1000).first == 1000, "a fast computer has the full speed");
+    const auto [slow, load] = settle(g, 1.6, 1000);
+    expect(slow > 400 && slow < 560 && load < 0.9,
+           "a slow one keeps some time, got " + std::to_string(slow));
+    expect(settle(g, 0.5, slow).first == 1000, "the full speed comes back");
+}
+
 } // namespace
 
 int main() {
-    for (auto test : {exit_code,       divide_fault,  timer_hook,   user_timer_hook, test_registers,
-                      parse_file_name, keyboard,      joystick,     first_joystick,  third_joystick,
-                      gamepad,         exec_child,    flight_setup, state_overlay,   video,
-                      planar_write,    planar_layers, handle_count, prefetch_stub,   pit_rate,
-                      protected_mode,  drive_tree,    sound_blaster})
+    for (auto test :
+         {exit_code,       divide_fault,  timer_hook,    user_timer_hook, test_registers,
+          parse_file_name, keyboard,      joystick,      first_joystick,  third_joystick,
+          gamepad,         exec_child,    flight_setup,  state_overlay,   video,
+          planar_write,    planar_layers, handle_count,  prefetch_stub,   pit_rate,
+          protected_mode,  drive_tree,    sound_blaster, governor})
         try {
             test();
         } catch (const std::exception &error) {

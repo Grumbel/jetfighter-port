@@ -45,7 +45,7 @@ nix run .#port -- local/jf2-105
 | `--fullscreen` | Start fullscreen; Alt+Enter toggles it |
 | `--window-size WxH` | Size of the window at the start, such as `1920x1080` |
 | `--square-pixels` | 16:10 picture instead of the original 4:3 |
-| `--cycles N` | Emulated speed in instructions per millisecond, default 12000 |
+| `--cycles N` | Emulated speed in instructions per millisecond, default 12000; with a window, less for as long as the computer is too slow for it |
 | `--state-dir DIR` | Where the game's writes go |
 | `--joystick NAME` | Use the joystick whose name contains NAME, or `none` |
 | `--mute` | No sound |
@@ -108,7 +108,8 @@ nix run .#port -- --program 'DRIVERS\JF3CFG.EXE' local/jf3-cd
 `--cd DIR` takes the movies and the terrain from another directory than the
 programs. The default for `--cycles` is 100000. Flights begin in 320x200;
 Shift+F9 to Shift+F12 change that in the cockpit, and 640x480 asks for a higher
-number of cycles than most computers can emulate. The options that lead straight
+number of cycles than most computers can emulate. The port then lowers the speed, so that
+the sound stays whole and only the number of pictures suffers. The options that lead straight
 into a flight are for the first two games; `--native`, `--stereo` and `--vr` work. How the game works is in
 [docs/jetfighter3.md](docs/jetfighter3.md).
 

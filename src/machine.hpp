@@ -6,10 +6,11 @@
 #include "drive.hpp"
 #include "keyboard.hpp"
 #include "opl.hpp"
-#include "soundblaster.hpp"
 #include "pit.hpp"
 #include "simulator.hpp"
+#include "soundblaster.hpp"
 #include "vga.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <ctime>
@@ -82,6 +83,8 @@ class Machine {
     void run_until(std::uint64_t target_us);
     // The next time a program starts this one, it returns at once with a code.
     void skip_program(std::string name, std::uint8_t code) { skip_ = {std::move(name), code}; }
+    // Between runs: changes Config::cycles_per_ms.
+    void speed(unsigned cycles_per_ms) { config_.cycles_per_ms = std::max(cycles_per_ms, 1u); }
     bool exited() const { return exited_; }
     unsigned exit_code() const { return exit_code_; }
     const std::string &program() const { return program_; }
@@ -294,7 +297,7 @@ class Machine {
     std::optional<SoundBlaster> blaster_;
     std::vector<std::int16_t> digital_; // its output that is not mixed yet
     MouseState mouse_;
-    std::uint64_t mouse_asked_ = 0; // in cycles
+    std::uint64_t mouse_asked_ = 0;             // in cycles
     std::optional<std::uint32_t> guest_cursor_; // where the third game keeps it, 0 if not found
 
     std::uint64_t clock_ = 0;          // PIT ticks, synchronized
@@ -327,7 +330,7 @@ class Machine {
     std::uint16_t return_code_ = 0;
     std::pair<std::string, std::uint8_t> skip_; // see skip_program
     std::uint8_t pending_scan_ = 0;
-    bool line_active_ = false; // AH=0Ah is waiting for more keys
+    bool line_active_ = false;        // AH=0Ah is waiting for more keys
     std::string typed_, typed_ready_; // a line for reads of standard input
     std::uint8_t allocation_strategy_ = 0;
     std::vector<DirEntry> search_;

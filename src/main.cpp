@@ -3,6 +3,7 @@
 
 #include "flight_setup.hpp"
 #include "gamepad.hpp"
+#include "governor.hpp"
 #include "jetfighter1.hpp"
 #include "jetfighter3.hpp"
 #include "machine.hpp"
@@ -58,7 +59,7 @@ Without one of the first four, the game starts with its title and menus:
   --args TEXT           its command line
   --cd DIR              the files of JetFighter III's CD
   --cycles N            instructions per millisecond (default 12000; 100000 for
-                        JetFighter III)
+                        JetFighter III); fewer while the computer is too slow
   --flight-time HH:MM   time of day at which flights begin; Instant Flight by
                         itself takes 06:08 or 23:30, as chance has it
   --state-dir DIR       where the game's own writes go
@@ -618,8 +619,13 @@ int run(Options options) {
     // The machine's clock is coarser than a microsecond and may stop one short.
     const std::uint64_t end = options.run_ms ? options.run_ms * 1000 - 1 : ~0ull;
     std::uint64_t frame = 0;
+#ifdef JF2_SDL
+    jf2::Governor governor(options.cycles);
+    unsigned slowest = options.cycles, late = 0;
+#endif
     while (!machine.exited() && machine.now_us() + 1 < end) {
 #ifdef JF2_SDL
+        const auto begin = Clock::now();
         if (host && !host->poll(machine))
             break;
 #endif
@@ -710,8 +716,13 @@ int run(Options options) {
             origin = Clock::now() - std::chrono::microseconds(machine.now_us());
         else if (host) {
             host->play(audio);
-            host->present(machine, scene);
             const auto due = origin + std::chrono::microseconds(machine.now_us());
+            host->present(machine, scene);
+            const std::chrono::duration<double, std::micro> busy = Clock::now() - begin;
+            const unsigned speed = governor.update(busy.count() / jf2::Vga::frame_us);
+            machine.speed(speed);
+            slowest = std::min(slowest, speed);
+            late += Clock::now() > due + std::chrono::milliseconds(40); // of sound there are 60
             if (Clock::now() < due)
                 std::this_thread::sleep_until(due);
             else if (Clock::now() - due > std::chrono::milliseconds(200))
@@ -720,6 +731,11 @@ int run(Options options) {
 #endif
     }
     if (options.scene_stats) {
+#ifdef JF2_SDL
+        if (host)
+            std::cerr << "at least " << slowest << " instructions per ms, " << late << " of "
+                      << frame << " steps late\n";
+#endif
         std::cerr << scenes << " scenes, " << imprecise << " without a precise camera\n";
         for (const std::string &problem :
              third_capture ? third_capture->take_problems() : capture->take_problems())
