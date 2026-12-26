@@ -16,6 +16,9 @@ and then deliberately returns to the main menu.
 The 3D models, map tiles and palette have their own page,
 [model_format.md](model_format.md).
 
+JetFighter III, a different program altogether, has its own page:
+[jetfighter3.md](jetfighter3.md).
+
 ## Packages
 
 ### 1991 floppy set

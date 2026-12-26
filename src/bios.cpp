@@ -802,7 +802,7 @@ void Machine::int33() {
     };
     if (in_protected() || (dpmi_ && dpmi_->client)) {
         // The third game asks for the mouse in a tight loop where it waits. Its
-        // time passes faster there, for the host has better things to do.
+        // time passes faster there, to save the host the work.
         const std::uint64_t now = clock_ * config_.cycles_per_ms * 1000 / Pit::frequency + cycles_;
         const std::uint64_t step = config_.cycles_per_ms / 10;
         if (now - mouse_asked_ < step / 2)

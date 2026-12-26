@@ -51,6 +51,11 @@
               exec ${pkgs.bash}/bin/bash ${self}/tools/jetfighter.sh "$@"
             '';
           };
+          unpackJetfighter3 = pkgs.writeShellApplication {
+            name = "unpack-jetfighter3";
+            runtimeInputs = [ pkgs._7zz pkgs.bchunk pkgs.coreutils pkgs.findutils ];
+            text = builtins.readFile ./tools/unpack-jetfighter3.sh;
+          };
           # The original program files on Unicorn, with SDL3 in place of DOS
           # and the PC hardware. Game files are a runtime argument.
           port = pkgs.stdenv.mkDerivation {
@@ -79,6 +84,7 @@
         in {
           default = jetfighter;
           inherit jetfighter extractShr port;
+          unpack-jetfighter3 = unpackJetfighter3;
         });
 
       apps = eachSystem (system: {

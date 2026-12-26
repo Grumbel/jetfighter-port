@@ -86,6 +86,32 @@ The game directory is only read. Files the game writes, such as
 All keys are listed in [docs/keys.md](docs/keys.md). In short: the numeric
 keypad steers, `1` to `0` set the throttle, `Esc` opens the in-flight menu.
 
+### JetFighter III
+
+The third game (1996) runs from its CD. Unpack an image of that once, then
+start:
+
+```sh
+nix run .#unpack-jetfighter3 -- JETFIGHTER3.img local/jf3-cd
+nix run .#port -- local/jf3-cd
+```
+
+There is nothing to install: the directory is both the CD and the original of
+what the installer copies to `C:\JF3`. Pilots and settings go to the state
+directory. The port writes a `JF3.CFG` for a Sound Blaster 16 and a calibrated
+joystick. The game's own editor changes everything in it:
+
+```sh
+nix run .#port -- --program 'DRIVERS\JF3CFG.EXE' local/jf3-cd
+```
+
+`--cd DIR` takes the movies and the terrain from another directory than the
+programs. The default for `--cycles` is 100000. Flights begin in 320x200;
+Shift+F9 to Shift+F12 change that in the cockpit, and 640x480 asks for a higher
+number of cycles than most computers can emulate. The options that lead straight
+into a flight are for the first two games. How the game works is in
+[docs/jetfighter3.md](docs/jetfighter3.md).
+
 ### Gamepad and joystick
 
 A gamepad works without any setup, also when plugged in later. The left

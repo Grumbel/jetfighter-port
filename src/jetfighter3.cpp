@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "jetfighter3.hpp"
+#include "machine.hpp"
 #include "soundblaster.hpp"
 
 namespace jf2 {
@@ -11,6 +12,14 @@ std::vector<std::uint8_t> third_game_settings() {
         std::uint16_t offset;
         std::uint32_t value;
     } values[]{
+        // The joystick is on and calibrated: for each axis the counts at one end,
+        // in the middle and at the other end, the dead zone and two scales. The
+        // simulator saves these after "Calibrate".
+        {0x0a0, 0x1}, {0x0bc, Joystick::center - Joystick::reach}, {0x0c0, Joystick::center},
+        {0x0c4, Joystick::center + Joystick::reach}, {0x0cc, 0x7f00 / Joystick::reach},
+        {0x0d0, 0x7f00 / Joystick::reach}, {0x0d8, Joystick::center - Joystick::reach},
+        {0x0dc, Joystick::center}, {0x0e0, Joystick::center + Joystick::reach},
+        {0x0e8, 0x7f00 / Joystick::reach}, {0x0ec, 0x7f00 / Joystick::reach},
         // digiOn, digiBoard (HMI's number for a Sound Blaster 16), digiPort, digiIRQ, digiDMA
         {0x000, 0x1}, {0x004, 0xe016}, {0x008, SoundBlaster::base}, {0x00c, SoundBlaster::irq},
         {0x010, SoundBlaster::dma},

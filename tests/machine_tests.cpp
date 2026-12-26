@@ -7,6 +7,7 @@
 #include "jetfighter1.hpp"
 #include "machine.hpp"
 #include "prefetch.hpp"
+#include "soundblaster.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
@@ -468,13 +469,107 @@ void pit_rate() {
     expect(pit.take_audio().size() == 48000, "speaker sample count");
 }
 
+// A 32-bit program for the DPMI host. It faults twice, which its own handler
+// gets over and counts, and asks DOS for its version through real mode.
+void protected_mode() {
+    Sandbox box;
+    const Bytes code{0xb8, 0x87, 0x16, 0xcd, 0x2f, 0x09, 0xc0, 0x75, 0x46, 0x89, 0x3e, 0x62, 0x01,
+                     0x8c, 0x06, 0x64, 0x01, 0xb8, 0x01, 0x00, 0xff, 0x1e, 0x62, 0x01, 0x72, 0x35,
+                     0xb8, 0x03, 0x02, 0xb3, 0x0d, 0x8c, 0xc9, 0x66, 0xba, 0x54, 0x01, 0x00, 0x00,
+                     0xcd, 0x31, 0xb8, 0xfc, 0xff, 0x8e, 0xe8, 0x8e, 0xe8, 0x1e, 0x07, 0x66, 0xbf,
+                     0x66, 0x01, 0x00, 0x00, 0xb8, 0x00, 0x03, 0xbb, 0x21, 0x00, 0x31, 0xc9, 0xcd,
+                     0x31, 0x72, 0x0b, 0xa0, 0x82, 0x01, 0x02, 0x06, 0x61, 0x01, 0xb4, 0x4c, 0xcd,
+                     0x21, 0xb8, 0x63, 0x4c, 0xcd, 0x21, 0xfe, 0x06, 0x61, 0x01, 0x67, 0x66, 0x83,
+                     0x44, 0x24, 0x0c, 0x02, 0x66, 0xcb, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                     0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    box.file("test.exe", code);
+    jf2::Drive drive(box.game, box.state, box.game); // only these have the host
+    jf2::Machine machine(drive, {});
+    machine.start("TEST.EXE", "");
+    machine.run_until(1000000);
+    const int result = machine.exited() ? int(machine.exit_code()) : -1;
+    expect(result == 5 + 2,
+           "DPMI: exceptions and simulated interrupts, got " + std::to_string(result));
+}
+
+void drive_tree() {
+    Sandbox box;
+    const auto cd = box.root / "cd";
+    fs::create_directories(cd / "MOVIES");
+    fs::create_directory(box.game / "USER");
+    box.file("JF3X.EXE", {1});
+    box.file("USER/pilot00.dat", {2});
+    std::ofstream(cd / "MOVIES" / "INTRO.SMK") << "smk";
+    jf2::Drive drive(box.game, box.state, cd);
+    expect(drive.has_directories() && drive.present(3) && !drive.present(4), "drives C: and D:");
+    expect(drive.exists("C:\\JF3\\USER\\PILOT00.DAT"), "file in a directory");
+    drive.change_directory("user");
+    expect(drive.exists("pilot00.dat") && drive.exists("..\\jf3x.exe"), "relative paths");
+    expect(drive.exists("d:\\movies\\intro.smk"), "file on the CD");
+    expect(drive.list("d:\\movies\\*.*").size() >= 1, "listing of the CD");
+    const int fd = drive.create("new.dat", false);
+    expect(fd >= 0 && fs::exists(box.state), "writes go to the state directory");
+    ::close(fd);
+    expect(drive.exists("C:\\JF3\\USER\\NEW.DAT") && !fs::exists(box.game / "USER" / "NEW.DAT"),
+           "new files are not among the originals");
+    bool failed = false;
+    try {
+        ::close(drive.create("d:\\movies\\new.dat", false));
+    } catch (const jf2::DosError &) {
+        failed = true;
+    }
+    expect(failed, "the CD is read-only");
+}
+
+void sound_blaster() {
+    Bytes memory(0x100000, 128);
+    for (unsigned i = 0; i < 100; ++i)
+        memory[0x20000 + i] = 228;
+    jf2::SoundBlaster card(memory.data());
+    using Card = jf2::SoundBlaster;
+    card.out(Card::base + 6, 1);
+    card.out(Card::base + 6, 0);
+    expect(card.in(Card::base + 0xe) & 0x80 && card.in(Card::base + 0xa) == 0xaa, "DSP reset");
+    // DMA channel 1: 200 bytes at 20000h, over and over
+    for (const auto &[port, value] : std::initializer_list<std::pair<int, int>>{{0x0a, 5},
+                                                                                {0x0c, 0},
+                                                                                {0x0b, 0x59},
+                                                                                {2, 0},
+                                                                                {2, 0},
+                                                                                {3, 199},
+                                                                                {3, 0},
+                                                                                {0x83, 2},
+                                                                                {0x0a, 1}})
+        card.out(std::uint16_t(port), std::uint8_t(value));
+    // 8 bits unsigned at 10000 Hz, blocks of 100
+    for (int value : {0x41, 10000 >> 8, 10000 & 255, 0xc6, 0, 99, 0})
+        card.out(Card::base + 0xc, std::uint8_t(value));
+    const auto wait = card.until_irq();
+    expect(wait > jf2::Pit::frequency / 101 && wait < jf2::Pit::frequency / 99, "a block of 10 ms");
+    card.advance(wait);
+    expect(card.pending(), "interrupt at the end of a block");
+    card.in(Card::base + 0xe);
+    expect(!card.pending(), "acknowledged");
+    const unsigned count = card.in(3) | unsigned(card.in(3)) << 8;
+    expect(count == 99, "half of the DMA buffer is left, got " + std::to_string(count));
+    card.advance(card.until_irq());
+    const auto audio = card.take_audio();
+    expect(audio.size() >= 1900 && audio[400] == 100 * 256 && audio[401] == audio[400],
+           "sound of the first block");
+    expect(audio.size() >= 1900 && audio[1600] == 0, "sound of the second block");
+}
+
 } // namespace
 
 int main() {
-    for (auto test :
-         {exit_code, divide_fault, timer_hook, user_timer_hook, test_registers, parse_file_name,
-          keyboard, joystick, first_joystick, gamepad, exec_child, flight_setup, state_overlay,
-          video, planar_write, planar_layers, handle_count, prefetch_stub, pit_rate})
+    for (auto test : {exit_code,       divide_fault, timer_hook,    user_timer_hook, test_registers,
+                      parse_file_name, keyboard,     joystick,      first_joystick,  gamepad,
+                      exec_child,      flight_setup, state_overlay, video,           planar_write,
+                      planar_layers,   handle_count, prefetch_stub, pit_rate,        protected_mode,
+                      drive_tree,      sound_blaster})
         try {
             test();
         } catch (const std::exception &error) {
