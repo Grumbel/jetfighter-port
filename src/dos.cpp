@@ -196,8 +196,11 @@ void Machine::execute(std::string_view program, std::string_view tail,
                 entry = "CAUSEWAY=DPMI NOVM";
             environment += entry + '\0';
         }
-    } else
+    } else {
         environment = std::string("COMSPEC=C:\\COMMAND.COM\0PATH=C:\\\0", 32);
+        if (drive_.has_directories()) // for programs that are started without JF3.EXE
+            environment += std::string("CAUSEWAY=DPMI NOVM") + '\0';
+    }
     environment += '\0';
     environment += '\1';
     environment += '\0';
@@ -728,6 +731,31 @@ void Machine::dos_call(unsigned function) {
         break;
     case 0x3f: {
         auto &entry = handle(bx);
+        if (entry.device && bx == 0 && cx) { // the keyboard, a line at a time
+            while (typed_ready_.empty()) {
+                std::uint8_t c = 0;
+                if (!read_key(c))
+                    return;
+                if (c == 13) {
+                    typed_ready_ = std::exchange(typed_, {}) + "\r\n";
+                    console(13);
+                    console(10);
+                } else if (c == 8 && !typed_.empty()) {
+                    typed_.pop_back();
+                    for (const char echo : {'\b', ' ', '\b'})
+                        console(std::uint8_t(echo));
+                } else if (c >= 32 && typed_.size() < 126) {
+                    typed_ += char(c);
+                    console(c);
+                }
+            }
+            const auto part = typed_ready_.substr(0, cx);
+            typed_ready_.erase(0, part.size());
+            write(ds_dx, std::span(reinterpret_cast<const std::uint8_t *>(part.data()), part.size()));
+            reg(UC_X86_REG_AX, std::uint16_t(part.size()));
+            success();
+            break;
+        }
         if (entry.device) {
             reg(UC_X86_REG_AX, 0);
             success();

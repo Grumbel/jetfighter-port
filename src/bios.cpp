@@ -800,6 +800,15 @@ void Machine::int33() {
         mouse_.x = std::clamp(mouse_.x, mouse_.min_x, mouse_.max_x);
         mouse_.y = std::clamp(mouse_.y, mouse_.min_y, mouse_.max_y);
     };
+    if (in_protected() || (dpmi_ && dpmi_->client)) {
+        // The third game asks for the mouse in a tight loop where it waits. Its
+        // time passes faster there, for the host has better things to do.
+        const std::uint64_t now = clock_ * config_.cycles_per_ms * 1000 / Pit::frequency + cycles_;
+        const std::uint64_t step = config_.cycles_per_ms / 10;
+        if (now - mouse_asked_ < step / 2)
+            cycles_ += step;
+        mouse_asked_ = now + (now - mouse_asked_ < step / 2 ? step : 0);
+    }
     if (const auto ax = reg(UC_X86_REG_AX);
         config_.trace && ax != 0x03 && ax != 0x05 && ax != 0x06 && ax != 0x0b)
         std::cerr << "INT33 " << describe_cpu() << '\n';

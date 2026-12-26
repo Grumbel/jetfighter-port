@@ -530,6 +530,7 @@ int run(Options options) {
     jf2::Machine::Config config;
     config.cycles_per_ms = options.cycles;
     config.trace = options.trace;
+    config.sound_blaster = third;
     if (options.headless) {
         std::tm noon{};
         noon.tm_year = 91;

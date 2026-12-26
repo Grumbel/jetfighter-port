@@ -14,7 +14,8 @@ namespace jf2 {
 class Opl {
   public:
     static constexpr unsigned sample_rate = 48000;
-    Opl();
+    // The third generation has a second set of registers at the next two ports.
+    explicit Opl(bool third = false);
     ~Opl();
     std::uint8_t in(std::uint16_t port, std::uint64_t now_us);
     void out(std::uint16_t port, std::uint8_t value, std::uint64_t now_us);
@@ -28,6 +29,8 @@ class Opl {
     std::vector<std::int16_t> audio_;
     std::uint64_t frames_ = 0;
     std::uint64_t started_[2]{};
+    const bool third_;
+    bool second_ = false; // the set that address_ is in
     std::uint8_t address_ = 0, control_ = 0, value_[2]{};
 };
 

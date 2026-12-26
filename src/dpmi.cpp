@@ -396,7 +396,8 @@ bool Machine::serve_directly(const Registers &r, std::uint16_t offset) {
     const bool simple =
         number == 0x10 || number == 0x11 || number == 0x12 || number == 0x15 || number == 0x1a ||
         number == 0x2f || number == 0x33 || (number == 0x16 && (ah & 0xf) == 1) ||
-        (number == 0x21 && ah > 0x0c && ah != 0x31 && ah != 0x4b && ah != 0x4c);
+        (number == 0x21 && ah > 0x0c && ah != 0x31 && ah != 0x4b && ah != 0x4c &&
+         !(ah == 0x3f && !(r.ebx & 0xffff))); // standard input
     if (!simple)
         return false;
     Registers now = r;

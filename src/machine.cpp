@@ -23,7 +23,7 @@ std::string hex(unsigned value, int digits = 4) {
 }
 } // namespace
 
-Machine::Machine(Drive &drive, Config config) : drive_(drive), config_(config) {
+Machine::Machine(Drive &drive, Config config) : drive_(drive), config_(config), opl_(config.sound_blaster) {
     if (!config_.cycles_per_ms)
         throw std::runtime_error("cycles must not be zero");
     // Fresh pages are zero, and those never used cost nothing.
@@ -32,6 +32,8 @@ Machine::Machine(Drive &drive, Config config) : drive_(drive), config_(config) {
     if (pages == MAP_FAILED)
         throw std::bad_alloc();
     memory_ = static_cast<std::uint8_t *>(pages);
+    if (config_.sound_blaster)
+        blaster_.emplace(memory_);
     try {
         check(uc_open(UC_ARCH_X86, UC_MODE_16, &uc_));
         check(uc_mem_map_ptr(uc_, 0, 0xa0000, UC_PROT_ALL, memory_));
@@ -310,6 +312,8 @@ void Machine::sync() {
     cycles_ = 0;
     clock_ += ticks;
     pit_.advance(ticks);
+    if (blaster_)
+        blaster_->advance(ticks);
 }
 
 void Machine::on_block(std::uint64_t address, std::uint32_t size) {
@@ -359,6 +363,10 @@ void Machine::poll_interrupts() {
         keyboard_full_ = false;
         pic_service_ |= 2;
         deliver(9);
+    } else if (blaster_ && blaster_->pending() && !(pic_mask_ >> SoundBlaster::irq & 1) &&
+               !pic_service_) {
+        pic_service_ |= 1 << SoundBlaster::irq;
+        deliver(8 + SoundBlaster::irq);
     }
 }
 
@@ -370,6 +378,11 @@ void Machine::run_until(std::uint64_t target_us) {
         // Stop at the next timer edge. While an interrupt waits for the
         // guest to become ready, look again every 20 us.
         std::uint64_t ticks = std::min(target - clock_, pit_.until_irq());
+        if (blaster_) {
+            ticks = std::min(ticks, blaster_->until_irq());
+            if (blaster_->pending() && !(pic_mask_ >> SoundBlaster::irq & 1))
+                ticks = std::min<std::uint64_t>(ticks, 24);
+        }
         if (pit_.pending() || keyboard_full_ || !scancodes_.empty())
             ticks = std::min<std::uint64_t>(ticks, 24);
         ticks = std::max<std::uint64_t>(ticks, 1);
@@ -568,9 +581,15 @@ std::uint8_t Machine::port_in8(std::uint16_t port) {
         return vga_.in(port, now_us());
     if ((port >= 0x40 && port <= 0x43) || port == 0x61)
         return pit_.in(port);
+    if (blaster_) {
+        if (SoundBlaster::handles_port(port))
+            return blaster_->in(port);
+        if (port >= SoundBlaster::base && port < SoundBlaster::base + 10)
+            return opl_.in(port & 3, now_us());
+    }
     switch (port) {
     case 0x20:
-        return 0;
+        return pic_reads_service_ ? pic_service_ : 0;
     case 0x21:
         return pic_mask_;
     case 0x60:
@@ -591,13 +610,19 @@ std::uint8_t Machine::port_in8(std::uint16_t port) {
         return 0xc0 | (joystick.buttons[0] ? 0 : 0x10) | (joystick.buttons[1] ? 0 : 0x20) | 0x0c |
                (running(joystick.x) ? 1 : 0) | (running(joystick.y) ? 2 : 0);
     }
+    case 0x38a:
+    case 0x38b:
+        if (!blaster_)
+            break;
+        [[fallthrough]];
     case 0x388:
     case 0x389:
         return opl_.in(port, now_us());
     default:
-        log_once("read of absent port " + hex(port));
-        return 0xff;
+        break;
     }
+    log_once("read of absent port " + hex(port));
+    return 0xff;
 }
 
 void Machine::port_out8(std::uint16_t port, std::uint8_t value) {
@@ -613,8 +638,24 @@ void Machine::port_out8(std::uint16_t port, std::uint8_t value) {
         }
         return;
     }
+    if (blaster_) {
+        if (SoundBlaster::handles_port(port)) {
+            blaster_->out(port, value);
+            stop_requested_ = true; // the end of a block may have moved closer
+            return;
+        }
+        if (port >= SoundBlaster::base && port < SoundBlaster::base + 10) {
+            opl_.out(port & 3, value, now_us());
+            return;
+        }
+    }
     switch (port) {
     case 0x20:
+        if ((value & 0x18) == 8) { // OCW3
+            if (value & 2)
+                pic_reads_service_ = value & 1;
+            return;
+        }
         if (value == 0x20) // Non-specific EOI ends the highest priority.
             pic_service_ &= pic_service_ - 1;
         else if ((value & 0xf8) == 0x60)
@@ -628,13 +669,19 @@ void Machine::port_out8(std::uint16_t port, std::uint8_t value) {
     case 0x201:
         joystick_reads_ = 0;
         return;
+    case 0x38a:
+    case 0x38b:
+        if (!blaster_)
+            break;
+        [[fallthrough]];
     case 0x388:
     case 0x389:
         opl_.out(port, value, now_us());
         return;
     default:
-        log_once("write to absent port " + hex(port));
+        break;
     }
+    log_once("write to absent port " + hex(port));
 }
 
 // ---------------------------------------------------------------- host side
@@ -768,6 +815,14 @@ std::vector<std::int16_t> Machine::take_audio() {
             sample = std::int16_t(std::clamp(int(sample) + speaker_[i], -32768, 32767));
         }
     speaker_.erase(speaker_.begin(), speaker_.begin() + std::ptrdiff_t(frames));
+    if (blaster_) {
+        const auto samples = blaster_->take_audio();
+        digital_.insert(digital_.end(), samples.begin(), samples.end());
+        const auto count = std::min(audio.size(), digital_.size());
+        for (std::size_t i = 0; i < count; ++i)
+            audio[i] = std::int16_t(std::clamp(int(audio[i]) + digital_[i], -32768, 32767));
+        digital_.erase(digital_.begin(), digital_.begin() + std::ptrdiff_t(count));
+    }
     return audio;
 }
 

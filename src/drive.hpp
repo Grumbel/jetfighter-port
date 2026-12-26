@@ -31,7 +31,7 @@ struct DirEntry {
 // hides the original. Without a state directory the drive is read-only.
 //
 // JetFighter I and II see drive C: as one flat directory. JetFighter III has
-// directories: the game is in C:\\JF3, and its CD is drive D:.
+// directories: the game is in C:\JF3, and its CD is drive D:.
 class Drive {
   public:
     Drive(std::filesystem::path game, std::filesystem::path state);

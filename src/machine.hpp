@@ -6,6 +6,7 @@
 #include "drive.hpp"
 #include "keyboard.hpp"
 #include "opl.hpp"
+#include "soundblaster.hpp"
 #include "pit.hpp"
 #include "simulator.hpp"
 #include "vga.hpp"
@@ -66,6 +67,7 @@ class Machine {
     struct Config {
         unsigned cycles_per_ms = 12000; // approximate instructions per ms
         bool trace = false;
+        bool sound_blaster = false; // and not just an AdLib
         std::time_t start_time = 0; // local clock presented to the guest
     };
     Machine(Drive &drive, Config config);
@@ -281,7 +283,10 @@ class Machine {
     Vga vga_;
     Pit pit_;
     Opl opl_;
+    std::optional<SoundBlaster> blaster_;
+    std::vector<std::int16_t> digital_; // its output that is not mixed yet
     MouseState mouse_;
+    std::uint64_t mouse_asked_ = 0; // in cycles
     std::optional<std::uint32_t> guest_cursor_; // where the third game keeps it, 0 if not found
 
     std::uint64_t clock_ = 0;          // PIT ticks, synchronized
@@ -295,6 +300,7 @@ class Machine {
 
     std::array<std::uint32_t, 8> test_registers_{};
     std::uint8_t pic_mask_ = 0, pic_service_ = 0;
+    bool pic_reads_service_ = false;
     std::deque<std::uint8_t> scancodes_;
     std::uint8_t keyboard_data_ = 0;
     bool keyboard_full_ = false;
@@ -314,6 +320,7 @@ class Machine {
     std::pair<std::string, std::uint8_t> skip_; // see skip_program
     std::uint8_t pending_scan_ = 0;
     bool line_active_ = false; // AH=0Ah is waiting for more keys
+    std::string typed_, typed_ready_; // a line for reads of standard input
     std::uint8_t allocation_strategy_ = 0;
     std::vector<DirEntry> search_;
     bool exited_ = false;
