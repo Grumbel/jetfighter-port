@@ -245,6 +245,20 @@ void Painter::mesh(const Mesh &mesh, const Placement &where, std::uint32_t textu
     }
 }
 
+void Painter::lining(const Mesh &mesh, const Placement &where, const Rgb &color,
+                     TexturedList &list) {
+    auto &to = list.triangles[{}];
+    for (const Triangle &t : mesh.triangles) {
+        if (t.holes || t.decal || t.kind == Triangle::glow || t.kind == Triangle::glass)
+            continue;
+        for (const std::size_t i : {0, 2, 1}) {
+            const Vec3 place = where.out({t.corners[i].x, t.corners[i].y, t.corners[i].z});
+            to.push_back({float(-place.x), float(place.y), float(place.z), 0, 0, color[0], color[1],
+                          color[2], 255});
+        }
+    }
+}
+
 void Painter::land(const Tile &tile, const Vec3 &position, double stretch,
                    TexturedList &list) const {
     TexturedList::Batch batch;

@@ -683,7 +683,14 @@ int run(Options options) {
         if (options.scene_stats && scene && scene->number != last_scene) {
             last_scene = scene->number;
             imprecise += scene->stats.camera_error >= 0.03;
-            if (scenes++ % 50 == 0)
+            if (scenes++ % 50 == 0 && scene->third) {
+                std::size_t corners = 0;
+                for (const auto &[batch, vertices] : scene->third->list.triangles)
+                    corners += vertices.size();
+                std::cerr << "scene " << scene->number << " at " << machine.now_us() / 1000
+                          << " ms: " << corners / 3 << " triangles of "
+                          << scene->third->list.triangles.size() << " textures\n";
+            } else if (scenes % 50 == 1)
                 std::cerr << "scene " << scene->number << " at " << machine.now_us() / 1000
                           << " ms: " << scene->stats.objects << " objects, " << scene->stats.terrain
                           << " terrain polygons, " << scene->stats.other << " others, "

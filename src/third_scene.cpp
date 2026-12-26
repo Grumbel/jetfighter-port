@@ -59,6 +59,8 @@ constexpr std::uint32_t stars = 0x1b34b0, stars_end = 0x1b5a74, most_stars = 102
 constexpr std::uint32_t sky_textures_at = 0xfb054;
 
 constexpr int fine_tiles = 1, coarse_tiles = 4; // to all sides of the one below
+constexpr std::uint8_t lining_color = 0x13;     // a dark gray
+constexpr double head_size = 0.6;              // in units, from the eye
 constexpr double object_range = 60000;
 constexpr std::uint8_t horizon_color = 0x39; // those before it are above
 constexpr double picture_middle = 160;
@@ -519,9 +521,16 @@ struct Capture::Impl {
             // Of the engines, from where the afterburner starts.
             lit.flame = std::clamp((memory.u8(at + 0x4f) - 0x50) / double(0x28), 0.0, 1.0);
             const Pose pose = pose_of(memory, at, at + 0x274);
-            lit.mesh(assets->models.decode(*model, inside ? 0 : level_for(*model, distance, zoom),
-                                           pose, &problems),
-                     where, inside ? Assets::live_texture : Assets::thing_texture, list);
+            const Mesh mesh = assets->models.decode(
+                *model, inside ? 0 : level_for(*model, distance, zoom), pose, &problems);
+            lit.mesh(mesh, where, inside ? Assets::live_texture : Assets::thing_texture, list);
+            // The original's pilot cannot look at the floor, where there is none.
+            if (inside && head_turns) {
+                Pose whole = pose;
+                whole.inside = false;
+                Painter::lining(assets->models.decode(*model, 0, whole, &problems), where,
+                                palette[lining_color], list);
+            }
             if (distance * zoom < 4000)
                 attached(memory, lit, i, where, inside, zoom, list);
         }
@@ -586,10 +595,17 @@ struct Capture::Impl {
                                 part == 0xa00 ? pilots + slot * pilot_size - 0x270 + 0x274
                                               : carrier_object + 0x274);
             pose.inside = inside;
-            painter.mesh(assets->models.decode(
-                             *model, inside ? 0 : level_for(*model, length(where.position), zoom),
-                             pose, &problems),
-                         where, Assets::thing_texture, list);
+            Mesh mesh = assets->models.decode(
+                *model, inside ? 0 : level_for(*model, length(where.position), zoom), pose,
+                &problems);
+            // What a pilot wears on the head is not to be seen from there.
+            if (crew && inside && head_turns)
+                std::erase_if(mesh.triangles, [&](const Triangle &t) {
+                    return std::ranges::any_of(t.corners, [&](const Corner &c) {
+                        return length(where.out({c.x, c.y, c.z})) < head_size;
+                    });
+                });
+            painter.mesh(mesh, where, Assets::thing_texture, list);
         }
     }
 

@@ -105,6 +105,18 @@ if(BUILD_TESTING AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine_tests.cpp)
   if(JF3_GAME_DIR AND TARGET jetfighter-viewer)
     add_test(NAME third-files COMMAND jetfighter-viewer --check ${JF3_GAME_DIR})
   endif()
+  if(JF3_GAME_DIR)
+    # From the first start through roster and ship into a free flight.
+    set(state ${CMAKE_CURRENT_BINARY_DIR}/third-flight)
+    add_test(NAME third-flight-clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${state})
+    add_test(NAME third-flight COMMAND jetfighter-port --headless --run-ms 28000
+      --state-dir ${state} --scene-stats --key 1500:Escape --key 4000:Escape --key 6500:Escape
+      --click 9000:53,123 --key 11000:Escape --key 13000:Escape --click 18000:215,98
+      --click 20000:215,95 --click 23000:70,322 ${JF3_GAME_DIR})
+    set_tests_properties(third-flight-clean PROPERTIES FIXTURES_SETUP third-state)
+    set_tests_properties(third-flight PROPERTIES FIXTURES_REQUIRED third-state
+      PASS_REGULAR_EXPRESSION "[0-9][0-9][0-9][0-9] triangles" FAIL_REGULAR_EXPRESSION "problem:")
+  endif()
   set(JF1_GAME_DIR "" CACHE PATH "JetFighter I, to compare its scenes with the original code")
   if(JF1_GAME_DIR)
     foreach(flight approach carrier city zoom weapons map)

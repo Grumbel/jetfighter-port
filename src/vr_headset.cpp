@@ -42,6 +42,7 @@ constexpr unsigned GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_TEXTURE_MIN_FILTE
 constexpr unsigned GL_READ_FRAMEBUFFER = 0x8ca8, GL_DRAW_FRAMEBUFFER = 0x8ca9;
 constexpr unsigned GL_FRAMEBUFFER = 0x8d40, GL_RENDERBUFFER = 0x8d41, GL_MAX_SAMPLES = 0x8d57;
 constexpr unsigned GL_COLOR_ATTACHMENT0 = 0x8ce0, GL_FRAMEBUFFER_COMPLETE = 0x8cd5;
+constexpr unsigned GL_DEPTH_ATTACHMENT = 0x8d00, GL_DEPTH_COMPONENT24 = 0x81a6;
 constexpr unsigned GL_FRAMEBUFFER_SRGB = 0x8db9;
 [[maybe_unused]] constexpr unsigned GL_SRGB8_ALPHA8 = 0x8c43;
 
@@ -165,7 +166,7 @@ struct VrHeadset::Impl {
         int width = 0, height = 0;
         // Drawn into the multisampled buffer, then copied to the texture and
         // from there to the headset and the window.
-        unsigned drawn = 0, drawn_color = 0, finished = 0, texture = 0;
+        unsigned drawn = 0, drawn_color = 0, drawn_depth = 0, finished = 0, texture = 0;
 #ifdef JF2_OPENXR
         XrSwapchain chain = XR_NULL_HANDLE;
         std::vector<XrSwapchainImageOpenGLKHR> images;
@@ -186,6 +187,7 @@ struct VrHeadset::Impl {
             for (const unsigned framebuffer : {e.drawn, e.finished})
                 gl.DeleteFramebuffers(1, &framebuffer);
             gl.DeleteRenderbuffers(1, &e.drawn_color);
+            gl.DeleteRenderbuffers(1, &e.drawn_depth);
             gl.DeleteTextures(1, &e.texture);
 #ifdef JF2_OPENXR
             gl.DeleteFramebuffers(1, &e.target);
@@ -208,10 +210,16 @@ struct VrHeadset::Impl {
         gl.GenRenderbuffers(1, &e.drawn_color);
         gl.BindRenderbuffer(GL_RENDERBUFFER, e.drawn_color);
         gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, width, height);
+        gl.GenRenderbuffers(1, &e.drawn_depth);
+        gl.BindRenderbuffer(GL_RENDERBUFFER, e.drawn_depth);
+        gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, width,
+                                          height);
         gl.GenFramebuffers(1, &e.drawn);
         gl.BindFramebuffer(GL_FRAMEBUFFER, e.drawn);
         gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
                                    e.drawn_color);
+        gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+                                   e.drawn_depth);
         complete &= gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
         gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
         if (!complete)

@@ -109,7 +109,7 @@ nix run .#port -- --program 'DRIVERS\JF3CFG.EXE' local/jf3-cd
 programs. The default for `--cycles` is 100000. Flights begin in 320x200;
 Shift+F9 to Shift+F12 change that in the cockpit, and 640x480 asks for a higher
 number of cycles than most computers can emulate. The options that lead straight
-into a flight are for the first two games. How the game works is in
+into a flight are for the first two games; `--native`, `--stereo` and `--vr` work. How the game works is in
 [docs/jetfighter3.md](docs/jetfighter3.md).
 
 ### Gamepad and joystick
@@ -169,8 +169,13 @@ Unlike in the original, water fades into the haze like the land does.
 rebuilt worlds are those of v1.05wp in VGA and of JetFighter I. Other builds show
 their own picture in that window.
 
+It works for JetFighter III, too, in all of its video modes: terrain, models, cockpit, clouds,
+stars and explosions are drawn with textures from the CD, and the displays of the cockpit
+come from the running game.
+
 `--vr` shows the same on a headset through OpenXR (SteamVR, Monado, WiVRn), with
-the panel in front of the seat and the head free to look around. `Ctrl`+`R`
+the panel in front of the seat and the head free to look around. JetFighter III's
+cockpit surrounds the seat. `Ctrl`+`R`
 recenters. See [docs/vr.md](docs/vr.md).
 
 ## Model viewer
@@ -213,7 +218,7 @@ with what the original code draws.
 It also makes eight flights, two of them in the dark, and checks that the native view holds
 everything the original drew.
 `-DJF1_GAME_DIR=DIR` does the same with seven flights of JetFighter I, and
-`-DJF3_GAME_DIR=DIR` decodes all of JetFighter III's CD.
+`-DJF3_GAME_DIR=DIR` decodes all of JetFighter III's CD and flies once.
 
 ## Run in DOSBox-X
 

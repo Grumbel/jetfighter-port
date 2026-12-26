@@ -199,7 +199,12 @@ struct GlPresenter::Impl {
         if (scene) {
             upload(frame);
             display = panel = frame.hole;
-            for (std::size_t i = 0; i < count; ++i) {
+            // The third game's cockpit is part of its world. Around the displays
+            // its picture has a black border.
+            if (scene->third)
+                for (std::size_t i = 0; i < count; ++i)
+                    display[i] |= (image[i] & 0xffffff) == 0;
+            for (std::size_t i = 0; i < count && !scene->third; ++i) {
                 const int row = int(i) / columns - Scene::panel_top, column = int(i) % columns;
                 const bool in_panel = frame.glass_frame[i] || row >= int(scene->panel.size()) ||
                                       (row >= 0 && column >= scene->panel[std::size_t(row)][0] &&
@@ -238,6 +243,16 @@ struct GlPresenter::Impl {
                        look_along(to_world(eye.position) * (1 / unit(*scene)),
                                   to_world(eye.forward), to_world(eye.up)),
                        look);
+            if (scene->third) {
+                const double tan_line = 2 * scene->tan_up / scene->rows, above = scene->tan_up,
+                             below = above - picture_rows * tan_line;
+                picture(image, display, columns, rows,
+                        multiply(lens, look_along({}, eye.forward, eye.up)),
+                        rectangle({0, (above + below) / 2, 1}, {-scene->tan_side, 0, 0},
+                                  {0, (above - below) / 2, 0}));
+                headset->end_eye(i);
+                continue;
+            }
             // The middle of the view is that of its rows, not of the picture.
             const auto screen = [&](double distance) {
                 const double low = (middle_row - picture_rows) * tan_row,
@@ -445,6 +460,9 @@ void GlPresenter::locate(float &x, float &y) const {
 }
 
 void GlPresenter::draw(Machine &machine, const Scene *scene) {
+    // Another presenter may have been here, or have left no context at all.
+    if (!SDL_GL_MakeCurrent(impl_->window, impl_->context))
+        fail("OpenGL context");
     int width = 0, height = 0;
     impl_->size(width, height);
     // The scene stays the caller's.

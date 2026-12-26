@@ -36,6 +36,21 @@ The game's zoom has no effect on the world in the headset. The view keys work; t
 head then looks around from the direction they choose. The head can move half a
 metre from the seat.
 
+## JetFighter III
+
+Its cockpit is a model in the world, so it stands around the seat in its real size (one unit is
+0.343 m) and the screens in it are live. There is no panel and no tub. Three things differ
+from the window:
+
+* The hull has a dark lining. The original leaves the aircraft's skin out from the seat, and
+  one could see the ground through the floor.
+* The parts of the pilot that are within 20 cm of the eyes are left out, as is the
+  original's leaning of the head.
+* What the game writes on top, the head-up display first of all, is infinitely far away.
+  Its black border is left out.
+
+Try it with `--vr-head 0,-35,0 --native-shot 23000:FILE` in a free flight.
+
 ## Pace
 
 The headset has a thread of its own, which draws the newest frame of the machine
