@@ -85,7 +85,7 @@ out vec4 COLOR;
 void main() {
     float tangent = v_direction.y / max(length(v_direction.xz), 0.0001);
     vec3 color = tangent < 0.0 ? mix(u_colors[0], u_colors[2], min(-tangent * 8.0, 1.0))
-                               : mix(u_colors[0], u_colors[1], smoothstep(0.0, u_tangent, tangent));
+                               : mix(u_colors[0], u_colors[1], min(tangent / u_tangent, 1.0));
     COLOR = vec4(color, 1.0);
 }
 )";
@@ -154,9 +154,13 @@ struct TexturedView::Impl {
         const auto found = textures.find(number);
         if (found != textures.end())
             return found->second;
+        return load(number, source ? source(number) : TextureImage{});
+    }
+
+    const Uploaded &load(std::uint32_t number, const TextureImage &image) {
         Uploaded &texture = textures[number];
-        const TextureImage image = source ? source(number) : TextureImage{};
-        gl.GenTextures(1, &texture.name);
+        if (!texture.name)
+            gl.GenTextures(1, &texture.name);
         gl.BindTexture(GL_TEXTURE_2D, texture.name);
         const std::uint8_t gray[] = {128, 128, 128, 255}; // for a texture that is missing
         const bool exists = image.size > 0;
@@ -212,6 +216,10 @@ TexturedView::~TexturedView() = default;
 void TexturedView::textures(Source source) {
     impl_->forget();
     impl_->source = std::move(source);
+}
+
+void TexturedView::replace(std::uint32_t texture, const TextureImage &image) {
+    impl_->load(texture, image);
 }
 
 void TexturedView::upload(const TexturedList &list) {

@@ -132,7 +132,7 @@ class ModelDecoder {
             const double hinge[] = {double(file_.s16(entry + 26)), double(file_.s16(entry + 28)),
                                     double(file_.s16(entry + 30))};
             const auto apply = [&](double &x, double &y, double &z) {
-                const double angle = position * 2 * std::numbers::pi / 0x10000;
+                const double angle = position * 2 * std::numbers::pi / full_circle;
                 if (kind == 2)
                     (axis == 1 ? x : axis == 2 ? y : z) += position;
                 else if (kind == 3) {
@@ -232,6 +232,11 @@ class ModelDecoder {
         if (count < 3 || count > 64) {
             problems.push_back(model_.name + ": a polygon has no corners");
             return;
+        }
+        if (pose_.inside) {
+            const unsigned where = file_.u16(at + 10);
+            if (where & 0x20 ? !pose_.nose : where & 2)
+                return;
         }
         std::vector<std::size_t> index(count);
         for (unsigned i = 0; i < count; ++i) {
@@ -481,12 +486,39 @@ Tile read_tile(std::span<const std::uint8_t> data, std::span<const std::uint8_t>
                 normal = normal * -1;
             }
             for (Corner &c : t.corners) {
+                if (c.ny > 0) // it has that of the relief
+                    continue;
                 c.nx = float(normal.x);
                 c.ny = float(normal.y);
                 c.nz = float(normal.z);
             }
             tile.triangles.push_back(t);
         }
+    };
+
+    // All heights of the tile by row, as cells share their edges.
+    const std::size_t some_cell = file.u32(16);
+    const std::size_t across = std::clamp<std::size_t>(file.u32(some_cell + 4), 1, 64),
+                      side = across * Tile::cells + 1;
+    std::vector<double> heights(side * side);
+    for (std::size_t z = 0; z < side; ++z)
+        for (std::size_t x = 0; x < side; ++x) {
+            const std::size_t column = std::min<std::size_t>(x / across, Tile::cells - 1),
+                              row = std::min<std::size_t>(z / across, Tile::cells - 1);
+            const std::size_t at = file.u32(16 + 4 * (row * Tile::cells + column));
+            const std::size_t corner = (z - row * across) * (across + 1) + (x - column * across);
+            heights[z * side + x] = file.s16(at + 0x44 + 10 * corner) * height_unit;
+        }
+    const auto slope = [&](double x, double z) {
+        const double step = Tile::size / double(side - 1);
+        const auto column = std::size_t(x / step + 0.5), row = std::size_t(z / step + 0.5);
+        const std::size_t west = column ? column - 1 : 0, east = std::min(column + 1, side - 1),
+                          south = row ? row - 1 : 0, north = std::min(row + 1, side - 1);
+        return normalize({(heights[row * side + west] - heights[row * side + east]) /
+                              (double(east - west) * step),
+                          1,
+                          (heights[south * side + column] - heights[north * side + column]) /
+                              (double(north - south) * step)});
     };
 
     for (int cell = 0; cell < Tile::cells * Tile::cells; ++cell) {
@@ -509,6 +541,10 @@ Tile read_tile(std::span<const std::uint8_t> data, std::span<const std::uint8_t>
                     corners[i].x = float(west + c * wide);
                     corners[i].y = float(file.s16(record(c, r)) * height_unit);
                     corners[i].z = float(south + r * deep);
+                    const Vec3 normal = slope(corners[i].x, corners[i].z);
+                    corners[i].nx = float(normal.x);
+                    corners[i].ny = float(normal.y);
+                    corners[i].nz = float(normal.z);
                 }
                 const std::uint16_t id = file.u16(quad + 2);
                 if (id & 0x4000) {

@@ -32,7 +32,8 @@ target_link_libraries(jf2_machine PUBLIC PkgConfig::UNICORN PRIVATE nuked_opl3)
 
 # The 3D models, read by native code. Rendering needs no GL at build time.
 add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp src/scene_capture.cpp
-  src/world_state.cpp src/building_shapes.cpp src/third_data.cpp src/third_paint.cpp)
+  src/world_state.cpp src/building_shapes.cpp src/third_data.cpp src/third_paint.cpp
+  src/third_scene.cpp)
 target_compile_options(jf2_models PRIVATE -Wall -Wextra)
 target_link_libraries(jf2_models PUBLIC jf2_machine)
 
@@ -43,6 +44,7 @@ if(JF2_WITH_SDL)
   find_package(SDL3 REQUIRED CONFIG)
   find_package(Threads REQUIRED)
   target_sources(jetfighter-port PRIVATE src/sdl_host.cpp src/gl_presenter.cpp src/gl_view.cpp
+    src/textured_view.cpp
     src/vr_headset.cpp)
   target_compile_definitions(jetfighter-port PRIVATE JF2_SDL)
   target_link_libraries(jetfighter-port PRIVATE SDL3::SDL3 Threads::Threads)

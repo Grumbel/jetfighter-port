@@ -83,6 +83,7 @@ gear is out.
 | Offset | Content |
 | --- | --- |
 | +04 | normal, three words; 0, 0, 0: to be computed |
+| +0A | word: 2 is not drawn from inside; 20h only with a switch, C2769 in the data |
 | +0C | flags |
 | +18, +1B | color of front and back |
 | +1E, +1F | front: in the dark and in full light |
@@ -129,7 +130,7 @@ Gear, flaps, rudders and the like. A movement has 32 bytes, and a word of −1 e
 They are carried out from the last to the first, so a wheel turns before its strut does. In
 a pair, the second word is the vertex. With bit 8000h its place at rest is taken from the
 first word, an offset among those at rest; otherwise it moves on from where the
-movement before has left it. A position is an angle, 10000h for a full circle, or a
+movement before has left it. A position is an angle, 7080h for a full circle, or a
 distance. Negative angles hide the part.
 
 ## Terrain
@@ -181,6 +182,6 @@ Objects follow each other; a length of −1 ends them.
 | +08 | flags; 2 in all files |
 | +0D | byte, which model of the type |
 | +14, +16, +18 | x, z and height in units, from the corner of the cell |
-| +1A | heading, 10000h for a full circle |
+| +1A | heading, 7080h for a full circle |
 
 Type 42h, 292 bytes long, has a box in place of a model.

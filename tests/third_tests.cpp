@@ -136,7 +136,7 @@ void models() {
     CHECK(t.corners[1].y == 2 && t.corners[2].x == 2);
 
     Pose pose;
-    pose.position = [](unsigned index) { return index == 5 ? 0x4000 : 0; };
+    pose.position = [](unsigned index) { return index == 5 ? full_circle / 4 : 0; };
     const Mesh turned = models.decode(model, 0, pose);
     const Corner &moved = turned.triangles[0].corners[2];
     // From two half units beside the hinge to two before it.

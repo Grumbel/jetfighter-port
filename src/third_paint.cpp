@@ -25,7 +25,7 @@ std::vector<std::uint8_t> need(const std::filesystem::path &directory, const cha
         throw std::runtime_error(std::string(name) + " is missing in " + directory.string());
     return read_file(path);
 }
-constexpr std::size_t kept_tiles = 64;
+constexpr std::size_t kept_tiles = 160;
 } // namespace
 
 std::filesystem::path find_below(const std::filesystem::path &directory, std::string_view path) {
@@ -62,6 +62,32 @@ const Model *Assets::object(int type, int variant) const {
     return last;
 }
 
+Tile open_sea() {
+    Tile tile;
+    constexpr int squares = 10, size = 128;
+    constexpr double step = Tile::size / squares;
+    for (int z = 0; z < squares; ++z)
+        for (int x = 0; x < squares; ++x) {
+            const auto corner = [&](int dx, int dz) {
+                Corner c;
+                c.x = float((x + dx) * step);
+                c.z = float((z + dz) * step);
+                c.ny = 1;
+                c.u = float(dx * size);
+                c.v = float(dz * size);
+                return c;
+            };
+            Triangle t;
+            t.kind = Triangle::textured;
+            t.texture = 1;
+            t.corners = {corner(0, 0), corner(0, 1), corner(1, 1)};
+            tile.triangles.push_back(t);
+            t.corners = {corner(0, 0), corner(1, 1), corner(1, 0)};
+            tile.triangles.push_back(t);
+        }
+    return tile;
+}
+
 std::shared_ptr<const Tile> Assets::tile(int x, int z, bool fine) {
     for (std::size_t i = 0; i < kept_.size(); ++i)
         if (kept_[i].x == x && kept_[i].z == z && kept_[i].fine == fine) {
@@ -79,12 +105,15 @@ std::shared_ptr<const Tile> Assets::tile(int x, int z, bool fine) {
 }
 
 TextureImage Assets::image(std::uint32_t number, const Palette &colors) const {
-    TextureImage image;
     const auto &set = number & land_texture ? land : things;
     const std::size_t index = number & 0xffff;
-    if (index >= set.size() || !set[index].size)
+    return index < set.size() ? image(set[index], number, colors) : TextureImage{};
+}
+
+TextureImage Assets::image(const Texture &texture, std::uint32_t number, const Palette &colors) {
+    TextureImage image;
+    if (!texture.size)
         return image;
-    const Texture &texture = set[index];
     image.size = texture.size;
     image.repeats = !(number & land_texture);
     image.pixels.reserve(texture.pixels.size() * 4);
@@ -112,7 +141,7 @@ TextureImage Assets::image(std::uint32_t number, const Palette &colors) const {
 }
 
 Placement upright(const Vec3 &position, double heading) {
-    const double angle = heading * 2 * std::numbers::pi / 0x10000;
+    const double angle = heading * 2 * std::numbers::pi / full_circle;
     Placement p;
     p.position = position;
     p.right = {std::cos(angle), 0, std::sin(angle)};
@@ -227,9 +256,14 @@ void Painter::land(const Tile &tile, const Vec3 &position, double stretch,
             batch = wanted;
             to = &list.triangles[batch];
         }
-        for (const Corner &c : t.corners)
+        for (const Corner &c : t.corners) {
+            // The simulator does this when it loads a tile, with this light from the west.
+            const double shade =
+                std::clamp(626.0 + 242 * c.nx - 589 * c.ny - 8 * c.nz, 0.0, 255.0) / 255;
+            const auto v = std::uint8_t(255 * (1 - shade * (1 - dark_picture)));
             to->push_back({float(-(position.x + c.x * stretch)), float(position.y + c.y),
-                           float(position.z + c.z), c.u, c.v, 255, 255, 255, 255});
+                           float(position.z + c.z), c.u, c.v, v, v, v, 255});
+        }
     }
 }
 

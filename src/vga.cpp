@@ -422,6 +422,34 @@ unsigned Vga::dac_index(unsigned color) const {
     return index | (attr_[0x14] & 12) << 4;
 }
 
+unsigned Vga::line_compare() const {
+    // It restarts scanout at address 0. 200-line modes are scanned twice, so the
+    // register counts doubled lines there.
+    return (crtc_[0x18] | (crtc_[7] & 0x10 ? 0x100 : 0) | (crtc_[9] & 0x40 ? 0x200 : 0)) /
+           (height() == 200 ? 2 : 1);
+}
+
+std::vector<std::uint8_t> Vga::indices() const {
+    const unsigned w = unsigned(width()), h = unsigned(height());
+    std::vector<std::uint8_t> out(std::size_t(w) * h);
+    const unsigned compare = line_compare();
+    for (unsigned y = 0; y < h; ++y) {
+        const auto to = out.begin() + std::ptrdiff_t(std::size_t(y) * w);
+        if (svga()) {
+            for (unsigned x = 0; x < w; ++x)
+                to[x] = vram_[(svga_.start + y * svga_.pitch + x) % svga_memory_size];
+        } else if (mode_ == 0x13) {
+            const bool split = y > compare;
+            const unsigned base = split ? 0 : start_address(), line = split ? y - compare - 1 : y;
+            const unsigned row = base + line * crtc_[0x13] * 2,
+                           pan = split ? 0 : (attr_[0x13] >> 1) & 3;
+            for (unsigned x = 0; x < w; ++x)
+                to[x] = planes_[(x + pan) & 3][(row + (x + pan) / 4) & 0xffff];
+        }
+    }
+    return out;
+}
+
 std::vector<std::uint32_t> Vga::pixels(std::span<const std::uint8_t> text) const {
     if (text.size() < 32768)
         throw std::runtime_error("text memory is 32K");
@@ -430,11 +458,10 @@ std::vector<std::uint32_t> Vga::pixels(std::span<const std::uint8_t> text) const
     std::array<std::uint32_t, 256> palette;
     for (unsigned i = 0; i < 256; ++i)
         palette[i] = rgb(dac_index(i));
-    if (svga()) {
-        for (unsigned y = 0; y < h; ++y)
-            for (unsigned x = 0; x < w; ++x)
-                out[y * w + x] =
-                    palette[vram_[(svga_.start + y * svga_.pitch + x) % svga_memory_size]];
+    if (svga() || mode_ == 0x13) {
+        const auto colors = indices();
+        std::transform(colors.begin(), colors.end(), out.begin(),
+                       [&](std::uint8_t color) { return palette[color]; });
         return out;
     }
     const unsigned start = (unsigned(crtc_[0x0c]) << 8) | crtc_[0x0d];
@@ -467,28 +494,17 @@ std::vector<std::uint32_t> Vga::pixels(std::span<const std::uint8_t> text) const
             }
         return out;
     }
-    // Line compare restarts scanout at address 0. 200-line modes are scanned
-    // twice, so the register counts doubled lines there.
-    const unsigned compare =
-        (crtc_[0x18] | (crtc_[7] & 0x10 ? 0x100 : 0) | (crtc_[9] & 0x40 ? 0x200 : 0)) /
-        (h == 200 ? 2 : 1);
+    const unsigned compare = line_compare();
     for (unsigned y = 0; y < h; ++y) {
         const bool split = y > compare;
         const unsigned base = split ? 0 : start, line = split ? y - compare - 1 : y;
-        if (mode_ == 0x13) {
-            const unsigned row = base + line * crtc_[0x13] * 2,
-                           pan = split ? 0 : (attr_[0x13] >> 1) & 3;
-            for (unsigned x = 0; x < w; ++x)
-                out[y * w + x] = palette[planes_[(x + pan) & 3][(row + (x + pan) / 4) & 0xffff]];
-        } else {
-            const unsigned row = base + line * crtc_[0x13] * 2, pan = split ? 0 : attr_[0x13] & 7;
-            for (unsigned x = 0; x < w; ++x) {
-                const unsigned offset = (row + (x + pan) / 8) & 0xffff, shift = 7 - ((x + pan) & 7);
-                unsigned color = 0;
-                for (unsigned p = 0; p < 4; ++p)
-                    color |= ((planes_[p][offset] >> shift) & 1) << p;
-                out[y * w + x] = palette[color & attr_[0x12] & 15];
-            }
+        const unsigned row = base + line * crtc_[0x13] * 2, pan = split ? 0 : attr_[0x13] & 7;
+        for (unsigned x = 0; x < w; ++x) {
+            const unsigned offset = (row + (x + pan) / 8) & 0xffff, shift = 7 - ((x + pan) & 7);
+            unsigned color = 0;
+            for (unsigned p = 0; p < 4; ++p)
+                color |= ((planes_[p][offset] >> shift) & 1) << p;
+            out[y * w + x] = palette[color & attr_[0x12] & 15];
         }
     }
     return out;

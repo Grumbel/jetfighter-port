@@ -14,6 +14,9 @@
 namespace jf2 {
 
 class Machine;
+namespace third {
+struct Picture;
+}
 
 // What there is around the eye in one of the simulator's pictures, before
 // projection. The eye is at the origin and the axes are those of the world. It
@@ -21,6 +24,8 @@ class Machine;
 // of view, a turned head or two eyes.
 struct Scene {
     bool valid = false; // false: a map, a menu or a briefing, no 3D view
+    // Of JetFighter III, which has this in place of list and haze.
+    std::shared_ptr<const third::Picture> third;
     DrawList list;
     Vec3 right_to_left{1, 0, 0}, up{0, 1, 0}, forward{0, 0, 1};
     // Tangents of half the picture's 320 pixels and rows; zooming shrinks them.

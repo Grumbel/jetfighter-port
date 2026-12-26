@@ -4,6 +4,8 @@
 #include "gl_presenter.hpp"
 #include "gl_view.hpp"
 #include "machine.hpp"
+#include "textured_view.hpp"
+#include "third_scene.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -77,6 +79,12 @@ struct Frame {
           scene(std::move(of)) {
         if (!scene)
             return;
+        if (scene->third) {
+            for (const std::uint8_t color : machine.vga().indices())
+                hole.push_back(color == third::Picture::world_color);
+            glass_frame.resize(hole.size());
+            return;
+        }
         const auto layers = machine.layers();
         hole.resize(layers.size());
         glass_frame.resize(layers.size());
@@ -98,6 +106,9 @@ struct GlPresenter::Impl {
     SDL_Window *window = nullptr;
     SDL_GLContext context = nullptr;
     std::unique_ptr<GlView> view;
+    std::unique_ptr<TexturedView> textured; // for JetFighter III
+    std::optional<third::Palette> texture_palette;
+    GlLoader loader;
     std::unique_ptr<VrHeadset> headset;
     std::atomic<bool> in_flight = false; // what was shown last
 
@@ -121,6 +132,7 @@ struct GlPresenter::Impl {
             SDL_GL_MakeCurrent(window, context);
         }
         headset.reset();
+        textured.reset();
         view.reset();
         if (context)
             SDL_GL_DestroyContext(context);
@@ -140,10 +152,36 @@ struct GlPresenter::Impl {
         return r;
     }
     void upload(const Frame &frame) {
+        if (const auto &picture = frame.scene->third) {
+            if (!textured)
+                textured = std::make_unique<TexturedView>(loader);
+            if (texture_palette != picture->palette) {
+                texture_palette = picture->palette;
+                textured->textures(
+                    [assets = picture->assets, palette = picture->palette](std::uint32_t texture) {
+                        return assets->image(texture, palette);
+                    });
+            }
+            for (const auto &[number, image] : picture->live)
+                textured->replace(number, image);
+            textured->upload(picture->list);
+            return;
+        }
         view->palette(frame.palette);
         view->haze(frame.palette[0x6f], frame.scene->haze);
         constexpr Vec3 eye{}; // of the scene, whose list counts from it
         view->upload(frame.scene->list, false, &eye);
+    }
+
+    static double unit(const Scene &scene) { // in metres
+        return scene.third ? third::metres_per_unit : metres_per_unit;
+    }
+    void draw_world(const Scene &scene, int x, int y, int width, int height, const Mat4 &lens,
+                    const Mat4 &turned, const GlView::Options &look) {
+        if (scene.third)
+            textured->draw(x, y, width, height, lens, turned, scene.third->air, {});
+        else
+            view->draw(x, y, width, height, multiply(lens, turned), look);
     }
 
     // False if the headset takes no picture now.
@@ -196,9 +234,9 @@ struct GlPresenter::Impl {
             GlView::Options look;
             look.point_scale = float(std::sqrt(eye.width / (eye.right - eye.left) * tan_side / 160 *
                                                eye.height / (eye.up_tangent - eye.down) * tan_row));
-            view->draw(0, 0, eye.width, eye.height,
-                       multiply(lens, look_along(to_world(eye.position) * (1 / metres_per_unit),
-                                                 to_world(eye.forward), to_world(eye.up))),
+            draw_world(*scene, 0, 0, eye.width, eye.height, lens,
+                       look_along(to_world(eye.position) * (1 / unit(*scene)),
+                                  to_world(eye.forward), to_world(eye.up)),
                        look);
             // The middle of the view is that of its rows, not of the picture.
             const auto screen = [&](double distance) {
@@ -336,7 +374,7 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height) {
             const double view_rows = scene->rows;
             const int rows = int(r.height * view_rows / picture_rows + 0.5);
             const double offset =
-                options.stereo ? (eye ? 0.5 : -0.5) * eye_distance / metres_per_unit : 0;
+                options.stereo ? (eye ? 0.5 : -0.5) * eye_distance / unit(*scene) : 0;
             const Vec3 at = scene->right_to_left * -offset;
             GlView::Options look;
             // An original pixel is not square, but has this area.
@@ -346,11 +384,10 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height) {
             // from there to the edges of the window.
             const double middle_x = r.x + r.width / 2.0, middle_y = r.y + r.height - rows / 2.0;
             const double across = 2 * scene->tan_side / r.width, upward = 2 * scene->tan_up / rows;
-            const Mat4 matrix =
-                multiply(projection((left - middle_x) * across, (left + full - middle_x) * across,
-                                    -middle_y * upward, (height - middle_y) * upward, 0.05),
-                         look_along(at, scene->forward, scene->up));
-            view->draw(left, 0, full, height, matrix, look);
+            draw_world(*scene, left, 0, full, height,
+                       projection((left - middle_x) * across, (left + full - middle_x) * across,
+                                  -middle_y * upward, (height - middle_y) * upward, 0.05),
+                       look_along(at, scene->forward, scene->up), look);
         }
     }
     const auto &hole = frame.hole;
@@ -385,6 +422,7 @@ GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_un
         fail("OpenGL context");
     SDL_GL_SetSwapInterval(0); // the machine's clock paces the frames
     const GlLoader loader = [](const char *name) -> GlProc { return SDL_GL_GetProcAddress(name); };
+    s.loader = loader;
     s.view = std::make_unique<GlView>(loader, options.gles);
     if (options.vr) {
         s.headset = std::make_unique<VrHeadset>(loader, options.simulated_head);

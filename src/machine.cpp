@@ -23,7 +23,8 @@ std::string hex(unsigned value, int digits = 4) {
 }
 } // namespace
 
-Machine::Machine(Drive &drive, Config config) : drive_(drive), config_(config), opl_(config.sound_blaster) {
+Machine::Machine(Drive &drive, Config config)
+    : drive_(drive), config_(config), opl_(config.sound_blaster) {
     if (!config_.cycles_per_ms)
         throw std::runtime_error("cycles must not be zero");
     // Fresh pages are zero, and those never used cost nothing.
@@ -38,8 +39,7 @@ Machine::Machine(Drive &drive, Config config) : drive_(drive), config_(config), 
         check(uc_open(UC_ARCH_X86, UC_MODE_16, &uc_));
         check(uc_mem_map_ptr(uc_, 0, 0xa0000, UC_PROT_ALL, memory_));
         map_graphics(uc_);
-        check(uc_mem_map_ptr(uc_, 0xb0000, memory_size - 0xb0000, UC_PROT_ALL,
-                             memory_ + 0xb0000));
+        check(uc_mem_map_ptr(uc_, 0xb0000, memory_size - 0xb0000, UC_PROT_ALL, memory_ + 0xb0000));
         add_hooks(uc_, false);
         install_rom();
     } catch (...) {
@@ -91,10 +91,10 @@ void Machine::add_hooks(uc_engine *uc, bool of_protected) {
                               };
     check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void *>(on_int), this, 1, 0));
     check(uc_hook_add(uc, &hook, UC_HOOK_BLOCK,
-                      reinterpret_cast<void *>(+[](uc_engine *, std::uint64_t address,
-                                                   std::uint32_t size, void *self) {
-                          static_cast<Machine *>(self)->on_block(address, size);
-                      }),
+                      reinterpret_cast<void *>(
+                          +[](uc_engine *, std::uint64_t address, std::uint32_t size, void *self) {
+                              static_cast<Machine *>(self)->on_block(address, size);
+                          }),
                       this, 1, 0));
     check(uc_hook_add(uc, &hook, UC_HOOK_INSN_INVALID,
                       reinterpret_cast<void *>(+[](uc_engine *, void *self) -> bool {
@@ -111,13 +111,13 @@ void Machine::add_hooks(uc_engine *uc, bool of_protected) {
                       }),
                       this, 1, 0));
     check(uc_hook_add(uc, &hook, UC_HOOK_INSN,
-                      reinterpret_cast<void *>(
-                          +[](uc_engine *, std::uint32_t port, int size, void *self) -> std::uint32_t {
-                              auto &m = *static_cast<Machine *>(self);
-                              std::uint32_t value = 0xffffffff;
-                              m.guarded([&] { value = m.port_in(port, size); });
-                              return value;
-                          }),
+                      reinterpret_cast<void *>(+[](uc_engine *, std::uint32_t port, int size,
+                                                   void *self) -> std::uint32_t {
+                          auto &m = *static_cast<Machine *>(self);
+                          std::uint32_t value = 0xffffffff;
+                          m.guarded([&] { value = m.port_in(port, size); });
+                          return value;
+                      }),
                       this, 1, 0, UC_X86_INS_IN));
     check(uc_hook_add(uc, &hook, UC_HOOK_INSN,
                       reinterpret_cast<void *>(+[](uc_engine *, std::uint32_t port, int size,
@@ -334,7 +334,8 @@ bool Machine::block_interrupt_shadow() const {
         return false;
     std::uint8_t tail[4]{};
     const unsigned count = std::min<std::uint32_t>(4, last_size_);
-    if (uc_mem_read(running(), last_block_ + last_size_ - count, tail + 4 - count, count) != UC_ERR_OK)
+    if (uc_mem_read(running(), last_block_ + last_size_ - count, tail + 4 - count, count) !=
+        UC_ERR_OK)
         return false;
     return tail[3] == 0x17 || (tail[2] == 0x8e && (tail[3] & 0xf8) == 0xd0) ||
            (tail[1] == 0x8e && (tail[2] & 0xf8) == 0x50) || (tail[0] == 0x8e && tail[1] == 0x16) ||
@@ -389,8 +390,8 @@ void Machine::run_until(std::uint64_t target_us) {
         budget_ = std::max<std::uint64_t>(1, (ticks * rate + Pit::frequency - 1) / Pit::frequency);
         stop_requested_ = idle_ = false;
         const bool wide = in_protected();
-        const std::uint32_t begin = wide ? wide_reg(UC_X86_REG_EIP)
-                                         : linear(reg(UC_X86_REG_CS), reg(UC_X86_REG_IP));
+        const std::uint32_t begin =
+            wide ? wide_reg(UC_X86_REG_EIP) : linear(reg(UC_X86_REG_CS), reg(UC_X86_REG_IP));
         const auto status = uc_emu_start(running(), begin, 0xffffffff, 0, 0);
         if (!failure_.empty())
             throw std::runtime_error(failure_ + " at " + describe_cpu());
@@ -727,9 +728,10 @@ Screen Machine::screen() const {
 }
 
 void Machine::watch(std::uint32_t address, std::function<void()> callback) {
-    auto &w = *watches_.emplace_back(new Watch{this, std::move(callback), 0});
+    uc_engine *const uc = dpmi_ && address >= Dpmi::heap ? dpmi_->uc : uc_;
+    auto &w = *watches_.emplace_back(new Watch{this, std::move(callback), uc, 0});
     check(uc_hook_add(
-        uc_, &w.hook, UC_HOOK_CODE,
+        uc, &w.hook, UC_HOOK_CODE,
         reinterpret_cast<void *>(+[](uc_engine *, std::uint64_t, std::uint32_t, void *watch) {
             auto &entry = *static_cast<Watch *>(watch);
             if (entry.machine->failure_.empty())
@@ -737,13 +739,14 @@ void Machine::watch(std::uint32_t address, std::function<void()> callback) {
         }),
         &w, address, address));
     // Code that was already translated does not know about the watch.
-    check(uc_ctl_flush_tb(uc_));
+    check(uc_ctl_flush_tb(uc));
 }
 
 void Machine::clear_watches() {
-    for (const auto &w : watches_)
-        check(uc_hook_del(uc_, w->hook));
-    check(uc_ctl_flush_tb(uc_));
+    for (const auto &w : watches_) {
+        check(uc_hook_del(w->uc, w->hook));
+        check(uc_ctl_flush_tb(w->uc));
+    }
     watches_.clear();
 }
 

@@ -74,6 +74,7 @@ class TexturedView {
     // Where textures come from when they are first used.
     using Source = std::function<TextureImage(std::uint32_t texture)>;
     void textures(Source source); // forgets the old ones
+    void replace(std::uint32_t texture, const TextureImage &image); // one that changes
     void upload(const TexturedList &list);
     struct Options {
         bool wireframe = false;

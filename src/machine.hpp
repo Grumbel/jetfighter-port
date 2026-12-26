@@ -113,8 +113,11 @@ class Machine {
     // segment is 0 while it does not.
     std::uint32_t simulator_data() const { return simulator_data_; }
     Game game() const { return game_; } // which simulator it is
-    // Calls back just before the instruction at a linear address runs. Not
-    // to be used from within a callback.
+    std::span<std::uint8_t> writable_memory() {
+        return {memory_, dpmi_ ? std::size_t(Dpmi::memory_end) : 0xa0000};
+    }
+    // Calls back just before the instruction at a linear address runs, in protected
+    // mode if it is in extended memory. Not to be used from within a callback.
     void watch(std::uint32_t address, std::function<void()> callback);
     void clear_watches();
     void poke16(std::uint32_t address, std::uint16_t value);
@@ -272,6 +275,7 @@ class Machine {
     struct Watch {
         Machine *machine;
         std::function<void()> callback;
+        uc_engine *uc;
         uc_hook hook;
     };
     std::vector<std::unique_ptr<Watch>> watches_;

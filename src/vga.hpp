@@ -72,6 +72,8 @@ class Vga {
     void drawing(Layer layer) { layer_ = layer; }
     // For each pixel of a picture in mode 13h or 0Dh: what drew it last.
     std::vector<Layer> layers() const;
+    // The colors of a picture as they are in memory; only where a pixel is a byte.
+    std::vector<std::uint8_t> indices() const;
     void attribute(unsigned index, std::uint8_t value) { attr_[index & 31] = value; }
     std::uint8_t attribute(unsigned index) const { return attr_[index & 31]; }
     void dac(std::uint8_t index, std::uint8_t r, std::uint8_t g, std::uint8_t b);
@@ -92,6 +94,7 @@ class Vga {
 
   private:
     std::uint32_t rgb(unsigned index) const;
+    unsigned line_compare() const;
     bool chain4() const { return seq_[4] & 8; }
     std::uint8_t mode_ = 3;
     SvgaState svga_;

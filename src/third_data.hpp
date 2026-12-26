@@ -18,6 +18,7 @@ namespace jf2::third {
 
 // Of the world and of all distances.
 inline constexpr double metres_per_unit = 0.3429; // 9/8 feet
+inline constexpr int full_circle = 0x7080;        // in the units of angles
 
 struct Texture {
     int size = 0; // of both sides, a power of two; 0: there is none
@@ -82,8 +83,11 @@ struct Mesh {
 struct Pose {
     // Which of several versions of a part is drawn.
     std::function<unsigned(unsigned index)> choice;
-    // Angles, 10000h for a full circle, or distances. Negative angles hide a part.
+    // Angles in units of a full_circle, or distances. Negative angles hide a part.
     std::function<int(unsigned index)> position;
+    // Seen from the seat, without what would be in the way there.
+    bool inside = false;
+    bool nose = false; // but with the nose of the aircraft
 };
 
 struct ModelLevel {
@@ -99,7 +103,7 @@ struct Model {
     unsigned scale = 0;  // vertices are in 1/2^scale units
     unsigned size = 0;
     std::vector<ModelLevel> levels; // nearest first
-    ModelLevel seat;                // what the pilot of this aircraft sees of it
+    ModelLevel seat;                // what is left of it in a view ahead without the cockpit
 };
 
 class Models {
@@ -126,7 +130,7 @@ struct Tile {
     struct Object {
         double x = 0, y = 0, z = 0; // from the south-west corner
         int type = 0, variant = 0;
-        std::uint16_t heading = 0; // 10000h for a full circle
+        std::uint16_t heading = 0; // by full_circle
         bool general = false;      // type is in the simulator's table of objects
     };
     std::vector<Triangle> triangles; // texture numbers are those of JF3X12A.DAT

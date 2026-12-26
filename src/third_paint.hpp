@@ -35,8 +35,9 @@ class Assets {
 
     // For TexturedList::Batch::texture.
     static constexpr std::uint32_t land_texture = 0x10000, thing_texture = 0x20000,
-                                   glow_texture = 0x40000;
+                                   glow_texture = 0x40000, live_texture = 0x80000;
     TextureImage image(std::uint32_t texture, const Palette &palette) const;
+    static TextureImage image(const Texture &texture, std::uint32_t number, const Palette &palette);
 
   private:
     std::filesystem::path directory_;
@@ -47,6 +48,9 @@ class Assets {
     };
     std::vector<Kept> kept_;
 };
+
+// What there is where the CD has no terrain.
+Tile open_sea();
 
 // A file below a directory, by names in any case. Empty if there is none.
 std::filesystem::path find_below(const std::filesystem::path &directory, std::string_view path);
@@ -60,7 +64,7 @@ struct Placement {
     }
     Vec3 turned(const Vec3 &v) const { return {dot(v, right), dot(v, up), dot(v, forward)}; }
 };
-// By a heading, 10000h for a full circle, clockwise from north.
+// By a heading in units of a full_circle, clockwise from north.
 Placement upright(const Vec3 &position, double heading);
 
 // Puts decoded triangles into lists, in the light and color they have there.

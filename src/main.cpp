@@ -8,6 +8,7 @@
 #include "machine.hpp"
 #include "png.hpp"
 #include "scene_capture.hpp"
+#include "third_scene.hpp"
 #include "vr_headset.hpp"
 #ifdef JF2_SDL
 #include "gl_presenter.hpp"
@@ -102,7 +103,7 @@ Diagnostics:
 struct Options {
     fs::path game, state, cd;
     std::string program = "JF2.EXE", arguments, wav, joystick;
-    unsigned cycles = 0; // as the game needs
+    unsigned cycles = 0;            // as the game needs
     std::optional<int> flight_time; // minutes of the day
     std::optional<jf2::FlightSetup> flight;
     std::string mission, aircraft, weapons;
@@ -487,14 +488,15 @@ int run(Options options) {
     if (!options.cycles)
         options.cycles = third ? 100000 : 12000;
     if (third) {
-        if (options.flight || options.native || options.list_missions)
-            throw UsageError("JetFighter III has no flight options and no native view yet");
+        if (options.gles)
+            throw UsageError("--gles does not draw JetFighter III, which needs OpenGL 3.3");
+        if (options.flight || options.flight_time || options.list_missions)
+            throw UsageError("JetFighter III has no flight options; its missions are in its menu");
         if (!options.program_set)
             options.program = "JF3.EXE";
         default_third_settings(drive);
-    } else
-        if (!options.program_set && !drive.exists("JF2.EXE") && drive.exists("JF.EXE"))
-            options.program = "JF.EXE";
+    } else if (!options.program_set && !drive.exists("JF2.EXE") && drive.exists("JF.EXE"))
+        options.program = "JF.EXE";
     // The intro is three pictures. Without them the menu never appears;
     // "JF B" is the game's own way past that.
     if (options.arguments.empty() && drive.resolve(options.program) == "JF.EXE" &&
@@ -586,9 +588,19 @@ int run(Options options) {
         machine.skip_program("JF2A.EXE", 0x93);
     }
     std::optional<jf2::SceneCapture> capture;
+    std::optional<jf2::third::Capture> third_capture;
     if (options.native || options.scene_stats || !options.native_shots.empty() ||
-        options.flight_time)
-        capture.emplace(machine);
+        options.flight_time) {
+        if (third)
+            third_capture.emplace(machine, options.cd.empty() ? options.game : options.cd);
+        else
+            capture.emplace(machine);
+    }
+    if (third_capture)
+        third_capture->head_turns = options.vr;
+    const auto shown = [&]() -> const jf2::Scene * {
+        return third_capture ? third_capture->shown() : capture ? capture->shown() : nullptr;
+    };
     if (capture)
         capture->flight_time = options.flight_time, capture->head_turns = options.vr;
     std::uint64_t scenes = 0, last_scene = 0, imprecise = 0;
@@ -639,7 +651,7 @@ int run(Options options) {
         for (auto &[at, path] : options.native_shots)
             if (at <= now && !path.empty()) {
                 int width = 0, height = 0;
-                offscreen->draw(machine, capture->shown());
+                offscreen->draw(machine, shown());
                 const auto picture = offscreen->pixels(width, height);
                 write_file(path, jf2::encode_png(unsigned(width), unsigned(height), picture));
                 path.clear();
@@ -665,7 +677,9 @@ int run(Options options) {
         }
         if (capture)
             capture->update();
-        const jf2::Scene *scene = capture ? capture->shown() : nullptr;
+        if (third_capture)
+            third_capture->update();
+        const jf2::Scene *scene = shown();
         if (options.scene_stats && scene && scene->number != last_scene) {
             last_scene = scene->number;
             imprecise += scene->stats.camera_error >= 0.03;
@@ -695,7 +709,8 @@ int run(Options options) {
     }
     if (options.scene_stats) {
         std::cerr << scenes << " scenes, " << imprecise << " without a precise camera\n";
-        for (const std::string &problem : capture->take_problems())
+        for (const std::string &problem :
+             third_capture ? third_capture->take_problems() : capture->take_problems())
             std::cerr << "problem: " << problem << '\n';
     }
     if (!options.wav.empty())
