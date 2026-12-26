@@ -237,6 +237,7 @@ struct Window {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
         window = SDL_CreateWindow("JetFighter III models", o.width, o.height,
                                   SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
                                       (o.screenshot.empty() ? 0 : SDL_WINDOW_HIDDEN));

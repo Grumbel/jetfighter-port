@@ -83,6 +83,9 @@ class Painter {
     // The other sides of closed surfaces in one color, for an eye inside of them.
     static void lining(const Mesh &mesh, const Placement &where, const Rgb &color,
                        TexturedList &list);
+    // What the mesh keeps the sunlight from, on a plane through ground.
+    void shadow(const Mesh &mesh, const Placement &where, const Vec3 &ground, const Vec3 &normal,
+                TexturedList &list) const;
     // A tile of terrain, whose x is stretched by the cosine of the latitude.
     void land(const Tile &tile, const Vec3 &position, double stretch, TexturedList &list) const;
 

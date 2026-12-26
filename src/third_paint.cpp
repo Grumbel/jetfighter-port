@@ -26,6 +26,7 @@ std::vector<std::uint8_t> need(const std::filesystem::path &directory, const cha
     return read_file(path);
 }
 constexpr std::size_t kept_tiles = 160;
+constexpr std::uint8_t shadow_strength = 0x80;
 } // namespace
 
 std::filesystem::path find_below(const std::filesystem::path &directory, std::string_view path) {
@@ -259,6 +260,25 @@ void Painter::lining(const Mesh &mesh, const Placement &where, const Rgb &color,
     }
 }
 
+void Painter::shadow(const Mesh &mesh, const Placement &where, const Vec3 &ground,
+                     const Vec3 &normal, TexturedList &list) const {
+    const double steep = dot(sunlight, normal);
+    if (steep > -0.05) // the sun is too low, or on the other side
+        return;
+    auto &to = list.triangles[{TexturedList::shadow, 0}];
+    for (const Triangle &t : mesh.triangles) {
+        if (t.decal || t.kind == Triangle::glow || t.light == Triangle::flame)
+            continue;
+        std::array<TexturedVertex, 3> corners{};
+        for (std::size_t i = 0; i < 3; ++i) {
+            const Vec3 at = where.out({t.corners[i].x, t.corners[i].y, t.corners[i].z});
+            const Vec3 on = at + sunlight * (dot(ground - at, normal) / steep);
+            corners[i] = {float(-on.x), float(on.y), float(on.z), 0, 0, 0, 0, 0, shadow_strength};
+        }
+        for (const std::size_t i : {0, 1, 2, 0, 2, 1})
+            to.push_back(corners[i]);
+    }
+}
 void Painter::land(const Tile &tile, const Vec3 &position, double stretch,
                    TexturedList &list) const {
     TexturedList::Batch batch;

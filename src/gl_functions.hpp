@@ -14,6 +14,8 @@
 namespace jf2 {
 
 inline constexpr unsigned GL_POINTS = 0, GL_LINES = 1, GL_TRIANGLES = 4;
+inline constexpr unsigned GL_STENCIL_BUFFER_BIT = 0x400, GL_STENCIL_TEST = 0xb90;
+inline constexpr unsigned GL_EQUAL = 0x202, GL_KEEP = 0x1e00, GL_INCR = 0x1e02;
 inline constexpr unsigned GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x4000;
 inline constexpr unsigned GL_LEQUAL = 0x203, GL_DEPTH_TEST = 0xb71, GL_SCISSOR_TEST = 0xc11;
 inline constexpr unsigned GL_UNSIGNED_BYTE = 0x1401, GL_FLOAT = 0x1406, GL_RGBA = 0x1908;
@@ -38,6 +40,9 @@ struct GlFunctions {
     F(void, Enable, unsigned)                                                                      \
     F(void, Disable, unsigned)                                                                     \
     F(void, DepthFunc, unsigned)                                                                   \
+    F(void, ClearStencil, int)                                                                     \
+    F(void, StencilFunc, unsigned, int, unsigned)                                                  \
+    F(void, StencilOp, unsigned, unsigned, unsigned)                                               \
     F(void, DepthMask, unsigned char)                                                              \
     F(void, ClearColor, float, float, float, float)                                                \
     F(void, Clear, unsigned)                                                                       \

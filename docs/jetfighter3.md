@@ -119,3 +119,49 @@ those are called for things behind the eye as well.
 | 3D4 | cdDrive |
 | 3DC | startMode, aniVidMode, drawScheme, menuMovies, gameMovies, flicFps, debug, develop, pilot |
 | 414 | vesaBankShift, then the VESA modes for 640x350, 640x400, 640x480, 512x384 |
+
+### Airports
+
+Runways are neither in the terrain's polygons nor among its objects. `106B58` has four slots
+of 20h bytes for the quarters of terrain around the eye:
+
+| Offset | Content |
+| --- | --- |
+| +00 | address of the airports file; with flag 20h that at [`FB034`] is used instead |
+| +18, +1A | words, x and z of the quarter, in half degrees |
+| +1C | flags; 1: in use |
+
+The dword at +04 of the file is the offset of a list of offsets from that list, one for each
+runway, up to −1. All places are in 1/256 units from the corner of the quarter. x is
+stretched like the map; a runway gets its true shape back around its middle (`61C36`).
+
+| Offset in a runway | Content |
+| --- | --- |
+| +00 | name, as `SAOC_04` |
+| +14, +18, +1C, +20 | x and z of both ends |
+| +39 | which list of pieces: 0 `26EE44`, 1 and 2 `26F024`, 3 `26E920` |
+| +3C | how often the picture of the surface repeats |
+| +44, +54 | words; 0: there is no surface before this end |
+| +60 … | pieces of 34h bytes: flags (1: not there), a word with the character, four corners |
+| +950 | rows of lamps of 30h bytes, up to −1 |
+
+The lists of pieces have 20h bytes for each: at +18 the offset of its corners in the
+runway, at +1C the material. An earlier piece lies on top of a later one. Materials are at
+`26F428`, 20h bytes each: the texture (of the models) and u, v, u, v of two opposite corners,
+1000000h for the whole picture. A negative texture stands for a digit or letter, whose
+material is at `26F604`.
+
+| Offset in a row of lamps | Content |
+| --- | --- |
+| +00 | the last level of distance that has it; they begin at 3072, 4096 and 10240 units |
+| +04, +10 | first and last place |
+| +1C | number of lamps less one, halved with each level |
+| +20 | which one is lit in a row that runs |
+| +24, +28 | color, and that from the other side |
+| +2C | flags: 1 other way around, 2 has two colors, 4 runs, 8 shows red below the glide path |
+
+### Shadows
+
+Instruction 2Ch of a model draws its shadow (`37B85`): the outline, projected along the
+sunlight onto the polygon below, darkens what is there. The native view does the same with all
+polygons of the model.

@@ -169,8 +169,8 @@ Unlike in the original, water fades into the haze like the land does.
 rebuilt worlds are those of v1.05wp in VGA and of JetFighter I. Other builds show
 their own picture in that window.
 
-It works for JetFighter III, too, in all of its video modes: terrain, models, cockpit, clouds,
-stars and explosions are drawn with textures from the CD, and the displays of the cockpit
+It works for JetFighter III, too, in all of its video modes: terrain, airports, models, cockpit,
+clouds, stars and explosions are drawn with textures from the CD, and the displays of the cockpit
 come from the running game.
 
 `--vr` shows the same on a headset through OpenXR (SteamVR, Monado, WiVRn), with

@@ -56,12 +56,20 @@ constexpr std::uint32_t cloud_table = 0x134e78, cloud_height = 0x1b81e8, cloud_s
 constexpr std::uint32_t clouds_shown = 0x1b5a82, clouds_hidden = 0x1c7cff;
 constexpr std::uint32_t visibility = 0x11d7ec, most_visibility = 0x11d7e0;
 constexpr std::uint32_t stars = 0x1b34b0, stars_end = 0x1b5a74, most_stars = 1024;
+// Quarters of the terrain with airports, those of the open one, and what all runways
+// are made of: three lists of pieces, and the materials of those.
+constexpr std::uint32_t slots = 0x106b58, slot_size = 0x20, common_airport = 0xfb034;
+constexpr std::uint32_t pieces[] = {0x26ee44, 0x26f024, 0x26f024, 0x26e920}, piece_size = 0x20;
+constexpr std::uint32_t materials = 0x26f428, characters = 0x26f604, material_size = 0x20;
+constexpr std::uint32_t lamps = 0x950, lamp_size = 0x30, unstretch = 0xfaeac;
+constexpr std::uint32_t lamp_colors = 0x11d878, running_colors = 0x247f18, angles = 0x1ca890;
 constexpr std::uint32_t sky_textures_at = 0xfb054;
 
 constexpr int fine_tiles = 1, coarse_tiles = 4; // to all sides of the one below
 constexpr std::uint8_t lining_color = 0x13;     // a dark gray
-constexpr double head_size = 0.6;              // in units, from the eye
+constexpr double head_size = 0.6;               // in units, from the eye
 constexpr double object_range = 60000;
+constexpr double lamp_width = 0.004; // as a tangent, to see them from afar
 constexpr std::uint8_t horizon_color = 0x39; // those before it are above
 constexpr double picture_middle = 160;
 constexpr double corner_unit = 0x4000;
@@ -488,8 +496,57 @@ struct Capture::Impl {
                (1.0 / 128);
     }
 
-    void moving(const Memory &memory, const Painter &painter, const Vec3 &eye, double cosine,
-                double zoom, Scene &scene, TexturedList &list) {
+    struct Ground {
+        bool found = false;
+        Vec3 place, normal;
+    };
+    // Where light through a place, seen from the eye, meets the ground.
+    Ground below(const Vec3 &world, double cosine, const Vec3 &from, const Vec3 &light) const {
+        Ground result;
+        if (light.y > -0.05)
+            return result;
+        // Not much higher than the lowest ground there can be under the place.
+        const Vec3 lowest = from + light * ((world.y + from.y) / -light.y);
+        double nearest = 1e30;
+        const auto tile_of = [](double units) { return int(std::floor(units / Tile::size)); };
+        std::array<int, 2> seen_x{}, seen_z{};
+        int seen = 0;
+        for (const Vec3 &end : {from, lowest}) {
+            const int x = tile_of(world.x + end.x / cosine), z = tile_of(world.z + end.z);
+            if (seen && seen_x[0] == x && seen_z[0] == z)
+                continue;
+            seen_x[std::size_t(seen)] = x;
+            seen_z[std::size_t(seen++)] = z;
+            const auto tile = assets->tile(x, z, true);
+            const Vec3 corner{(x * Tile::size - world.x) * cosine, -world.y,
+                              z * Tile::size - world.z};
+            for (const Triangle &t : (tile ? *tile : sea).triangles) {
+                const auto place = [&](std::size_t i) {
+                    return corner + Vec3{t.corners[i].x * cosine, t.corners[i].y, t.corners[i].z};
+                };
+                const Vec3 a = place(0), ab = place(1) - a, ac = place(2) - a;
+                const Vec3 p = cross(light, ac);
+                const double scale = dot(ab, p);
+                if (std::abs(scale) < 1e-9)
+                    continue;
+                const Vec3 s = from - a, q = cross(s, ab);
+                const double u = dot(s, p) / scale, v = dot(light, q) / scale,
+                             way = dot(ac, q) / scale;
+                if (u < 0 || v < 0 || u + v > 1 || way < 0 || way >= nearest)
+                    continue;
+                nearest = way;
+                result.found = true;
+                result.place = from + light * way;
+                result.normal = normalize(cross(ab, ac));
+                if (result.normal.y < 0)
+                    result.normal = result.normal * -1;
+            }
+        }
+        return result;
+    }
+
+    void moving(const Memory &memory, const Painter &painter, const Vec3 &eye, const Vec3 &world,
+                double cosine, double zoom, Scene &scene, TexturedList &list) {
         const std::uint32_t own = memory.u32(own_object);
         for (std::uint32_t i = 0; i < object_count; ++i) {
             const std::uint32_t at = objects + i * object_size;
@@ -531,6 +588,11 @@ struct Capture::Impl {
                 Painter::lining(assets->models.decode(*model, 0, whole, &problems), where,
                                 palette[lining_color], list);
             }
+            if (!from_seat && distance * zoom < 4000)
+                if (const auto [found, ground, normal] =
+                        below(world, cosine, where.position, painter.sunlight);
+                    found)
+                    painter.shadow(mesh, where, ground, normal, list);
             if (distance * zoom < 4000)
                 attached(memory, lit, i, where, inside, zoom, list);
         }
@@ -674,6 +736,112 @@ struct Capture::Impl {
             }
     }
 
+    void airports(const Memory &memory, const Painter &painter, const Vec3 &eye, double cosine,
+                  const Vec3 &ahead, TexturedList &list) const {
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            const std::uint32_t slot = slots + slot_size * i, flags = memory.u16(slot + 0x1c);
+            if (!(flags & 1))
+                continue;
+            const std::uint32_t file = memory.u32(flags & 0x20 ? memory.u32(common_airport) : slot);
+            const Vec3 corner{memory.s16(slot + 0x18) * Tile::size, 0,
+                              memory.s16(slot + 0x1a) * Tile::size};
+            const std::uint32_t runways = file + memory.u32(file + 4);
+            for (std::uint32_t r = 0; file && r < 256; ++r) {
+                const int offset = memory.s32(runways + 4 * r);
+                if (offset < 0)
+                    break;
+                runway(memory, painter, runways + std::uint32_t(offset), corner - eye, cosine,
+                       ahead, list);
+            }
+        }
+    }
+    void runway(const Memory &memory, const Painter &painter, std::uint32_t at, const Vec3 &corner,
+                double cosine, const Vec3 &ahead, TexturedList &list) const {
+        const Vec3 from{memory.s32(at + 0x14) / place_unit, 0, memory.s32(at + 0x18) / place_unit},
+            to{memory.s32(at + 0x1c) / place_unit, 0, memory.s32(at + 0x20) / place_unit};
+        const Vec3 middle = (from + to) * 0.5;
+        // It has its true shape, not that of a map.
+        const double widened = memory.s32(unstretch) / 65536.0;
+        const auto place = [&](std::uint32_t where) {
+            Vec3 v = memory.vector(where, place_unit);
+            v.x = (v.x - middle.x) * widened + middle.x;
+            v = v + corner;
+            v.x *= cosine;
+            return v;
+        };
+        const Vec3 center{(middle.x + corner.x) * cosine, corner.y, middle.z + corner.z};
+        if (length(center) > object_range)
+            return;
+
+        const std::uint32_t first = pieces[std::min<int>(memory.u8(at + 0x39), 3)];
+        for (std::uint32_t i = 0; i < 64; ++i) {
+            const std::uint32_t piece = first + piece_size * i;
+            if (memory.s32(piece) == -1)
+                break;
+            const std::uint32_t offset = memory.u32(piece + 0x18), kind = memory.u32(piece + 0x1c),
+                                corners = at + offset;
+            // The surfaces before both ends are not everywhere.
+            if ((memory.u16(corners) & 1) || (offset == 0x60 && !memory.u16(at + 0x44)) ||
+                (offset == 0x4d8 && !memory.u16(at + 0x54)))
+                continue;
+            std::uint32_t material = materials + material_size * kind;
+            if (memory.s32(material) < 0) // a digit or letter
+                material = characters + material_size * memory.u16(corners + 2);
+            const std::uint32_t texture = memory.u32(material);
+            if (texture == 0 || texture >= assets->things.size())
+                continue;
+            const double size = assets->things[texture].size;
+            const auto texel = [&](std::uint32_t where) {
+                return memory.s32(where) / double(0x1000000) * size;
+            };
+            const double u0 = texel(material + 4), v0 = texel(material + 8),
+                         u1 = texel(material + 12),
+                         v1 = texel(kind == 2 ? at + 0x3c : material + 16);
+            // All lies in one plane. Nearer to the eye it looks the same and wins.
+            const double nearer = 1 - 0.0005 * (kind <= 2 ? 1 : kind == 3 ? 2 : 3);
+            const auto point = [&](std::uint32_t number, double u, double v) {
+                return vertex(place(corners + 4 + 12 * number) * nearer, u, v, {255, 255, 255});
+            };
+            quad(list, {TexturedList::decal, Assets::thing_texture | texture},
+                 {point(0, u0, v0), point(1, u1, v0), point(2, u1, v1), point(3, u0, v1)});
+        }
+
+        const bool backwards = dot(ahead, to - from) < 0;
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            const std::uint32_t row = at + lamps + lamp_size * i;
+            const int least = memory.s32(row), count = memory.s32(row + 0x1c);
+            if (least == -1)
+                break;
+            if (count <= 0 || count > 1024)
+                continue;
+            const Vec3 begin = place(row + 4), end = place(row + 16);
+            const Vec3 half = (begin + end) * 0.5;
+            const double distance = std::hypot(half.x, half.z);
+            const int far = distance < 3072 ? 0 : distance < 4096 ? 1 : distance < 10240 ? 2 : 3;
+            const unsigned flags = memory.u16(row + 0x2c);
+            if (least < far)
+                continue;
+            const bool other = (flags & 2) && (backwards != bool(flags & 1));
+            std::uint32_t color = memory.u8(lamp_colors + memory.u8(row + (other ? 0x28 : 0x24)));
+            if (flags & 8) { // red for those who come in too low
+                const double steep =
+                    std::abs(begin.y) * 256 / std::max(std::hypot(begin.x, begin.z), 1.0);
+                color = steep < 256 && memory.s16(angles + 2 * std::uint32_t(steep)) < 0x140 ? 0xd3
+                                                                                             : 0xd6;
+            }
+            const int steps = std::max(count >> std::min({far, count >> 3, 3}), 1);
+            for (int n = 0; n <= steps; ++n) {
+                std::uint32_t shown = color;
+                if ((flags & 4) && n == memory.s32(row + 0x20)) // the one that runs
+                    shown = memory.u8(running_colors + (other ? 6 : 0xd6));
+                const Vec3 lamp = begin + (end - begin) * (double(n) / steps);
+                // As in the original, they are to be seen from afar.
+                list.points.push_back(vertex(lamp, std::max(0.3, length(lamp) * lamp_width), 0,
+                                             painter.palette[shown & 0xff]));
+            }
+        }
+    }
+
     void build() {
         const Memory memory(machine.memory());
         auto scene = std::make_shared<Scene>();
@@ -722,8 +890,9 @@ struct Capture::Impl {
         // Beyond the 75 degrees of the original's usual view.
         const double zoom = scene->tan_side / 0.72;
         ground(memory, painter, world, cosine, zoom, picture->list);
+        airports(memory, painter, world, cosine, forward, picture->list);
         standing(memory, painter, eye, cosine, zoom, picture->list);
-        moving(memory, painter, eye, cosine, zoom, *scene, picture->list);
+        moving(memory, painter, eye, world, cosine, zoom, *scene, picture->list);
         sky_at_night(memory, raw, picture->list);
         in_the_air(raw, picture->list);
         live_textures(memory, raw, *picture);

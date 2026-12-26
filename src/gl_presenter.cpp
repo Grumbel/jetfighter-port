@@ -426,6 +426,8 @@ GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_un
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, options.gles ? 2 : 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, options.gles ? 0 : 3);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
     s.window = SDL_CreateWindow("JetFighter", options.width, options.height,
                                 SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
                                     (options.hidden ? SDL_WINDOW_HIDDEN : 0) |

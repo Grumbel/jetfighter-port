@@ -25,10 +25,11 @@ struct TexturedList {
     enum Layer : std::uint8_t {
         beyond, // behind everything else, without haze; mixes by its alpha
         solid,
-        holes, // open where the texture is
-        decal, // wins against what lies in the same plane, and may be open
-        cloud, // mixes by its alpha, without haze
-        glow,  // mixes with what is behind by its alpha
+        holes,  // open where the texture is
+        decal,  // wins against what lies in the same plane, and may be open
+        shadow, // mixes by its alpha, but only once with each pixel
+        cloud,  // mixes by its alpha, without haze
+        glow,   // mixes with what is behind by its alpha
     };
     struct Batch {
         Layer layer = solid;

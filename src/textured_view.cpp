@@ -257,12 +257,12 @@ void TexturedView::upload(const TexturedList &list) {
     };
     // The map has them sorted by layer, what mixes last.
     for (const auto &[batch, vertices] : list.triangles)
-        if (batch.layer < TexturedList::cloud)
+        if (batch.layer < TexturedList::shadow)
             add(batch, GL_TRIANGLES, vertices);
     add({}, GL_LINES, list.lines);
     add({}, GL_POINTS, list.points);
     for (const auto &[batch, vertices] : list.triangles)
-        if (batch.layer >= TexturedList::cloud)
+        if (batch.layer >= TexturedList::shadow)
             add(batch, GL_TRIANGLES, vertices);
     s.gl.BindBuffer(GL_ARRAY_BUFFER, s.buffer);
     s.gl.BufferData(GL_ARRAY_BUFFER, std::ptrdiff_t(s.vertices.size() * sizeof(TexturedVertex)),
@@ -320,23 +320,37 @@ void TexturedView::draw(int x, int y, int width, int height, const Mat4 &project
                              int(options.smooth ? GL_LINEAR : GL_NEAREST));
         }
         gl.Uniform1f(u_size, float(size));
-        gl.Uniform1i(u_kind, range.mode == GL_POINTS                    ? 4
-                             : layer == TexturedList::beyond            ? (textured ? 7 : 6)
-                             : layer == TexturedList::glow && !textured ? 5
-                             : !textured                                ? 0
-                             : layer == TexturedList::solid             ? 1
-                             : layer == TexturedList::glow              ? 3
-                             : layer == TexturedList::cloud             ? 8
-                                                                        : 2);
+        gl.Uniform1i(u_kind,
+                     range.mode == GL_POINTS         ? 4
+                     : layer == TexturedList::beyond ? (textured ? 7 : 6)
+                     : layer == TexturedList::shadow || (layer == TexturedList::glow && !textured)
+                         ? 5
+                     : !textured                    ? 0
+                     : layer == TexturedList::solid ? 1
+                     : layer == TexturedList::glow  ? 3
+                     : layer == TexturedList::cloud ? 8
+                                                    : 2);
         // A thousandth of the distance; the logarithm makes that the same everywhere.
-        gl.Uniform1f(u_nearer, layer == TexturedList::decal ? 0.999f : 1.0f);
-        const bool mixes = layer >= TexturedList::cloud || layer == TexturedList::beyond;
+        gl.Uniform1f(u_nearer, layer == TexturedList::decal    ? 0.999f
+                               : layer == TexturedList::shadow ? 0.995f
+                                                               : 1.0f);
+        const bool once = layer == TexturedList::shadow;
+        const bool mixes = layer >= TexturedList::shadow || layer == TexturedList::beyond;
         if (mixes) {
             gl.Enable(GL_BLEND);
             gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             gl.DepthMask(0);
         }
+        if (once) {
+            gl.ClearStencil(0);
+            gl.Clear(GL_STENCIL_BUFFER_BIT);
+            gl.Enable(GL_STENCIL_TEST);
+            gl.StencilFunc(GL_EQUAL, 0, 0xff);
+            gl.StencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+        }
         gl.DrawArrays(range.mode, range.first, range.count);
+        if (once)
+            gl.Disable(GL_STENCIL_TEST);
         if (mixes) {
             gl.Disable(GL_BLEND);
             gl.DepthMask(1);
