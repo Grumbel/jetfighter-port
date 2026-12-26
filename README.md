@@ -191,8 +191,20 @@ original drawing order, `S` side-by-side stereo, `N` night, `G` the landing
 gear. `--gles` uses OpenGL ES 2.0 instead of OpenGL 3.3. `--obj FILE` and
 `--screenshot FILE` write files; see `--help`.
 
-The formats are described in [docs/model_format.md](docs/model_format.md),
-the drawing of HUD and panel in [docs/cockpit.md](docs/cockpit.md).
+With the CD of JetFighter III in place of the game it shows that game's textured
+models and terrain:
+
+```sh
+nix run .#viewer -- local/jf3-cd
+nix run .#viewer -- --tile 578,111 local/jf3-cd
+```
+
+`T` changes between model and terrain, the arrow keys go to the next tile, `G` moves all
+parts that can move, `F` shows the pixels of the textures. The files are described
+in [docs/jetfighter3_formats.md](docs/jetfighter3_formats.md).
+
+The formats of the earlier games are described in
+[docs/model_format.md](docs/model_format.md), the drawing of HUD and panel in [docs/cockpit.md](docs/cockpit.md).
 `src/world_state.cpp` reads the world of a running flight,
 `src/model_data.cpp` reads the files, `src/model_draw.cpp` turns a model into
 polygons and lines, `src/gl_view.cpp` draws them. With
@@ -200,7 +212,8 @@ polygons and lines, `src/gl_view.cpp` draws them. With
 with what the original code draws.
 It also makes eight flights, two of them in the dark, and checks that the native view holds
 everything the original drew.
-`-DJF1_GAME_DIR=DIR` does the same with seven flights of JetFighter I.
+`-DJF1_GAME_DIR=DIR` does the same with seven flights of JetFighter I, and
+`-DJF3_GAME_DIR=DIR` decodes all of JetFighter III's CD.
 
 ## Run in DOSBox-X
 

@@ -6,6 +6,7 @@
 #include "model_data.hpp"
 #include "model_draw.hpp"
 #include "png.hpp"
+#include "third_viewer.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <charconv>
@@ -23,7 +24,8 @@ using namespace jf2;
 
 constexpr const char *usage =
     R"(Usage: jetfighter-viewer [OPTION]... GAME-DIRECTORY
-Show the 3D models of JetFighter II v1.05wp.
+Show the 3D models of JetFighter II v1.05wp, or of JetFighter III if the
+directory is its CD.
 
   --model NAME        start with this model (see --list)
   --tile NAME         show a whole map tile (ORAA, ORA9, OR99, OR88, OR89)
@@ -35,7 +37,12 @@ Show the 3D models of JetFighter II v1.05wp.
   --depth             depth test instead of the original drawing order
   --wireframe
   --night             night lights and darkness
-  --gear N            landing gear and flaps, 0 to 6
+  --gear N            landing gear and flaps, 0 to 6; all moving parts, 0 to 8,
+                      of JetFighter III
+
+JetFighter III has other tiles and no --auto, --gles, --depth and --night:
+  --tile X,Z          terrain, in half degrees from 360 degrees west and from
+                      the south pole; 578,111 is Santiago de Chile
 
 Without a window that stays:
   --list              list the models and their levels of detail
@@ -48,6 +55,7 @@ Keys: Left/Right model, PageUp/PageDown ten models, T next tile,
 Up/Down level of detail, A automatic, mouse drag or Shift+arrows orbit,
 right drag move, wheel or +/- zoom, W wireframe, D depth test, S stereo,
 N night, G gear, Space turn, R reset, P screenshot, Esc quit.
+JetFighter III: T terrain, arrows go to the next tile, F pixels of textures.
 )";
 
 struct Options {
@@ -107,7 +115,7 @@ Options parse(int argc, char **argv) {
         else if (arg == "--night")
             o.night = true;
         else if (arg == "--gear")
-            o.gear = unsigned(std::clamp(number(value()), 0.0, 6.0));
+            o.gear = unsigned(std::clamp(number(value()), 0.0, 8.0));
         else if (arg == "--list")
             o.list = true;
         else if (arg == "--check")
@@ -437,6 +445,30 @@ void render(GlView &gl, const Scene &scene, const DrawList &list, bool stereo,
 }
 
 int run(const Options &o) {
+    if (!find_file(o.game, "JF3X.EXE").empty()) {
+        if (o.gles || o.depth || o.night || o.automatic)
+            throw std::invalid_argument("JetFighter III has no such option");
+        third::ViewerOptions v;
+        v.directory = o.game;
+        v.model = o.model;
+        v.tile = o.tile;
+        v.obj = o.obj;
+        v.screenshot = o.screenshot;
+        v.level = std::max(o.lod, 0);
+        v.width = o.width;
+        v.height = o.height;
+        v.yaw = o.yaw;
+        v.pitch = o.pitch;
+        v.distance = o.distance;
+        v.pose = o.gear;
+        v.wireframe = o.wireframe;
+        v.stereo = o.stereo;
+        v.list = o.list;
+        v.check = o.check;
+        return third::view(v);
+    }
+    if (o.gear > 6)
+        throw std::invalid_argument("--gear goes from 0 to 6");
     Drive drive(o.game, {});
     const GameModels game = load_models(drive);
     if (game.models.empty())

@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+#include "gl_view.hpp"
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+
+// The few functions used are the ones OpenGL 3.3 core and OpenGL ES 2.0
+// share, plus a few that only the core profile has.
+// Declaring them here keeps the build free of a loader library.
+
+namespace jf2 {
+
+inline constexpr unsigned GL_POINTS = 0, GL_LINES = 1, GL_TRIANGLES = 4;
+inline constexpr unsigned GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x4000;
+inline constexpr unsigned GL_LEQUAL = 0x203, GL_DEPTH_TEST = 0xb71, GL_SCISSOR_TEST = 0xc11;
+inline constexpr unsigned GL_UNSIGNED_BYTE = 0x1401, GL_FLOAT = 0x1406, GL_RGBA = 0x1908;
+inline constexpr unsigned GL_ARRAY_BUFFER = 0x8892, GL_STREAM_DRAW = 0x88e0;
+inline constexpr unsigned GL_FRAGMENT_SHADER = 0x8b30, GL_VERTEX_SHADER = 0x8b31;
+inline constexpr unsigned GL_COMPILE_STATUS = 0x8b81, GL_LINK_STATUS = 0x8b82;
+inline constexpr unsigned GL_PROGRAM_POINT_SIZE = 0x8642;
+inline constexpr unsigned GL_TRIANGLE_STRIP = 5, GL_TEXTURE_2D = 0xde1, GL_NEAREST = 0x2600;
+inline constexpr unsigned GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801;
+inline constexpr unsigned GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803;
+inline constexpr unsigned GL_CLAMP_TO_EDGE = 0x812f, GL_TEXTURE0 = 0x84c0;
+inline constexpr unsigned GL_BLEND = 0xbe2, GL_SRC_ALPHA = 0x302, GL_ONE_MINUS_SRC_ALPHA = 0x303;
+inline constexpr unsigned GL_CULL_FACE = 0xb44, GL_CW = 0x900, GL_REPEAT = 0x2901;
+inline constexpr unsigned GL_LINEAR = 0x2601, GL_LINEAR_MIPMAP_LINEAR = 0x2703;
+inline constexpr unsigned GL_TEXTURE_MAX_ANISOTROPY = 0x84fe, GL_FRONT_AND_BACK = 0x408;
+inline constexpr unsigned GL_LINE = 0x1b01, GL_FILL = 0x1b02;
+
+struct GlFunctions {
+#define JF2_GL_FUNCTIONS(F)                                                                        \
+    F(void, Viewport, int, int, int, int)                                                          \
+    F(void, Scissor, int, int, int, int)                                                           \
+    F(void, Enable, unsigned)                                                                      \
+    F(void, Disable, unsigned)                                                                     \
+    F(void, DepthFunc, unsigned)                                                                   \
+    F(void, DepthMask, unsigned char)                                                              \
+    F(void, ClearColor, float, float, float, float)                                                \
+    F(void, Clear, unsigned)                                                                       \
+    F(void, LineWidth, float)                                                                      \
+    F(unsigned, CreateShader, unsigned)                                                            \
+    F(void, ShaderSource, unsigned, int, const char *const *, const int *)                         \
+    F(void, CompileShader, unsigned)                                                               \
+    F(void, GetShaderiv, unsigned, unsigned, int *)                                                \
+    F(void, GetShaderInfoLog, unsigned, int, int *, char *)                                        \
+    F(void, DeleteShader, unsigned)                                                                \
+    F(unsigned, CreateProgram)                                                                     \
+    F(void, AttachShader, unsigned, unsigned)                                                      \
+    F(void, BindAttribLocation, unsigned, unsigned, const char *)                                  \
+    F(void, LinkProgram, unsigned)                                                                 \
+    F(void, GetProgramiv, unsigned, unsigned, int *)                                               \
+    F(void, DeleteProgram, unsigned)                                                               \
+    F(void, UseProgram, unsigned)                                                                  \
+    F(int, GetUniformLocation, unsigned, const char *)                                             \
+    F(void, UniformMatrix4fv, int, int, unsigned char, const float *)                              \
+    F(void, Uniform1f, int, float)                                                                 \
+    F(void, Uniform1i, int, int)                                                                   \
+    F(void, Uniform1fv, int, int, const float *)                                                   \
+    F(void, BlendFunc, unsigned, unsigned)                                                         \
+    F(void, FrontFace, unsigned)                                                                   \
+    F(void, GenerateMipmap, unsigned)                                                              \
+    F(unsigned, GetError)                                                                          \
+    F(void, Uniform2fv, int, int, const float *)                                                   \
+    F(void, Uniform3fv, int, int, const float *)                                                   \
+    F(void, GenBuffers, int, unsigned *)                                                           \
+    F(void, DeleteBuffers, int, const unsigned *)                                                  \
+    F(void, BindBuffer, unsigned, unsigned)                                                        \
+    F(void, BufferData, unsigned, std::ptrdiff_t, const void *, unsigned)                          \
+    F(void, EnableVertexAttribArray, unsigned)                                                     \
+    F(void, VertexAttribPointer, unsigned, int, unsigned, unsigned char, int, const void *)        \
+    F(void, DrawArrays, unsigned, int, int)                                                        \
+    F(void, DisableVertexAttribArray, unsigned)                                                    \
+    F(void, GenTextures, int, unsigned *)                                                          \
+    F(void, DeleteTextures, int, const unsigned *)                                                 \
+    F(void, ActiveTexture, unsigned)                                                               \
+    F(void, BindTexture, unsigned, unsigned)                                                       \
+    F(void, TexParameteri, unsigned, unsigned, int)                                                \
+    F(void, TexImage2D, unsigned, int, int, int, int, int, unsigned, unsigned, const void *)       \
+    F(void, ReadPixels, int, int, int, int, unsigned, unsigned, void *)
+#define JF2_GL_CORE_FUNCTIONS(F)                                                                   \
+    F(void, GenVertexArrays, int, unsigned *)                                                      \
+    F(void, DeleteVertexArrays, int, const unsigned *)                                             \
+    F(void, BindVertexArray, unsigned)                                                             \
+    F(void, PolygonMode, unsigned, unsigned)
+#define JF2_GL_DECLARE(result, name, ...) result (*name)(__VA_ARGS__) = nullptr;
+    JF2_GL_FUNCTIONS(JF2_GL_DECLARE)
+    JF2_GL_CORE_FUNCTIONS(JF2_GL_DECLARE)
+#undef JF2_GL_DECLARE
+
+    GlFunctions(GlLoader loader, bool gles) {
+#define JF2_GL_LOAD(result, name, ...)                                                             \
+    name = reinterpret_cast<decltype(name)>(loader("gl" #name));                                   \
+    if (!name)                                                                                     \
+        throw std::runtime_error("OpenGL function gl" #name " is missing");
+        JF2_GL_FUNCTIONS(JF2_GL_LOAD)
+        if (!gles) {
+            JF2_GL_CORE_FUNCTIONS(JF2_GL_LOAD)
+        }
+#undef JF2_GL_LOAD
+    }
+
+    unsigned compile(unsigned type, const std::string &source) {
+        const unsigned shader = CreateShader(type);
+        const char *text = source.c_str();
+        ShaderSource(shader, 1, &text, nullptr);
+        CompileShader(shader);
+        int ok = 0;
+        GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            char log[1024]{};
+            GetShaderInfoLog(shader, sizeof log, nullptr, log);
+            throw std::runtime_error(std::string("shader: ") + log);
+        }
+        return shader;
+    }
+};
+
+} // namespace jf2
