@@ -74,7 +74,8 @@ those of the program, which begins at linear 1000000h.
 | 73C34 | sun (74410) and moon (74231); the vector of light for the next frame |
 | 37573 | trails |
 | 3C612 | the clouds |
-| 236E3 | the world is complete; displays and texts follow |
+| 236E3 | what the world has put off: see-through surfaces and the shine on the edges of the head-up display's glass (6E4C4), dots (6CBA7) |
+| 236ED | the world is complete; lens flare (7446B), displays and texts follow |
 
 All angles have 7080h units for a full circle. Places are 24.8 fixed point in the
 frame of the nearest cells. x is east, y up, z north, and x shrinks with the cosine

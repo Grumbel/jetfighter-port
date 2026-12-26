@@ -18,7 +18,9 @@ constexpr std::uint32_t program = Dpmi::heap;
 
 // Places in its code.
 constexpr std::uint32_t draw_world = 0x23631; // sky and ground are done
-constexpr std::uint32_t world_done = 0x236e3; // instruments and texts follow
+// The world is complete with what it had put off, such as the shine on the edges of
+// the head-up display's glass. Displays and texts follow.
+constexpr std::uint32_t world_done = 0x236ed;
 constexpr std::uint32_t frame_done = 0x23773; // the picture is complete
 
 // Its routines that draw with corners that are already seen from the eye.
