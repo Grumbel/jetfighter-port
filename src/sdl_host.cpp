@@ -165,6 +165,7 @@ struct SdlHost::Impl {
     SDL_Renderer *renderer = nullptr;
     SDL_Texture *texture = nullptr;
     std::unique_ptr<GlPresenter> native; // in place of the two above
+    bool threaded = false;
     SDL_AudioStream *audio = nullptr;
     SDL_Joystick *joystick = nullptr;
     SDL_Gamepad *gamepad = nullptr; // set as well when it is a known gamepad
@@ -276,6 +277,7 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     impl_->joystick_name = options.joystick;
     impl_->fullscreen = options.fullscreen;
     if (options.native) {
+        impl_->threaded = options.threaded || options.vr;
         GlPresenterOptions gl;
         gl.gles = options.gles;
         gl.stereo = options.stereo;
@@ -409,7 +411,7 @@ void SdlHost::play(std::span<const std::int16_t> audio) {
 void SdlHost::present(Machine &machine, const Scene *scene) {
     auto &s = *impl_;
     if (s.native) {
-        if (s.native->headset()) {
+        if (s.threaded) {
             s.native->show(machine, scene);
             return;
         }

@@ -20,6 +20,7 @@ struct HostOptions {
     std::optional<SimulatedHead> simulated_head;       // the same
     int width = 0, height = 0; // of the window; 0: chosen by the shape of the picture
     std::string joystick;      // part of a name, "none", or empty for the default
+    bool threaded = false;     // let OpenGL draw while the machine runs
 };
 
 // Window, sound and input. Knows the machine only through its host-side

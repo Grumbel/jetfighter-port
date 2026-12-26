@@ -108,11 +108,12 @@ struct GlPresenter::Impl {
     std::unique_ptr<GlView> view;
     std::unique_ptr<TexturedView> textured; // for JetFighter III
     std::optional<third::Palette> texture_palette;
+    std::shared_ptr<const third::Picture> uploaded;
     GlLoader loader;
     std::unique_ptr<VrHeadset> headset;
     std::atomic<bool> in_flight = false; // what was shown last
 
-    // ---- the headset's thread, see show() ----
+    // ---- the presentation thread, see show() ----
     std::thread thread;
     std::mutex mutex; // of what follows
     std::condition_variable changed;
@@ -153,6 +154,8 @@ struct GlPresenter::Impl {
     }
     void upload(const Frame &frame) {
         if (const auto &picture = frame.scene->third) {
+            if (uploaded == picture)
+                return;
             if (!textured)
                 textured = std::make_unique<TexturedView>(loader);
             if (texture_palette != picture->palette) {
@@ -165,6 +168,7 @@ struct GlPresenter::Impl {
             for (const auto &[number, image] : picture->live)
                 textured->replace(number, image);
             textured->upload(picture->list);
+            uploaded = picture;
             return;
         }
         view->palette(frame.palette);
@@ -305,8 +309,8 @@ struct GlPresenter::Impl {
 
     void draw(const Frame &frame, int width, int height);
 
-    // The headset's thread. Without a headset that takes pictures the window
-    // shows each frame once.
+    // Without a headset pacing the window, draw once per new frame. If GL
+    // falls behind, pick up the latest one without blocking the machine.
     void run() {
         using Clock = std::chrono::steady_clock;
         try {
@@ -316,7 +320,7 @@ struct GlPresenter::Impl {
             unsigned pictures = 0;
             Clock::duration worn{};
             for (;;) {
-                const bool paced = headset->paced();
+                const bool paced = headset && headset->paced();
                 int w = 0, h = 0;
                 {
                     std::unique_lock lock(mutex);

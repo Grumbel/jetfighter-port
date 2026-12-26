@@ -40,8 +40,8 @@ class GlPresenter {
     // scene may be null.
     void draw(Machine &machine, const Scene *scene);
     void swap();
-    // In place of these two, with vr: hands the picture to a thread that draws
-    // the newest one as often as the headset wants. The first call starts it, and
+    // In place of these two: hands the picture to a thread that draws the newest
+    // one, repeatedly if the headset wants it. The first call starts it, and
     // from then on nothing else may draw.
     void show(Machine &machine, const Scene *scene);
     // Null without vr.

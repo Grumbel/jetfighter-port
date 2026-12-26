@@ -555,7 +555,7 @@ int run(Options options) {
         host = std::make_unique<jf2::SdlHost>(
             jf2::HostOptions{options.fullscreen, options.mute, options.square, options.native,
                              options.gles, options.stereo, options.vr, options.simulated_head,
-                             options.width, options.height, options.joystick});
+                             options.width, options.height, options.joystick, third});
     struct Video { // for pictures without a window
         Video() {
             if (!SDL_Init(SDL_INIT_VIDEO))
