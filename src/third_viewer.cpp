@@ -304,7 +304,12 @@ int view(const ViewerOptions &o) {
     look.wireframe = o.wireframe;
     Air air;
     air.visible_sky = true;
-    air.colors = {{{0.62f, 0.68f, 0.74f}, {0.28f, 0.42f, 0.62f}, {0.4f, 0.42f, 0.42f}}};
+    air.haze = {0.62f, 0.68f, 0.74f};
+    air.ground = {0.4f, 0.42f, 0.42f};
+    constexpr Air::Color above{0.28f, 0.42f, 0.62f};
+    for (std::size_t i = 0; i < air.sky.size(); ++i)
+        for (std::size_t k = 0; k < 3; ++k)
+            air.sky[i][k] = air.haze[k] + (above[k] - air.haze[k]) * float(i) / 9;
     for (std::size_t i = 0; i < air.amount.size(); ++i)
         air.amount[i] = float(std::pow(double(i) / double(air.amount.size() - 1), 1.5)) * 0.9f;
     air.distance = 2.2 * Tile::size;

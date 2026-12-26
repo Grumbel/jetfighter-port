@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <numbers>
+#include <unicorn/unicorn.h>
 
 namespace jf2::third {
 namespace {
@@ -20,6 +21,16 @@ constexpr std::uint32_t world_done = 0x236e3; // instruments and texts follow
 constexpr std::uint32_t frame_done = 0x23773; // the picture is complete
 constexpr std::uint8_t signature[]{0xe8, 0xf7, 0x01, 0x04, 0x00, 0xf6, 0x05, 0x13, 0x75, 0x1b,
                                    0x00, 0xff, 0x75, 0x05, 0xe8, 0x75, 0x18, 0x05, 0x00};
+
+// Its routines that draw with corners that are already seen from the eye.
+constexpr std::uint32_t draw_line = 0x3bba4, draw_dot = 0x3b744, draw_disc = 0x3b694;
+constexpr std::uint32_t draw_sprite[]{0x2f6f4, 0x2f81b}; // calls: whole, a sixteenth
+constexpr std::uint32_t draw_moon = 0x74231;             // a call
+// The calls of them for things in the air, whose corners have the same unit.
+constexpr std::uint32_t lines_in_air[]{0x2f4d8, 0x30616, 0x308cb, 0x37b35};
+constexpr std::uint32_t dots_in_air[]{0x30669}, discs_in_air[]{0x306e7, 0x30706};
+constexpr std::uint32_t disc_of_sun = 0x74410;
+constexpr std::uint32_t draw_stars = 0x74099;
 
 // Places in its data.
 constexpr std::uint32_t objects = 0x98220, object_size = 0x400, object_count = 64;
@@ -37,12 +48,24 @@ constexpr std::uint32_t own_object = 0x1b8160, eye_place = 0x1b81c0, eye_units =
 constexpr std::uint32_t rows = 0x1b7538, shared_state = 0x1b7d58;
 constexpr std::uint32_t static_objects = 0x1c447c, view_matrix = 0x1c5824;
 constexpr std::uint32_t models_of_types = 0x1c7d78, sunlight = 0x248174;
-constexpr std::uint32_t view_left = 0x248084; // right, top, bottom follow
+constexpr std::uint32_t clear_palette = 0x11e5b2; // without glare, 6 bits
+constexpr std::uint32_t view_left = 0x248084;     // right, top, bottom follow
+constexpr std::uint32_t corners_at = 0x228000, corner_size = 0x40;
+constexpr std::uint32_t texture_in_use = 0x26e838, color_in_use = 0x1b817c;
+constexpr std::uint32_t cloud_table = 0x134e78, cloud_height = 0x1b81e8, cloud_size = 0x117968;
+constexpr std::uint32_t clouds_shown = 0x1b5a82, clouds_hidden = 0x1c7cff;
+constexpr std::uint32_t visibility = 0x11d7ec, most_visibility = 0x11d7e0;
+constexpr std::uint32_t stars = 0x1b34b0, stars_end = 0x1b5a74, most_stars = 1024;
+constexpr std::uint32_t sky_textures_at = 0xfb054;
 
 constexpr int fine_tiles = 1, coarse_tiles = 4; // to all sides of the one below
 constexpr double object_range = 60000;
-constexpr std::uint8_t sky_color = 0x30; // the highest; 39 is at the horizon
+constexpr std::uint8_t horizon_color = 0x39; // those before it are above
 constexpr double picture_middle = 160;
+constexpr double corner_unit = 0x4000;
+constexpr double sky_distance = 1e5; // of the sun, which has only a direction
+constexpr int cloud_tiles = 4;       // to all sides
+constexpr std::uint32_t cloud_texture = Assets::live_texture | 0xffff;
 
 class Memory {
   public:
@@ -71,6 +94,10 @@ class Memory {
     std::span<const std::uint8_t> data_;
 };
 constexpr double matrix_unit = 0x4000, place_unit = 256;
+
+bool is_among(std::span<const std::uint32_t> all, std::uint32_t one) {
+    return std::ranges::find(all, one) != all.end();
+}
 } // namespace
 
 struct Capture::Impl {
@@ -84,6 +111,18 @@ struct Capture::Impl {
     std::vector<std::string> problems;
     bool head_turns = false;
     Palette palette{};
+
+    // Something in the air that the simulator has just drawn.
+    struct Mark {
+        enum Kind { line, dot, sprite, sun, moon } kind;
+        std::array<Vec3, 4> corners; // from the eye, with the axes of the world
+        std::array<std::array<float, 2>, 4> texels{};
+        double radius = 0; // in units
+        std::uint8_t color = 0;
+        std::uint16_t texture = 0;
+    };
+    std::vector<Mark> marks;
+    bool starry = false;
 
     Impl(Machine &m, const std::filesystem::path &cd)
         : machine(m), assets(std::make_shared<Assets>(cd)) {}
@@ -106,29 +145,243 @@ struct Capture::Impl {
         return level;
     }
 
-    void read_palette() {
+    // The simulator dazzles, or fades to black, by a mixture of all colors with
+    // one. That comes last for a picture, so it is taken out of the palette here.
+    void read_palette(const Memory &memory, Air &air) {
         for (unsigned i = 0; i < 256; ++i) {
             const auto c = machine.vga().dac(std::uint8_t(i));
             const bool wide = machine.vga().svga() && machine.vga().svga_state().dac_bits == 8;
             for (unsigned k = 0; k < 3; ++k)
                 palette[i][k] = wide ? c[k] : std::uint8_t(c[k] << 2 | c[k] >> 4);
         }
+        Palette clear;
+        for (std::uint32_t i = 0; i < 256; ++i)
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const unsigned c = memory.u8(clear_palette + 3 * i + k) & 63;
+                clear[i][k] = std::uint8_t(c << 2 | c >> 4);
+            }
+        constexpr std::size_t first = 0x10, last = 0xd0;
+        std::array<double, 3> kept{}, added{};
+        for (std::size_t k = 0; k < 3; ++k) {
+            double n = 0, x = 0, y = 0, xx = 0, xy = 0;
+            for (std::size_t i = first; i < last; ++i) {
+                const double from = clear[i][k], to = palette[i][k];
+                n += 1, x += from, y += to, xx += from * from, xy += from * to;
+            }
+            const double spread = n * xx - x * x;
+            if (spread <= 0)
+                return;
+            kept[k] = (n * xy - x * y) / spread;
+            added[k] = (y - kept[k] * x) / n;
+            if (kept[k] < 0.05 || kept[k] > 1.1)
+                return;
+        }
+        // Some entries change by themselves.
+        constexpr double same = 12;
+        for (std::size_t i = 0; i < 256; ++i)
+            for (std::size_t k = 0; k < 3; ++k) {
+                const double c = std::clamp((palette[i][k] - added[k]) / kept[k], 0.0, 255.0);
+                palette[i][k] = std::abs(c - clear[i][k]) * kept[k] < same ? clear[i][k]
+                                                                           : std::uint8_t(c + 0.5);
+            }
+        for (std::size_t k = 0; k < 3; ++k) {
+            air.kept[k] = float(kept[k]);
+            air.added[k] = float(added[k] / 255);
+        }
     }
 
-    // The original's table of what each color becomes in the distance is close
-    // to a mixture with one color, which works for any color.
-    Air air(const Memory &memory, const Palette &raw) const {
-        Air a;
+    // From the units along the axes of the view to the world.
+    static Vec3 out_of_view(const Memory &memory, const Vec3 &seen) {
+        Vec3 place;
+        const std::array<double, 3> along{seen.x, seen.y, seen.z};
+        for (std::uint32_t i = 0; i < 3; ++i) {
+            const Vec3 axis = memory.vector(view_matrix + 12 * i, matrix_unit);
+            if (const double square = dot(axis, axis); square > 0)
+                place = place + axis * (along[i] / square);
+        }
+        return place;
+    }
+    std::uint32_t call_of_routine(const Memory &memory) const {
+        return memory.u32(machine.wide_register(UC_X86_REG_ESP)) - 5;
+    }
+    void add_corners(Mark::Kind kind, std::uint32_t count, double unit) {
+        const Memory memory(machine.memory());
+        Mark mark{.kind = kind, .corners = {}};
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint32_t at = corners_at + corner_size * i;
+            mark.corners[i] = out_of_view(memory, memory.vector(at, unit));
+            mark.texels[i] = {float(memory.s32(at + 0x1c) / double(0x1000000)),
+                              float(memory.s32(at + 0x20) / double(0x1000000))};
+        }
+        mark.color = memory.u8(color_in_use);
+        mark.texture = memory.u16(texture_in_use);
+        marks.push_back(mark);
+    }
+    void add_round(Mark::Kind kind, double pixels) {
+        const Memory memory(machine.memory());
+        const auto value = [&](int id) { return std::int32_t(machine.wide_register(id)); };
+        const Vec3 seen{value(UC_X86_REG_EAX) / corner_unit, value(UC_X86_REG_EBX) / corner_unit,
+                        value(UC_X86_REG_EDX) / corner_unit};
+        Mark mark{.kind = kind, .corners = {}};
+        mark.corners[0] = out_of_view(memory, seen);
+        // The picture has the tangents of the view times a half of its width.
+        const Vec3 right = memory.vector(view_matrix, matrix_unit),
+                   ahead = memory.vector(view_matrix + 24, matrix_unit);
+        if (length(right) > 0)
+            mark.radius = pixels * length(mark.corners[0]) / picture_middle_of(machine.vga()) *
+                          length(ahead) / length(right);
+        mark.color = memory.u8(color_in_use);
+        marks.push_back(mark);
+    }
+
+    static void quad(TexturedList &list, const TexturedList::Batch &batch,
+                     const std::array<TexturedVertex, 4> &corners) {
+        auto &out = list.triangles[batch];
+        for (const std::size_t i : {0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2}) // from both sides
+            out.push_back(corners[i]);
+    }
+    static TexturedVertex vertex(const Vec3 &at, double u, double v, const Rgb &c,
+                                 std::uint8_t alpha = 255) {
+        return {float(-at.x), float(at.y), float(at.z), float(u), float(v),
+                c[0],         c[1],        c[2],        alpha};
+    }
+
+    void in_the_air(const Palette &raw, TexturedList &list) const {
+        constexpr double thin = 0.25 / picture_middle; // as wide as half a pixel of 320
+        for (const Mark &mark : marks) {
+            const Rgb color = raw[mark.color];
+            const Vec3 &middle = mark.corners[0];
+            switch (mark.kind) {
+            case Mark::line: {
+                const Vec3 &end = mark.corners[1];
+                const Vec3 aside = cross(end - middle, middle);
+                if (length(aside) <= 0)
+                    break;
+                const Vec3 side = normalize(aside) * thin;
+                const Vec3 a = side * length(middle), b = side * length(end);
+                quad(list, {},
+                     {vertex(middle - a, 0, 0, color), vertex(middle + a, 0, 0, color),
+                      vertex(end + b, 0, 0, color), vertex(end - b, 0, 0, color)});
+                break;
+            }
+            case Mark::dot:
+                list.points.push_back(vertex(middle, mark.radius, 0, color));
+                break;
+            case Mark::sprite: {
+                const std::uint32_t number = Assets::thing_texture | mark.texture;
+                const double size =
+                    mark.texture < assets->things.size() ? assets->things[mark.texture].size : 0;
+                if (size <= 0)
+                    break;
+                std::array<TexturedVertex, 4> corners{};
+                for (std::size_t i = 0; i < 4; ++i)
+                    corners[i] = vertex(mark.corners[i], mark.texels[i][0] * size,
+                                        mark.texels[i][1] * size, {255, 255, 255});
+                quad(list, {TexturedList::holes, number}, corners);
+                break;
+            }
+            case Mark::sun: {
+                if (length(middle) <= 0)
+                    break;
+                const Vec3 to = normalize(middle);
+                const Vec3 aside = normalize(
+                               cross(std::abs(to.y) < 0.9 ? Vec3{0, 1, 0} : Vec3{1, 0, 0}, to)),
+                           above = cross(to, aside);
+                const double radius = mark.radius / length(middle) * sky_distance;
+                const auto rim = [&](int step) {
+                    const double angle = step * std::numbers::pi / 24;
+                    return vertex(to * sky_distance +
+                                      (aside * std::cos(angle) + above * std::sin(angle)) * radius,
+                                  0, 0, color);
+                };
+                for (int step = 0; step < 48; step += 2)
+                    quad(list, {TexturedList::beyond, 0},
+                         {vertex(to * sky_distance, 0, 0, color), rim(step), rim(step + 1),
+                          rim(step + 2)});
+                break;
+            }
+            case Mark::moon: {
+                const std::uint32_t number = Assets::thing_texture | mark.texture;
+                const double size =
+                    mark.texture < assets->things.size() ? assets->things[mark.texture].size : 0;
+                std::array<TexturedVertex, 4> corners{};
+                for (std::size_t i = 0; i < 4; ++i)
+                    corners[i] = vertex(mark.corners[i], mark.texels[i][0] * size,
+                                        mark.texels[i][1] * size, {255, 255, 255});
+                if (size > 0 && length(middle) > 0)
+                    quad(list, {TexturedList::beyond, number}, corners);
+                break;
+            }
+            }
+        }
+    }
+
+    void sky_at_night(const Memory &memory, const Palette &raw, TexturedList &list) const {
+        const std::uint32_t end = std::min(memory.u32(stars_end), stars + 16 * most_stars);
+        constexpr double half = 0.35 / picture_middle * sky_distance;
+        for (std::uint32_t at = stars; starry && at < end; at += 16) {
+            const Vec3 direction = memory.vector(at, 1);
+            if (direction.y < 0 || length(direction) <= 0)
+                continue;
+            const Vec3 to = normalize(direction);
+            const Vec3 aside = normalize(cross(std::abs(to.y) < 0.9 ? Vec3{0, 1, 0} : Vec3{1, 0, 0},
+                                               to)) *
+                               half,
+                       above = cross(to, aside), middle = to * sky_distance;
+            const Rgb color = raw[memory.u8(at + 12)];
+            quad(list, {TexturedList::beyond, 0},
+                 {vertex(middle - aside, 0, 0, color), vertex(middle + above, 0, 0, color),
+                  vertex(middle + aside, 0, 0, color), vertex(middle - above, 0, 0, color)});
+        }
+    }
+
+    // A layer of clouds is one texture again and again.
+    void clouds(const Memory &memory, const Palette &raw, const Vec3 &eye, Picture &picture) const {
+        const double size = memory.s32(cloud_size);
+        const std::uint32_t directory = memory.u32(sky_textures_at);
+        if (!memory.u8(clouds_shown) || memory.u8(clouds_hidden) || size <= 0 || !directory ||
+            memory.s32(visibility) >= memory.s32(most_visibility))
+            return;
+        const Texture texture = texture_in_memory(memory, directory, 2);
+        if (!texture.size)
+            return;
+        const auto [amounts, color] = mixture<256>(memory, raw, cloud_table);
+        TextureImage image;
+        image.size = texture.size;
+        for (const std::uint8_t pixel : texture.pixels)
+            for (const int v : {255, 255, 255, int(amounts[pixel] * 255)})
+                image.pixels.push_back(std::uint8_t(v));
+        picture.live[cloud_texture] = std::move(image);
+        const Rgb tint{std::uint8_t(color[0]), std::uint8_t(color[1]), std::uint8_t(color[2])};
+        const double x = -std::fmod(eye.x, size), z = -std::fmod(eye.z, size),
+                     y = memory.s32(cloud_height) / place_unit - eye.y, texels = texture.size;
+        for (int row = -cloud_tiles; row <= cloud_tiles; ++row)
+            for (int column = -cloud_tiles; column <= cloud_tiles; ++column) {
+                const double x0 = x + column * size, z0 = z + row * size;
+                quad(picture.list, {TexturedList::cloud, cloud_texture},
+                     {vertex({x0, y, z0}, 0, 0, tint), vertex({x0 + size, y, z0}, texels, 0, tint),
+                      vertex({x0 + size, y, z0 + size}, texels, texels, tint),
+                      vertex({x0, y, z0 + size}, 0, texels, tint)});
+            }
+    }
+
+    // The original's tables of what each color becomes behind some air are close
+    // to a mixture with one color, which works for any color. The amounts of it in
+    // evenly spaced columns, and the color from 0 to 255.
+    template <unsigned steps>
+    std::pair<std::array<double, steps>, std::array<double, 3>>
+    mixture(const Memory &memory, const Palette &raw, std::uint32_t table) const {
+        std::pair<std::array<double, steps>, std::array<double, 3>> result{};
         constexpr unsigned first = 0x40, last = 0xd0;
         const auto hazy = [&](unsigned color, unsigned column) {
-            return raw[memory.u8(haze_table + color * 256 + column)];
+            return raw[memory.u8(table + color * 256 + column)];
         };
         std::array<double, 3> middle{};
         for (unsigned c = first; c < last; ++c)
             for (std::size_t k = 0; k < 3; ++k)
                 middle[k] += palette[c][k] / double(last - first);
-        for (unsigned step = 0; step < Air::steps; ++step) {
-            const unsigned column = step * 255 / (Air::steps - 1);
+        for (unsigned step = 0; step < steps; ++step) {
+            const unsigned column = step * 255 / (steps - 1);
             double with = 0, all = 0;
             std::array<double, 3> mean{};
             for (unsigned c = first; c < last; ++c)
@@ -140,11 +393,18 @@ struct Capture::Impl {
                     with += from * (hazy(c, column)[k] - mean[k]);
                     all += from * from;
                 }
-            a.amount[step] = float(1 - std::clamp(all > 0 ? with / all : 1.0, 0.0, 1.0));
-            if (step == Air::steps - 1)
-                for (std::size_t k = 0; k < 3; ++k)
-                    a.colors[0][k] = float(mean[k] / 255);
+            result.first[step] = 1 - std::clamp(all > 0 ? with / all : 1.0, 0.0, 1.0);
+            result.second = mean; // of the last one in the end
         }
+        return result;
+    }
+
+    Air air(const Memory &memory, const Palette &raw, const Air &dazzled) const {
+        Air a = dazzled;
+        const auto [amounts, horizon] = mixture<Air::steps>(memory, raw, haze_table);
+        std::ranges::transform(amounts, a.amount.begin(), [](double v) { return float(v); });
+        for (std::size_t k = 0; k < 3; ++k)
+            a.haze[k] = float(horizon[k] / 255);
         // Columns count from a distance that depends on the height of the eye.
         const double scale = std::max(memory.s32(haze_scale), 1) / 65536.0;
         const double base = memory.s32(haze_base) * scale / 255 * (Air::steps - 1);
@@ -167,9 +427,10 @@ struct Capture::Impl {
             moved[std::size_t(step)] = float(std::max(double(moved[std::size_t(step)]), gone));
         }
         a.amount = moved;
-        a.colors[2] = a.colors[0];
-        for (std::size_t k = 0; k < 3; ++k)
-            a.colors[1][k] = raw[sky_color][k] / 255.0f;
+        a.ground = a.haze;
+        for (std::size_t i = 0; i < a.sky.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k)
+                a.sky[i][k] = raw[horizon_color - i][k] / 255.0f;
         a.visible_sky = true;
         return a;
     }
@@ -266,6 +527,22 @@ struct Capture::Impl {
         }
     }
 
+    static Texture texture_in_memory(const Memory &memory, std::uint32_t directory,
+                                     std::uint32_t index) {
+        Texture texture;
+        const std::uint32_t at = directory + memory.u32(directory + 8 * (index - 1));
+        const int size = memory.u16(at + 12) + 1;
+        if (size > 1024 || size & (size - 1))
+            return texture;
+        texture.size = size;
+        texture.pixels.resize(std::size_t(size) * std::size_t(size));
+        for (int row = 0; row < size; ++row)
+            std::ranges::copy(
+                memory.part(memory.u32(at + 16 + 4 * std::uint32_t(row)), std::size_t(size)),
+                texture.pixels.begin() + std::ptrdiff_t(row) * size);
+        return texture;
+    }
+
     // The textures of the cockpit as they are in memory, see Picture::live.
     void live_textures(const Memory &memory, const Palette &raw, Picture &picture) const {
         for (const auto &[batch, vertices] : picture.list.triangles) {
@@ -275,16 +552,10 @@ struct Capture::Impl {
             const std::uint32_t directory = memory.u32(textures_at), index = number & 0xffff;
             if (!directory || !index || index >= assets->things.size())
                 continue;
-            Texture texture = assets->things[index];
-            const std::uint32_t at = directory + memory.u32(directory + 8 * (index - 1));
-            const int size = texture.size;
-            if (size && memory.u16(at + 12) + 1 == size)
-                for (int row = 0; row < size; ++row) {
-                    const auto from = memory.part(memory.u32(at + 16 + 4 * std::uint32_t(row)),
-                                                  std::size_t(size));
-                    std::ranges::copy(from, texture.pixels.begin() + std::ptrdiff_t(row) * size);
-                }
-            picture.live[number] = Assets::image(texture, number, raw);
+            const Texture texture = texture_in_memory(memory, directory, index);
+            picture.live[number] = Assets::image(
+                texture.size == assets->things[index].size ? texture : assets->things[index],
+                number, raw);
         }
     }
 
@@ -404,12 +675,17 @@ struct Capture::Impl {
         scene->up = axis(up);
         scene->forward = axis(forward);
         const Vga &vga = machine.vga();
-        scene->rows = 200;
+        // Of the lines of the mode, it may use only the first ones.
+        const int height = vga.height(),
+                  used = memory.s32(view_left + 8) + memory.s32(view_left + 12) + 1,
+                  lines = used > height / 2 && used < height ? used : height;
+        scene->rows = 200 * lines / height;
         scene->tan_side = ahead / length(right) * (vga.width() / 2.0) / picture_middle_of(vga);
-        scene->tan_up = ahead / length(up) * (vga.height() / 2.0) / picture_middle_of(vga);
+        scene->tan_up = ahead / length(up) * (lines / 2.0) / picture_middle_of(vga);
 
         auto picture = std::make_shared<Picture>();
-        read_palette();
+        Air dazzled;
+        read_palette(memory, dazzled);
         // Instruments have some of the colors for themselves. The first column of
         // the haze has the world without those.
         const Palette raw = palette;
@@ -417,7 +693,7 @@ struct Capture::Impl {
             palette[i] = raw[memory.u8(haze_table + 256 * i)];
         picture->palette = palette;
         picture->assets = assets;
-        picture->air = air(memory, raw);
+        picture->air = air(memory, raw, dazzled);
         Painter painter(palette);
         if (const Vec3 light = memory.vector(sunlight, matrix_unit); length(light) > 0.5)
             painter.sunlight = normalize(light);
@@ -432,7 +708,10 @@ struct Capture::Impl {
         ground(memory, painter, world, cosine, zoom, picture->list);
         standing(memory, painter, eye, cosine, zoom, picture->list);
         moving(memory, painter, eye, cosine, zoom, *scene, picture->list);
+        sky_at_night(memory, raw, picture->list);
+        in_the_air(raw, picture->list);
         live_textures(memory, raw, *picture);
+        clouds(memory, raw, eye, *picture);
         scene->height = eye.y;
         scene->third = std::move(picture);
         building = std::move(scene);
@@ -472,8 +751,33 @@ void Capture::update() {
                          std::equal(std::begin(signature), std::end(signature),
                                     memory.begin() + program + draw_world);
     if (running && !s.watching) {
+        s.machine.watch(program + draw_world, [&s] { s.marks.clear(); });
+        s.machine.watch(program + draw_stars, [&s] { s.starry = true; });
+        const auto calls = [&s](std::uint32_t routine, std::span<const std::uint32_t> from,
+                                auto add) {
+            s.machine.watch(program + routine, [&s, from, add] {
+                if (is_among(from, s.call_of_routine(Memory(s.machine.memory()))))
+                    add();
+            });
+        };
+        const auto pixels = [&s] { return s.machine.wide_register(UC_X86_REG_EDI) & 0xffff; };
+        calls(draw_line, lines_in_air, [&s] { s.add_corners(Impl::Mark::line, 2, corner_unit); });
+        calls(draw_dot, dots_in_air, [&s] { s.add_round(Impl::Mark::dot, 0.5); });
+        s.machine.watch(program + draw_disc, [&s, pixels] {
+            const std::uint32_t from = s.call_of_routine(Memory(s.machine.memory()));
+            if (from == disc_of_sun)
+                s.add_round(Impl::Mark::sun, pixels());
+            else if (is_among(discs_in_air, from))
+                s.add_round(Impl::Mark::dot, pixels());
+        });
+        for (const std::uint32_t call : draw_sprite)
+            s.machine.watch(program + call,
+                            [&s] { s.add_corners(Impl::Mark::sprite, 4, corner_unit); });
+        s.machine.watch(program + draw_moon,
+                        [&s] { s.add_corners(Impl::Mark::moon, 4, corner_unit); });
         s.machine.watch(program + world_done, [&s] {
             s.build();
+            s.starry = false; // comes first, with the sky
             if (s.building)
                 s.clear_world();
         });

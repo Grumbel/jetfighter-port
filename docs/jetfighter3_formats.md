@@ -104,7 +104,7 @@ gear is out.
 | 100h, 2000h | front, back: with a texture |
 | 10000h | lies on another polygon and wins against it |
 | 40000h | with 80h or 1000h: glass, which only shows highlights |
-| 1000000h | a glow in the shape of the texture |
+| 1000000h | smoke of the engines: values 1 to 3 turn what is behind into shades of gray, but leave the colors of fire (0–0Fh) alone |
 | 2000000h | a flame, bright at the first corner |
 
 Without a texture, "in the dark" and "in full light" are colors, and the light

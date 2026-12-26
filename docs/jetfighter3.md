@@ -61,6 +61,44 @@ brings it under the host's pointer.
 **Sound.** `HMIDRV.386` drives a Sound Blaster 16 (HMI's device E016h) at 220h with
 IRQ 7 and DMA 1 and 5, `HMIMDRV.386` an OPL3 (A009h).
 
+## A picture of the flight
+
+The simulator is a painter: far things first, no depth buffer. The addresses are
+those of the program, which begins at linear 1000000h.
+
+| Address | Part of `234BF`, the routine for a frame |
+| --- | --- |
+| 736BB | sky and ground, then the stars (73FD0) |
+| 6382D | own cockpit, which keeps the rest away from its pixels, terrain, objects |
+| 2F861 | 60 records of 40h bytes at B32FC: explosions, chaff, flares, tracers |
+| 73C34 | sun (74410) and moon (74231); the vector of light for the next frame |
+| 37573 | trails |
+| 3C612 | the clouds |
+| 236E3 | the world is complete; displays and texts follow |
+
+All angles have 7080h units for a full circle. Places are 24.8 fixed point in the
+frame of the nearest cells. x is east, y up, z north, and x shrinks with the cosine
+of the latitude (FAEA8). The eye is at 1B81C0, its axes are the rows of the matrix
+at 1C5824 in 2.14.
+
+*Primitives.* Polygons, lines and points come as corners seen from the eye, 40h bytes
+apart at 228000, in units of 1/4000h: 3C7D4 polygon, 3BBA4 line, 3B744 dot, 3B694 disc
+with its radius in pixels.
+
+*Clouds* are one plane at the height 1B81E8 with texture 2 of the third set, again
+and again every 28000h units. The haze does not reach them.
+
+*Glare.* The palette the game wants is at 11E5B2. What the VGA gets is that, mixed with
+a bright color when the sun is ahead, or with black in a fade.
+
+*Lookup tables* at 124E78 and every 10000h after it, [color * 256 + amount]: haze,
+clouds, glass, shade; at 164E78 [color * 4 + value] the smoke of the engines.
+
+`src/third_scene.cpp` reads all that for the native view. It takes the world from
+the state in memory and the CD, not from the original's polygons, since a headset also
+looks where those are not. Only what is in the air comes from the primitives:
+those are called for things behind the eye as well.
+
 ## JF3.CFG
 
 1108 bytes, all fields 32 bits unless noted. The names are those of `JF3CFG.EXE`.

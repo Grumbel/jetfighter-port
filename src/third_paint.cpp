@@ -119,7 +119,7 @@ TextureImage Assets::image(const Texture &texture, std::uint32_t number, const P
     image.pixels.reserve(texture.pixels.size() * 4);
     if (number & glow_texture) {
         for (const std::uint8_t pixel : texture.pixels)
-            for (const int v : {255, 220, 160, std::min(int(pixel), 4) * 48})
+            for (const int v : {66, 70, 70, pixel ? 50 : 0})
                 image.pixels.push_back(std::uint8_t(v));
         return image;
     }

@@ -42,15 +42,19 @@ in vec2 v_texel;
 in vec3 v_place;
 in float v_depth;
 uniform sampler2D u_texture;
-uniform int u_kind; // 0: color, 1: texture, 2: texture with holes, 3: glow, 4: point, 5: glass
+uniform int u_kind; // 0: color, 1: texture, 2: texture with holes, 3: glow, 4: point, 5: glass,
+                    // 6: color without haze, 7: texture without haze,
+                    // 8: cloud
 uniform float u_nearer;
 uniform float u_haze[64];
 uniform float u_haze_distance;
 uniform vec3 u_haze_color;
+uniform vec3 u_kept;
+uniform vec3 u_added;
 out vec4 COLOR;
 void main() {
     vec4 color = v_color;
-    if (u_kind == 5) {
+    if (u_kind == 5 || u_kind == 6) {
         // glass, whose color has its own transparency
     } else if (u_kind == 4) {
         vec2 at = gl_PointCoord * 2.0 - 1.0;
@@ -60,10 +64,17 @@ void main() {
         color *= texture(u_texture, v_texel);
     if (u_kind == 2 && color.a < 0.5)
         discard;
+    if (u_kind == 6 || u_kind == 7) {
+        COLOR = vec4(color.rgb * u_kept + u_added, color.a);
+        gl_FragDepth = 1.0;
+        return;
+    }
     float step = min(length(v_place) / u_haze_distance, 1.0) * 63.0;
     int low = int(step);
     float haze = mix(u_haze[low], u_haze[min(low + 1, 63)], fract(step));
-    COLOR = vec4(mix(color.rgb, u_haze_color, haze), u_kind == 3 || u_kind == 5 ? color.a * (1.0 - haze) : 1.0);
+    if (u_kind == 8)
+        haze = 0.0;
+    COLOR = vec4(mix(color.rgb, u_haze_color, haze) * u_kept + u_added, u_kind == 3 || u_kind == 5 || u_kind == 8 ? color.a * (1.0 - haze) : 1.0);
     gl_FragDepth = log2(max(v_depth * u_nearer, 0.0) * 16.0 + 1.0) / 32.0;
 }
 )";
@@ -79,14 +90,20 @@ void main() {
 )";
 const char *sky_fragment_source = R"(#version 330 core
 in vec3 v_direction;
-uniform vec3 u_colors[3];
+uniform vec3 u_haze_color;
+uniform vec3 u_ground;
+uniform vec3 u_sky[10];
 uniform float u_tangent;
+uniform vec3 u_kept;
+uniform vec3 u_added;
 out vec4 COLOR;
 void main() {
     float tangent = v_direction.y / max(length(v_direction.xz), 0.0001);
-    vec3 color = tangent < 0.0 ? mix(u_colors[0], u_colors[2], min(-tangent * 8.0, 1.0))
-                               : mix(u_colors[0], u_colors[1], min(tangent / u_tangent, 1.0));
-    COLOR = vec4(color, 1.0);
+    float step = clamp(tangent / u_tangent, 0.0, 1.0) * 9.0;
+    int low = int(step);
+    vec3 color = tangent < 0.0 ? mix(u_haze_color, u_ground, min(-tangent * 8.0, 1.0))
+                               : mix(u_sky[low], u_sky[min(low + 1, 9)], fract(step));
+    COLOR = vec4(color * u_kept + u_added, 1.0);
 }
 )";
 constexpr float max_anisotropy = 8;
@@ -197,8 +214,13 @@ struct TexturedView::Impl {
         gl.Disable(GL_DEPTH_TEST);
         gl.UseProgram(sky_program);
         gl.UniformMatrix4fv(gl.GetUniformLocation(sky_program, "u_direction"), 1, 0, back.data());
-        gl.Uniform3fv(gl.GetUniformLocation(sky_program, "u_colors"), 3, air.colors[0].data());
+        gl.Uniform3fv(gl.GetUniformLocation(sky_program, "u_haze_color"), 1, air.haze.data());
+        gl.Uniform3fv(gl.GetUniformLocation(sky_program, "u_ground"), 1, air.ground.data());
+        gl.Uniform3fv(gl.GetUniformLocation(sky_program, "u_sky"), int(air.sky.size()),
+                      air.sky[0].data());
         gl.Uniform1f(gl.GetUniformLocation(sky_program, "u_tangent"), float(air.sky_tangent));
+        gl.Uniform3fv(gl.GetUniformLocation(sky_program, "u_kept"), 1, air.kept.data());
+        gl.Uniform3fv(gl.GetUniformLocation(sky_program, "u_added"), 1, air.added.data());
         static constexpr float square[] = {-1, -1, 1, -1, -1, 1, 1, 1};
         gl.BindBuffer(GL_ARRAY_BUFFER, corners);
         gl.BufferData(GL_ARRAY_BUFFER, sizeof square, square, GL_STREAM_DRAW);
@@ -233,14 +255,14 @@ void TexturedView::upload(const TexturedList &list) {
         s.ranges.push_back({batch, mode, int(s.vertices.size()), int(vertices.size())});
         s.vertices.insert(s.vertices.end(), vertices.begin(), vertices.end());
     };
-    // The map has them sorted by layer, what glows last.
+    // The map has them sorted by layer, what mixes last.
     for (const auto &[batch, vertices] : list.triangles)
-        if (batch.layer != TexturedList::glow)
+        if (batch.layer < TexturedList::cloud)
             add(batch, GL_TRIANGLES, vertices);
     add({}, GL_LINES, list.lines);
     add({}, GL_POINTS, list.points);
     for (const auto &[batch, vertices] : list.triangles)
-        if (batch.layer == TexturedList::glow)
+        if (batch.layer >= TexturedList::cloud)
             add(batch, GL_TRIANGLES, vertices);
     s.gl.BindBuffer(GL_ARRAY_BUFFER, s.buffer);
     s.gl.BufferData(GL_ARRAY_BUFFER, std::ptrdiff_t(s.vertices.size() * sizeof(TexturedVertex)),
@@ -269,7 +291,9 @@ void TexturedView::draw(int x, int y, int width, int height, const Mat4 &project
     gl.Uniform1f(s.uniform("u_point"), projection[5] * float(height) / 2);
     gl.Uniform1fv(s.uniform("u_haze"), Air::steps, air.amount.data());
     gl.Uniform1f(s.uniform("u_haze_distance"), float(air.distance));
-    gl.Uniform3fv(s.uniform("u_haze_color"), 1, air.colors[0].data());
+    gl.Uniform3fv(s.uniform("u_haze_color"), 1, air.haze.data());
+    gl.Uniform3fv(s.uniform("u_kept"), 1, air.kept.data());
+    gl.Uniform3fv(s.uniform("u_added"), 1, air.added.data());
     gl.Uniform1i(s.uniform("u_texture"), 0);
     const int u_kind = s.uniform("u_kind"), u_size = s.uniform("u_texture_size"),
               u_nearer = s.uniform("u_nearer");
@@ -297,20 +321,23 @@ void TexturedView::draw(int x, int y, int width, int height, const Mat4 &project
         }
         gl.Uniform1f(u_size, float(size));
         gl.Uniform1i(u_kind, range.mode == GL_POINTS                    ? 4
+                             : layer == TexturedList::beyond            ? (textured ? 7 : 6)
                              : layer == TexturedList::glow && !textured ? 5
                              : !textured                                ? 0
                              : layer == TexturedList::solid             ? 1
                              : layer == TexturedList::glow              ? 3
+                             : layer == TexturedList::cloud             ? 8
                                                                         : 2);
         // A thousandth of the distance; the logarithm makes that the same everywhere.
         gl.Uniform1f(u_nearer, layer == TexturedList::decal ? 0.999f : 1.0f);
-        if (layer == TexturedList::glow) {
+        const bool mixes = layer >= TexturedList::cloud || layer == TexturedList::beyond;
+        if (mixes) {
             gl.Enable(GL_BLEND);
             gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             gl.DepthMask(0);
         }
         gl.DrawArrays(range.mode, range.first, range.count);
-        if (layer == TexturedList::glow) {
+        if (mixes) {
             gl.Disable(GL_BLEND);
             gl.DepthMask(1);
         }

@@ -23,9 +23,11 @@ struct TexturedVertex {
 // buffer sorts it. As in DrawList, x is to the left of a viewer who looks along z.
 struct TexturedList {
     enum Layer : std::uint8_t {
+        beyond, // behind everything else, without haze; mixes by its alpha
         solid,
         holes, // open where the texture is
         decal, // wins against what lies in the same plane, and may be open
+        cloud, // mixes by its alpha, without haze
         glow,  // mixes with what is behind by its alpha
     };
     struct Batch {
@@ -55,11 +57,15 @@ struct TextureImage {
 struct Air {
     static constexpr int steps = 64;
     std::array<float, steps> amount{};
-    double distance = 1e9;                        // of the last step
-    std::array<std::array<float, 3>, 3> colors{}; // horizon, sky above, ground below
-    // Tangent of the elevation at which the horizon has become the sky.
+    double distance = 1e9; // of the last step
+    using Color = std::array<float, 3>;
+    Color haze{}, ground{};      // of far things, and below where there is none
+    std::array<Color, 10> sky{}; // evenly from the horizon up
+    // Tangent of the elevation where the last color of the sky begins.
     double sky_tangent = 0.3;
     bool visible_sky = false;
+    // What glare does to all colors: how much is left of them, and what is added.
+    std::array<float, 3> kept{1, 1, 1}, added{};
 };
 
 // Draws textured lists with OpenGL 3.3 core. Like GlView, it can draw one list
@@ -73,7 +79,7 @@ class TexturedView {
 
     // Where textures come from when they are first used.
     using Source = std::function<TextureImage(std::uint32_t texture)>;
-    void textures(Source source); // forgets the old ones
+    void textures(Source source);                                   // forgets the old ones
     void replace(std::uint32_t texture, const TextureImage &image); // one that changes
     void upload(const TexturedList &list);
     struct Options {

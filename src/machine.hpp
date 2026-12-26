@@ -122,6 +122,7 @@ class Machine {
     void clear_watches();
     void poke16(std::uint32_t address, std::uint16_t value);
     std::uint16_t cpu_register(int unicorn_id) const { return reg(unicorn_id); }
+    std::uint32_t wide_register(int unicorn_id) const { return wide_reg(unicorn_id); }
     Vga &vga() { return vga_; }
 
   private:
