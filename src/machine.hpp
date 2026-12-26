@@ -124,6 +124,8 @@ class Machine {
     void poke16(std::uint32_t address, std::uint16_t value);
     std::uint16_t cpu_register(int unicorn_id) const { return reg(unicorn_id); }
     std::uint32_t wide_register(int unicorn_id) const { return wide_reg(unicorn_id); }
+    // In a protected-mode instruction watch, resume at another offset in CS.
+    void resume_at(std::uint32_t offset) { wide_reg(UC_X86_REG_EIP, offset); }
     Vga &vga() { return vga_; }
 
   private:

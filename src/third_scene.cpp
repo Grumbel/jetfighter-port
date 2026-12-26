@@ -116,6 +116,7 @@ struct Capture::Impl {
     std::shared_ptr<Assets> assets;
     const Tile sea = open_sea();
     bool watching = false;
+    bool drawing_world = false;
     std::shared_ptr<Scene> building, complete;
     mutable bool visible = false;
     std::uint64_t number = 0;
@@ -935,7 +936,27 @@ void Capture::update() {
     const auto memory = s.machine.memory();
     const bool running = third_simulator(memory).has_value();
     if (running && !s.watching) {
-        s.machine.watch(program + draw_world, [&s] { s.marks.clear(); });
+        s.machine.watch(program + draw_world, [&s] {
+            s.drawing_world = true;
+            s.marks.clear();
+        });
+        // Keep clipping, projection and the polygon counts. In the three scan
+        // converters, go straight to the epilogue that clears the texture and
+        // reports success. Only the world clear_world() will erase qualifies.
+        const Memory data(memory);
+        const auto skip_fill = [&](std::uint32_t begin, std::uint32_t end,
+                                   std::initializer_list<std::uint8_t> code) {
+            constexpr std::uint8_t finish[]{0xf9, 0x66, 0xc7, 0x05, 0x38, 0xe8, 0x26, 0x00};
+            if (std::ranges::equal(data.part(begin, code.size()), code) &&
+                std::ranges::equal(data.part(end, sizeof finish), finish))
+                s.machine.watch(program + begin, [&s, end] {
+                    if (s.drawing_world)
+                        s.machine.resume_at(end);
+                });
+        };
+        skip_fill(0x3d2fc, 0x3d599, {0x8a, 0x0d, 0x28, 0x5e, 0x0f, 0x00});
+        skip_fill(0x570d2, 0x57296, {0xf6, 0x05, 0xfc, 0xe7, 0x26, 0x00, 0x01});
+        skip_fill(0x59179, 0x59353, {0x8a, 0x0d, 0x28, 0x5e, 0x0f, 0x00});
         s.machine.watch(program + draw_stars, [&s] { s.starry = true; });
         const auto calls = [&s](std::uint32_t routine, std::span<const std::uint32_t> from,
                                 auto add) {
@@ -960,6 +981,7 @@ void Capture::update() {
         s.machine.watch(program + draw_moon,
                         [&s] { s.add_corners(Impl::Mark::moon, 4, corner_unit); });
         s.machine.watch(program + world_done, [&s] {
+            s.drawing_world = false;
             s.build();
             s.starry = false; // comes first, with the sky
             if (s.building)
@@ -974,6 +996,7 @@ void Capture::update() {
     } else if (!running && s.watching) {
         s.machine.clear_watches();
         s.watching = false;
+        s.drawing_world = false;
         s.building.reset();
         s.complete.reset();
     }
