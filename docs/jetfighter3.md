@@ -53,6 +53,7 @@ that cost time to find:
 the CD, known by the label, by `ENCYCLO\ENCYCLO.LIB` and by having no free space.
 
 **Picture.** VESA modes 100h, 101h, 103h and 105h, with banks and a linear buffer.
+Mode 11Ch, 640x350, is not in the standard, but the simulator asks for it.
 
 **Mouse.** The menus only read the motion, in a tight loop, and move their own cursor
 by half of it. The port finds the cursor's variables and reports the motion that

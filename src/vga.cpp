@@ -50,7 +50,12 @@ Vga::Vga() : vram_(static_cast<std::uint8_t *>(std::aligned_alloc(4096, svga_mem
 
 const std::vector<Vga::SvgaMode> &Vga::svga_modes() {
     static const std::vector<SvgaMode> modes{
-        {0x100, 640, 400}, {0x101, 640, 480}, {0x103, 800, 600}, {0x105, 1024, 768}};
+        {0x100, 640, 400},
+        {0x101, 640, 480},
+        {0x103, 800, 600},
+        {0x105, 1024, 768},
+        // Not from the standard. JetFighter III asks for it.
+        {0x11c, 640, 350}};
     return modes;
 }
 
