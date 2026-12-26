@@ -3,6 +3,7 @@
 
 #include "machine.hpp"
 #include "font8x8_basic.h"
+#include "jetfighter3.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -608,8 +609,9 @@ std::uint8_t Machine::port_in8(std::uint16_t port) {
             return reads < unsigned(std::lround(Joystick::center +
                                                 Joystick::reach * std::clamp(axis, -1.0, 1.0)));
         };
-        return 0xc0 | (joystick.buttons[0] ? 0 : 0x10) | (joystick.buttons[1] ? 0 : 0x20) | 0x0c |
-               (running(joystick.x) ? 1 : 0) | (running(joystick.y) ? 2 : 0);
+        const int third = !dpmi_ || running(joystick.rudder) ? 4 : 0;
+        return 0xc0 | (joystick.buttons[0] ? 0 : 0x10) | (joystick.buttons[1] ? 0 : 0x20) | 8 |
+               third | (running(joystick.x) ? 1 : 0) | (running(joystick.y) ? 2 : 0);
     }
     case 0x38a:
     case 0x38b:
@@ -717,6 +719,8 @@ void Machine::nudge_mouse(double dx, double dy) {
 }
 
 Screen Machine::screen() const {
+    if (const auto third = dpmi_ ? third_simulator(memory()) : std::nullopt)
+        return third->menu ? Screen::panel : Screen::flight;
     if (!simulator_data_)
         return Screen::main_menu;
     // The first is set while a menu or the pause stops the world, and bit 6 of

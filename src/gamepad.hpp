@@ -53,6 +53,8 @@ class Gamepad {
     std::array<Keys, std::size_t(Pad::count)> bound_;
     PadState previous_;
     Keys held_;
+    double step_ = 0, waited_ = 0; // towards the next one of the throttle; seconds
+    int throttle_ = 0;             // when the last step was sent
     void apply(Machine &machine, const Keys &keys);
 };
 

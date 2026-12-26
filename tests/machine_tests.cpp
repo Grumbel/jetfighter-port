@@ -5,6 +5,7 @@
 #include "flight_setup.hpp"
 #include "gamepad.hpp"
 #include "jetfighter1.hpp"
+#include "jetfighter3.hpp"
 #include "machine.hpp"
 #include "prefetch.hpp"
 #include "soundblaster.hpp"
@@ -215,6 +216,46 @@ void first_joystick() {
     expect(word(4) == 0x7f00 / 150 && word(7) == 0x7f00 / 150, "stick scale");
     expect(word(8) == 300 && word(9) == 300 && word(14) == 1, "stick center and switch");
     expect(jf2::calibrated_joystick(std::vector<std::uint8_t>(63)).empty(), "another JFCON.DAT");
+}
+
+// JF3.CFG: what the simulator makes of a stick at its limits, and which settings of
+// earlier versions of the port are replaced.
+void third_joystick() {
+    auto data = jf2::third_game_settings();
+    const auto value = [&](std::size_t at) { return int(data.at(at) | data.at(at + 1) << 8); };
+    const auto set = [&](std::size_t at, int v) {
+        data.at(at) = std::uint8_t(v);
+        data.at(at + 1) = std::uint8_t(v >> 8);
+    };
+    expect(data.size() == 1108 && value(0xa0) == 1 && value(0xa8) == 1 && value(0xa4) == 0,
+           "stick and rudder are on, the throttle is off");
+    for (const std::size_t axis : {0xbc, 0xd8}) {
+        expect(value(axis) == 150 && value(axis + 4) == 300 && value(axis + 8) == 450,
+               "limits of the stick");
+        const int raw = (150 * value(axis + 16) >> 8) - value(axis + 12) - 4;
+        const int full = (raw / 2 * value(axis + 24)) >> 7;
+        expect(full >= 125 && full <= 127, "all of the stick's way counts");
+    }
+    const auto present = data;
+    expect(!jf2::update_third_joystick(data) && data == present, "present settings stay");
+
+    set(0xa8, 0);
+    for (const std::size_t axis : {0xbc, 0xd8}) {
+        set(axis + 12, 9);
+        set(axis + 24, 0x102);
+    }
+    for (const std::size_t axis : {0xf4, 0x110})
+        for (const std::size_t field : {0, 4, 8, 16, 20})
+            set(axis + field, 0);
+    set(0x38c, 3); // something that the player chose
+    auto chosen = data;
+    expect(jf2::update_third_joystick(data) && value(0x38c) == 3, "earlier defaults are replaced");
+    set(0x38c, value(0x38c) & 0);
+    expect(data == present, "by the present ones");
+    data = chosen;
+    set(0xc0, 310); // calibrated by the player
+    chosen = data;
+    expect(!jf2::update_third_joystick(data) && data == chosen, "a calibration stays");
 }
 
 // In planar modes each pixel of a byte remembers who drew it.
@@ -565,11 +606,11 @@ void sound_blaster() {
 } // namespace
 
 int main() {
-    for (auto test : {exit_code,       divide_fault, timer_hook,    user_timer_hook, test_registers,
-                      parse_file_name, keyboard,     joystick,      first_joystick,  gamepad,
-                      exec_child,      flight_setup, state_overlay, video,           planar_write,
-                      planar_layers,   handle_count, prefetch_stub, pit_rate,        protected_mode,
-                      drive_tree,      sound_blaster})
+    for (auto test : {exit_code,       divide_fault,  timer_hook,   user_timer_hook, test_registers,
+                      parse_file_name, keyboard,      joystick,     first_joystick,  third_joystick,
+                      gamepad,         exec_child,    flight_setup, state_overlay,   video,
+                      planar_write,    planar_layers, handle_count, prefetch_stub,   pit_rate,
+                      protected_mode,  drive_tree,    sound_blaster})
         try {
             test();
         } catch (const std::exception &error) {

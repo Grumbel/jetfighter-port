@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "third_scene.hpp"
+#include "jetfighter3.hpp"
 #include "machine.hpp"
 #include <algorithm>
 #include <cmath>
@@ -19,8 +20,6 @@ constexpr std::uint32_t program = Dpmi::heap;
 constexpr std::uint32_t draw_world = 0x23631; // sky and ground are done
 constexpr std::uint32_t world_done = 0x236e3; // instruments and texts follow
 constexpr std::uint32_t frame_done = 0x23773; // the picture is complete
-constexpr std::uint8_t signature[]{0xe8, 0xf7, 0x01, 0x04, 0x00, 0xf6, 0x05, 0x13, 0x75, 0x1b,
-                                   0x00, 0xff, 0x75, 0x05, 0xe8, 0x75, 0x18, 0x05, 0x00};
 
 // Its routines that draw with corners that are already seen from the eye.
 constexpr std::uint32_t draw_line = 0x3bba4, draw_dot = 0x3b744, draw_disc = 0x3b694;
@@ -69,7 +68,7 @@ constexpr int fine_tiles = 1, coarse_tiles = 4; // to all sides of the one below
 constexpr std::uint8_t lining_color = 0x13;     // a dark gray
 constexpr double head_size = 0.6;               // in units, from the eye
 constexpr double object_range = 60000;
-constexpr double lamp_width = 0.004; // as a tangent, to see them from afar
+constexpr double lamp_width = 0.004;         // as a tangent, to see them from afar
 constexpr std::uint8_t horizon_color = 0x39; // those before it are above
 constexpr double picture_middle = 160;
 constexpr double corner_unit = 0x4000;
@@ -932,9 +931,7 @@ void Capture::update() {
     Impl &s = *impl_;
     s.head_turns = head_turns;
     const auto memory = s.machine.memory();
-    const bool running = memory.size() > program + draw_world + sizeof signature &&
-                         std::equal(std::begin(signature), std::end(signature),
-                                    memory.begin() + program + draw_world);
+    const bool running = third_simulator(memory).has_value();
     if (running && !s.watching) {
         s.machine.watch(program + draw_world, [&s] { s.marks.clear(); });
         s.machine.watch(program + draw_stars, [&s] { s.starry = true; });

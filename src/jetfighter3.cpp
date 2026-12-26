@@ -2,43 +2,140 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "jetfighter3.hpp"
+#include "dpmi.hpp"
 #include "machine.hpp"
 #include "soundblaster.hpp"
+#include <algorithm>
+#include <array>
+#include <cstring>
 
 namespace jf2 {
+namespace {
+
+// The part of JF3.CFG about the joystick.
+constexpr std::size_t joystick_at = 0xa0, joystick_size = 0x12c - 0xa0;
+using JoystickSettings = std::array<std::uint8_t, joystick_size>;
+
+struct Feel {
+    std::uint32_t dead, sensitivity;
+    bool rudder;
+};
+JoystickSettings joystick_settings(const Feel &feel) {
+    constexpr std::uint32_t center = Joystick::center, reach = Joystick::reach;
+    JoystickSettings result{};
+    const auto set = [&](std::size_t offset, std::uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i)
+            result[offset - joystick_at + i] = std::uint8_t(value >> (8 * i));
+    };
+    set(0xa0, 1); // the stick is on
+    set(0xa8, feel.rudder);
+    // For each axis the counts at one end, in the middle and at the other end, the
+    // dead zone, two scales and the sensitivity, as the simulator saves them after
+    // "Calibrate". The third axis is the rudder, the last one the throttle.
+    for (const std::size_t axis : {0xbc, 0xd8, 0xf4, 0x110}) {
+        const bool stick = axis < 0xf4;
+        if (stick || feel.rudder) {
+            set(axis, center - reach);
+            set(axis + 4, center);
+            set(axis + 8, center + reach);
+            set(axis + 16, 0x7f00 / reach);
+            set(axis + 20, 0x7f00 / reach);
+        }
+        set(axis + 12, stick ? feel.dead : 9);
+        set(axis + 24, stick ? feel.sensitivity : 0x102);
+    }
+    return result;
+}
+// The simulator adds 4 to the dead zone and takes it off the deflection, which is
+// 126 at most. Its own defaults leave only 113 of 127 for a stick at its limit. The
+// port's sticks need little of a dead zone, and here they reach 126.
+constexpr Feel feel{2, 0x10e, true}, earlier_feel{9, 0x102, false};
+
+} // namespace
 
 std::vector<std::uint8_t> third_game_settings() {
     constexpr struct {
         std::uint16_t offset;
         std::uint32_t value;
     } values[]{
-        // The joystick is on and calibrated: for each axis the counts at one end,
-        // in the middle and at the other end, the dead zone and two scales. The
-        // simulator saves these after "Calibrate".
-        {0x0a0, 0x1}, {0x0bc, Joystick::center - Joystick::reach}, {0x0c0, Joystick::center},
-        {0x0c4, Joystick::center + Joystick::reach}, {0x0cc, 0x7f00 / Joystick::reach},
-        {0x0d0, 0x7f00 / Joystick::reach}, {0x0d8, Joystick::center - Joystick::reach},
-        {0x0dc, Joystick::center}, {0x0e0, Joystick::center + Joystick::reach},
-        {0x0e8, 0x7f00 / Joystick::reach}, {0x0ec, 0x7f00 / Joystick::reach},
         // digiOn, digiBoard (HMI's number for a Sound Blaster 16), digiPort, digiIRQ, digiDMA
-        {0x000, 0x1}, {0x004, 0xe016}, {0x008, SoundBlaster::base}, {0x00c, SoundBlaster::irq},
+        {0x000, 0x1},
+        {0x004, 0xe016},
+        {0x008, SoundBlaster::base},
+        {0x00c, SoundBlaster::irq},
         {0x010, SoundBlaster::dma},
         // midiOn, midiBoard (an OPL3), midiPort
-        {0x020, 0x1}, {0x024, 0xa009}, {0x028, 0x388},
+        {0x020, 0x1},
+        {0x024, 0xa009},
+        {0x028, 0x388},
         // musicVolume, chatterVolume, effectsVolume
-        {0x040, 0x7fff}, {0x044, 0x7fff}, {0x048, 0x7fff},
-        {0x054, 0x1}, {0x0c8, 0x9}, {0x0d4, 0x102}, {0x0e4, 0x9}, {0x0f0, 0x102}, {0x100, 0x9},
-        {0x10c, 0x102}, {0x11c, 0x9}, {0x128, 0x102}, {0x2ec, 0x1}, {0x2f0, 0xf89e7f1c},
-        {0x2f4, 0xf0e9c588}, {0x2f8, 0x5}, {0x308, 0x2}, {0x318, 0x3}, {0x34c, 0x1},
-        {0x350, 0x1}, {0x388, 0xa}, {0x394, 0x1}, {0x398, 0x1}, {0x39c, 0x1}, {0x3a0, 0x1},
-        {0x3a4, 0x1}, {0x3b0, 0x1}, {0x3b4, 0x1}, {0x3c4, 0x1}, {0x3e8, 0x1}, {0x3ec, 0x1},
-        {0x3f0, 0xf}, {0x3fc, 0xffffffff}, {0x418, 0xffffffff}, {0x41c, 0x100}, {0x420, 0x101},
-        {0x424, 0xffffffff}, {0x428, 0x1}, {0x42c, 0x1644}};
+        {0x040, 0x7fff},
+        {0x044, 0x7fff},
+        {0x048, 0x7fff},
+        {0x054, 0x1},
+        {0x2ec, 0x1},
+        {0x2f0, 0xf89e7f1c},
+        {0x2f4, 0xf0e9c588},
+        {0x2f8, 0x5},
+        {0x308, 0x2},
+        {0x318, 0x3},
+        {0x34c, 0x1},
+        {0x350, 0x1},
+        {0x388, 0xa},
+        {0x394, 0x1},
+        {0x398, 0x1},
+        {0x39c, 0x1},
+        {0x3a0, 0x1},
+        {0x3a4, 0x1},
+        {0x3b0, 0x1},
+        {0x3b4, 0x1},
+        {0x3c4, 0x1},
+        {0x3e8, 0x1},
+        {0x3ec, 0x1},
+        {0x3f0, 0xf},
+        {0x3fc, 0xffffffff},
+        {0x418, 0xffffffff},
+        {0x41c, 0x100},
+        {0x420, 0x101},
+        {0x424, 0xffffffff},
+        {0x428, 0x1},
+        {0x42c, 0x1644}};
     std::vector<std::uint8_t> file(1108);
     for (const auto &v : values)
         for (unsigned i = 0; i < 4; ++i)
             file[v.offset + i] = std::uint8_t(v.value >> (8 * i));
+    std::ranges::copy(joystick_settings(feel), file.begin() + joystick_at);
     return file;
+}
+
+bool update_third_joystick(std::span<std::uint8_t> settings) {
+    if (settings.size() < joystick_at + joystick_size)
+        return false;
+    const auto part = settings.subspan(joystick_at, joystick_size);
+    if (!std::ranges::equal(part, joystick_settings(earlier_feel)))
+        return false;
+    std::ranges::copy(joystick_settings(feel), part.begin());
+    return true;
+}
+
+std::optional<ThirdSimulator> third_simulator(std::span<const std::uint8_t> memory) {
+    // The beginning of the routine that draws the world.
+    constexpr std::uint8_t code[]{0xe8, 0xf7, 0x01, 0x04, 0x00, 0xf6, 0x05, 0x13, 0x75, 0x1b,
+                                  0x00, 0xff, 0x75, 0x05, 0xe8, 0x75, 0x18, 0x05, 0x00};
+    constexpr std::size_t code_at = 0x23631, end = 0x1c7cf9;
+    if (memory.size() < Dpmi::heap + end)
+        return {};
+    const auto program = memory.subspan(Dpmi::heap);
+    if (!std::ranges::equal(program.subspan(code_at, sizeof code), code))
+        return {};
+    std::uint32_t own = 0; // aircraft, by its address in the program
+    std::memcpy(&own, &program[0x1b8160], sizeof own);
+    ThirdSimulator result;
+    result.menu = program[0xb2ed0] != 0;
+    result.rudder = program[0x1c7cf8] != 0;
+    result.throttle = own < end - 0x3fd ? program[own + 0x3fd] : 0;
+    result.looks = program[0x1c7c7d] == 0;
+    return result;
 }
 
 } // namespace jf2

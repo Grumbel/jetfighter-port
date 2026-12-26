@@ -31,6 +31,7 @@ namespace jf2 {
 struct Joystick {
     double x = 0, y = 0; // -1..1
     bool buttons[2]{};
+    double rudder = 0; // right is positive; only for JetFighter III
     // Reads of port 201h while an axis is in the middle, and how many more or
     // fewer at its limits: the range that JetFighter II assumes before calibration.
     static constexpr unsigned center = 300, reach = 150;

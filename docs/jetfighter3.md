@@ -108,10 +108,10 @@ those are called for things behind the eye as well.
 | 000 | digiOn, digiBoard, digiPort, digiIRQ, digiDMA |
 | 020 | midiOn, midiBoard, midiPort, midiIRQ, midiDMA |
 | 040 | musicVolume, chatterVolume, effectsVolume, up to 7FFFh |
-| 080 | joySim, joyFront, joyType, joyExtra0 to joyExtra7; joyExtra5 (0A0) switches the stick on |
-| 0AC | 16 bytes: commands of the joystick's buttons |
-| 0BC | X axis: minimum, middle, maximum, dead zone, two scales (7F00h / half of the range) |
-| 0D8 | the same for Y; throttle and rudder follow |
+| 080 | joySim, joyFront, joyType, joyExtra0 to joyExtra7; joyExtra5 (0A0) switches the stick on, 0A4 the throttle, 0A8 the rudder |
+| 0AC | 16 bytes: a command for each combination of the four buttons. If 0AF is 0, button 1 fires and button 2 lets the stick look around instead |
+| 0BC | X axis: minimum, middle, maximum, dead zone, two scales (7F00h / half of the range), sensitivity |
+| 0D8 | the same for Y; 0F4 for the rudder, 110 for the throttle |
 | 12C | modemType |
 | 2E8 | ffCampaign, ffMission |
 | 2F0 | free flight: latitude, longitude, time, clouds, haze, height, ..., aircraft |
@@ -119,6 +119,14 @@ those are called for things behind the eye as well.
 | 3D4 | cdDrive |
 | 3DC | startMode, aniVidMode, drawScheme, menuMovies, gameMovies, flicFps, debug, develop, pilot |
 | 414 | vesaBankShift, then the VESA modes for 640x350, 640x400, 640x480, 512x384 |
+
+The port writes a calibrated stick and rudder. The deflection is (counts · scale / 256
+− dead zone − 4) · sensitivity / 256, up to 127. The game's own dead zone of 9 and sensitivity
+of 102h leave 113 for a stick at its limit, so the port has 2 and 10Eh. A `JF3.CFG` that still
+has the port's earlier values gets the new ones; one that the player calibrated stays.
+
+For the gamepad the port looks at `B2ED0` (not 0: the menu is open), `1C7CF8` (the rudder is
+an axis) and `1C7C7D` (the buttons have commands). The game takes one key per picture.
 
 ### Airports
 

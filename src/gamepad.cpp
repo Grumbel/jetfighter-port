@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "gamepad.hpp"
+#include "jetfighter3.hpp"
 #include "machine.hpp"
 #include <algorithm>
 #include <charconv>
@@ -75,6 +76,28 @@ Keys flight_keys(Pad button, bool shifted, Game game) {
     }
 }
 
+// Where JetFighter III has something else on the same keys.
+Keys third_flight_keys(Pad button, bool shifted) {
+    if (shifted)
+        switch (button) {
+        case Pad::x:
+            return {0x3e}; // F4: look behind
+        case Pad::y:
+            return {0x0b}; // 0: full power
+        case Pad::left_shoulder:
+            return {0x16}; // U: most centered target
+        case Pad::left:
+            return {0x3f}; // F5: left display
+        case Pad::right:
+            return {0x41}; // F7: right display
+        default:
+            break;
+        }
+    else if (button == Pad::left_shoulder)
+        return {0x15}; // Y: closest target
+    return flight_keys(button, shifted, Game::jetfighter2);
+}
+
 Keys menu_keys(Pad button, bool pointer) {
     switch (button) {
     case Pad::a:
@@ -134,12 +157,14 @@ void Gamepad::update(Machine &machine, const PadState &state, double seconds) {
     const Screen screen = machine.screen();
     const bool flight = screen == Screen::flight;
     const bool shifted = flight && state[Pad::right_shoulder];
+    const auto third = third_simulator(machine.memory());
 
     Keys keys;
     for (std::size_t i = 0; i < bound_.size(); ++i) {
         if (state.buttons[i] && !previous_.buttons[i])
-            bound_[i] = flight ? flight_keys(Pad(i), shifted, machine.game())
-                               : menu_keys(Pad(i), screen == Screen::main_menu);
+            bound_[i] = flight && third ? third_flight_keys(Pad(i), shifted)
+                        : flight        ? flight_keys(Pad(i), shifted, machine.game())
+                                        : menu_keys(Pad(i), screen == Screen::main_menu);
         else if (!state.buttons[i])
             bound_[i].clear();
         keys.insert(keys.end(), bound_[i].begin(), bound_[i].end());
@@ -151,6 +176,7 @@ void Gamepad::update(Machine &machine, const PadState &state, double seconds) {
         if (std::abs(value) > threshold)
             keys.push_back(value < 0 ? negative : positive);
     };
+    const bool rudder = flight && third && third->rudder;
     machine.joystick = {};
     if (screen == Screen::main_menu) {
         // Cross the screen in a little over a second, slowly near the center.
@@ -158,16 +184,38 @@ void Gamepad::update(Machine &machine, const PadState &state, double seconds) {
         if (state.left_x != 0 || state.left_y != 0)
             machine.nudge_mouse(speed(state.left_x), speed(state.left_y));
     } else if (shifted) {
-        axis(state.right_x, 0x47, 0x49); // keypad 7, 9: look left, right
-        axis(state.right_y, 0x51, 0x53); // keypad 3, .: look up, down
-        axis(state.left_y, 0x34, 0x33);  // . and ,: zoom in, out
+        if (third && third->looks) {
+            // The second button turns the stick into a view control.
+            if (state.right_x != 0 || state.right_y != 0)
+                machine.joystick = {state.right_x, state.right_y, {false, true}};
+        } else {
+            axis(state.right_x, 0x47, 0x49); // keypad 7, 9: look left, right
+            axis(state.right_y, 0x51, 0x53); // keypad 3, .: look up, down
+        }
+        axis(state.left_y, 0x34, 0x33); // . and ,: zoom in, out
     } else {
         machine.joystick = {state.left_x, state.left_y, {}};
-        axis(state.right_y, 0x0d, 0x0c); // + and -: throttle
-        if (flight)
+        if (flight && third) {
+            // Here each make code is one step, as a keyboard repeats them. The game
+            // takes one per picture, so the next has to wait until it did.
+            step_ = state.right_y == 0 ? 0 : step_ + std::abs(state.right_y) * seconds * 50;
+            waited_ += seconds;
+            if (step_ >= 1 && (third->throttle != throttle_ || waited_ > 0.2)) {
+                const std::uint16_t key = state.right_y < 0 ? 0x0d : 0x0c;
+                machine.key(key, true);
+                machine.key(key, false);
+                step_ = waited_ = 0;
+                throttle_ = third->throttle;
+            }
+        } else
+            axis(state.right_y, 0x0d, 0x0c); // + and -: throttle
+        if (flight && !rudder)
             axis(state.right_x, 0x2c, 0x2d); // Z, X: rudder
     }
-    if (flight)
+    if (rudder)
+        machine.joystick.rudder = std::clamp(
+            (shifted ? 0 : state.right_x) + state.right_trigger - state.left_trigger, -1.0, 1.0);
+    else if (flight)
         axis(state.right_trigger - state.left_trigger, 0x2c, 0x2d);
     apply(machine, keys);
 }

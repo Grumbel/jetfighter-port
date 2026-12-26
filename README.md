@@ -121,6 +121,10 @@ buttons a second function. In the main menu the left stick moves the mouse
 pointer and A clicks. The full table is in
 [docs/keys.md](docs/keys.md#gamepad).
 
+It works in all three games. JetFighter III gets an analog rudder from it, and with
+RB held the right stick looks around smoothly; its table is
+[here](docs/keys.md#jetfighter-iii).
+
 Of any other joystick the port uses the first two axes and buttons.
 Gamepads are preferred, because some keyboards also register as joysticks;
 `--joystick NAME` overrides that.

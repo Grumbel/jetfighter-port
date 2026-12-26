@@ -473,10 +473,15 @@ jf2::Drive open_drive(const Options &options) {
 
 // The launcher runs the installer when there are no settings.
 void default_third_settings(jf2::Drive &drive) {
-    if (drive.exists("JF3.CFG"))
-        return;
-    const auto settings = jf2::third_game_settings();
-    const int fd = drive.create("JF3.CFG", true);
+    std::vector<std::uint8_t> settings;
+    const bool existed = drive.exists("JF3.CFG");
+    if (existed) {
+        settings = drive.load("JF3.CFG");
+        if (!jf2::update_third_joystick(settings))
+            return;
+    } else
+        settings = jf2::third_game_settings();
+    const int fd = drive.create("JF3.CFG", !existed);
     const bool written = ::write(fd, settings.data(), settings.size()) == ssize_t(settings.size());
     if (::close(fd) || !written)
         throw std::runtime_error("cannot write JF3.CFG");

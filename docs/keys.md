@@ -187,6 +187,26 @@ While RB is held the left stick does not fly.
 | LB / RB | `PgUp` / `PgDn` |
 | Right stick up / down | `+` / `-` (simulator only) |
 
+### JetFighter III
+
+The same layout, but for these. The keys are those of the game's own help.
+
+| Control | In flight | With RB held |
+| --- | --- | --- |
+| Right stick left / right, LT / RT | Rudder, as far as they are moved | LT / RT do the same |
+| Right stick up / down | Throttle, one percent after the other | |
+| Right stick | | Looks around, inside and outside; A looks forward again |
+| X | Next weapon (`Enter`) | Look behind (`F4`) |
+| LB | Closest target (`Y`) | Most centered target (`U`) |
+| Back | Map (`M`) | Panel on and off (`P`) |
+| D-pad left / right | Arrestor hook, ECM | Left / right display (`F5`, `F7`) |
+
+There is no pause key; the menu (Start) stops the flight.
+
+The rudder is an axis of the joystick (RUDDER in the CONTROLS menu). When it is off
+there, the pad presses `Z` and `X`. When buttons have been assigned in the game's
+joystick menu, the look-around uses the keypad.
+
 ## Where the sources disagree
 
 The game itself was used to decide, except where noted.
