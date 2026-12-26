@@ -5,6 +5,7 @@
 #include "gl_view.hpp"
 #include "machine.hpp"
 #include "textured_view.hpp"
+#include "third_motion.hpp"
 #include "third_scene.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <exception>
 #include <mutex>
 #include <stdexcept>
@@ -64,8 +66,13 @@ Mat4 rectangle(const Vec3 &middle, const Vec3 &right, const Vec3 &up) {
 
 using Palette = std::array<std::array<std::uint8_t, 3>, 256>;
 
+using Clock = std::chrono::steady_clock;
+constexpr double usual_refresh = 60; // of a display that does not tell
+
 // All that is needed of the machine to draw.
 struct Frame {
+    double time = 0;       // of the machine, in seconds
+    Clock::time_point due; // when the world comes to it
     std::vector<std::uint32_t> image;
     // With a scene, where the world is and the frame of the display's glass.
     std::vector<std::uint8_t> hole, glass_frame;
@@ -75,8 +82,8 @@ struct Frame {
 
     Frame() = default;
     Frame(Machine &machine, std::shared_ptr<const Scene> of)
-        : image(machine.pixels()), columns(machine.width()), rows(machine.height()),
-          scene(std::move(of)) {
+        : time(double(machine.now_us()) / 1e6), image(machine.pixels()), columns(machine.width()),
+          rows(machine.height()), scene(std::move(of)) {
         if (!scene)
             return;
         if (scene->third) {
@@ -109,6 +116,7 @@ struct GlPresenter::Impl {
     std::unique_ptr<TexturedView> textured; // for JetFighter III
     std::optional<third::Palette> texture_palette;
     std::shared_ptr<const third::Picture> uploaded;
+    std::map<std::uint32_t, std::shared_ptr<const TextureImage>> live; // the same
     GlLoader loader;
     std::unique_ptr<VrHeadset> headset;
     std::atomic<bool> in_flight = false; // what was shown last
@@ -119,7 +127,8 @@ struct GlPresenter::Impl {
     std::condition_variable changed;
     std::shared_ptr<const Frame> newest;
     bool stop = false;
-    int width = 0, height = 0; // SDL wants to be asked for them by the main thread
+    int width = 0, height = 0;      // SDL wants to be asked for them by the main thread
+    double refresh = usual_refresh; // of the display, per second
     std::exception_ptr failure;
 
     ~Impl() {
@@ -160,14 +169,21 @@ struct GlPresenter::Impl {
                 textured = std::make_unique<TexturedView>(loader);
             if (texture_palette != picture->palette) {
                 texture_palette = picture->palette;
+                live.clear();
                 textured->textures(
                     [assets = picture->assets, palette = picture->palette](std::uint32_t texture) {
                         return assets->image(texture, palette);
                     });
             }
             for (const auto &[number, image] : picture->live)
-                textured->replace(number, image);
-            textured->upload(picture->list);
+                if (auto &shown = live[number]; shown != image) {
+                    textured->replace(number, *image);
+                    shown = image;
+                }
+            TexturedView::Pieces pieces;
+            for (const third::Picture::Piece &piece : picture->pieces)
+                pieces.push_back(piece.list);
+            textured->upload(picture->list, pieces);
             uploaded = picture;
             return;
         }
@@ -181,15 +197,21 @@ struct GlPresenter::Impl {
         return scene.third ? third::metres_per_unit : metres_per_unit;
     }
     void draw_world(const Scene &scene, int x, int y, int width, int height, const Mat4 &lens,
-                    const Mat4 &turned, const GlView::Options &look) {
+                    const Mat4 &turned, const GlView::Options &look, const third::Moment &moment) {
         if (scene.third)
-            textured->draw(x, y, width, height, lens, turned, scene.third->air, {});
+            textured->draw(x, y, width, height, lens, turned, scene.third->air, {}, moment.places);
         else
             view->draw(x, y, width, height, multiply(lens, turned), look);
     }
 
+    static third::Moment moment_of(const Scene *from, const Scene &scene, double part) {
+        if (scene.third)
+            return third::between(from, scene, part);
+        return {{}, scene.right_to_left, scene.up, scene.forward, {}};
+    }
+
     // False if the headset takes no picture now.
-    bool draw_headset(const Frame &frame, int width, int height) {
+    bool draw_headset(const Frame &frame, const third::Moment &moment, int width, int height) {
         std::array<EyeView, 2> eyes;
         if (!headset->begin(eyes))
             return false;
@@ -237,16 +259,16 @@ struct GlPresenter::Impl {
                 continue;
             }
             const auto to_world = [&](const Vec3 &v) {
-                return scene->right_to_left * v.x + scene->up * v.y + scene->forward * v.z;
+                return moment.right_to_left * v.x + moment.up * v.y + moment.forward * v.z;
             };
             const double tan_row = row_tangent(*scene), middle_row = scene->rows / 2.0;
             GlView::Options look;
             look.point_scale = float(std::sqrt(eye.width / (eye.right - eye.left) * tan_side / 160 *
                                                eye.height / (eye.up_tangent - eye.down) * tan_row));
             draw_world(*scene, 0, 0, eye.width, eye.height, lens,
-                       look_along(to_world(eye.position) * (1 / unit(*scene)),
+                       look_along(moment.eye + to_world(eye.position) * (1 / unit(*scene)),
                                   to_world(eye.forward), to_world(eye.up)),
-                       look);
+                       look, moment);
             if (scene->third) {
                 const double tan_line = 2 * scene->tan_up / scene->rows, above = scene->tan_up,
                              below = above - picture_rows * tan_line;
@@ -307,16 +329,27 @@ struct GlPresenter::Impl {
         wall(columns - 1 - inset, {-side, 0, middle}, {0, 0, deep});
     }
 
-    void draw(const Frame &frame, int width, int height);
+    // With another scene, what is part of the way from there to that of the frame.
+    void draw(const Frame &frame, int width, int height, const Scene *from = nullptr,
+              double part = 1);
 
-    // Without a headset pacing the window, draw once per new frame. If GL
-    // falls behind, pick up the latest one without blocking the machine.
+    // What the machine's clock would say now if it ran evenly.
+    static double machine_time(const Frame &newest) {
+        return newest.time + std::chrono::duration<double>(Clock::now() - newest.due).count();
+    }
+
+    // Draws as often as the headset or else the display wants while something moves
+    // between two scenes, otherwise once per new frame. If GL falls behind, it picks
+    // up the latest one without blocking the machine.
     void run() {
-        using Clock = std::chrono::steady_clock;
         try {
             if (!SDL_GL_MakeCurrent(window, context))
                 fail("OpenGL context");
             std::shared_ptr<const Frame> frame;
+            std::deque<std::shared_ptr<const Frame>> scenes; // the last frame of each
+            third::Timeline timeline;
+            bool moves = false;
+            Clock::time_point next = Clock::now();
             unsigned pictures = 0;
             Clock::duration worn{};
             for (;;) {
@@ -324,16 +357,42 @@ struct GlPresenter::Impl {
                 int w = 0, h = 0;
                 {
                     std::unique_lock lock(mutex);
-                    if (!paced)
+                    if (!paced && moves)
+                        changed.wait_until(lock, next, [&] { return stop; });
+                    else if (!paced)
                         changed.wait(lock, [&] { return stop || newest != frame; });
                     if (stop)
                         break;
-                    frame = newest;
+                    if (frame != newest) {
+                        frame = newest;
+                        if (!frame->scene || !frame->scene->third) {
+                            scenes.clear();
+                            timeline.clear();
+                        } else if (!scenes.empty() &&
+                                   scenes.back()->scene->number == frame->scene->number)
+                            scenes.back() = frame;
+                        else {
+                            scenes.push_back(frame);
+                            timeline.add(frame->scene->third->time, machine_time(*frame));
+                        }
+                    }
                     w = width;
                     h = height;
+                    next = std::max(next + std::chrono::duration_cast<Clock::duration>(
+                                               std::chrono::duration<double>(1 / refresh)),
+                                    Clock::now());
                 }
                 const auto start = Clock::now();
-                draw(*frame, w, h);
+                if (scenes.empty()) {
+                    moves = false;
+                    draw(*frame, w, h);
+                } else {
+                    std::size_t forgotten = 0;
+                    const auto choice = timeline.at(machine_time(*frame), forgotten);
+                    scenes.erase(scenes.begin(), scenes.begin() + std::ptrdiff_t(forgotten));
+                    moves = !choice.last;
+                    draw(*scenes[choice.to], w, h, scenes[choice.from]->scene.get(), choice.part);
+                }
                 SDL_GL_SwapWindow(window);
                 if (paced) {
                     ++pictures;
@@ -374,12 +433,14 @@ struct GlPresenter::Impl {
     }
 };
 
-void GlPresenter::Impl::draw(const Frame &frame, int width, int height) {
+void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Scene *from,
+                             double part) {
     const Scene *scene = frame.scene.get();
     if (width < 2 || height < 2)
         return;
     in_flight = scene != nullptr;
-    if (headset && draw_headset(frame, width, height))
+    const third::Moment moment = scene ? moment_of(from, *scene, part) : third::Moment{};
+    if (headset && draw_headset(frame, moment, width, height))
         return;
     view->clear(0, 0, width, height, {0, 0, 0});
     const auto &image = frame.image;
@@ -394,7 +455,7 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height) {
             const int rows = int(r.height * view_rows / picture_rows + 0.5);
             const double offset =
                 options.stereo ? (eye ? 0.5 : -0.5) * eye_distance / unit(*scene) : 0;
-            const Vec3 at = scene->right_to_left * -offset;
+            const Vec3 at = moment.eye + moment.right_to_left * -offset;
             GlView::Options look;
             // An original pixel is not square, but has this area.
             look.point_scale = float(std::sqrt(rows / view_rows * r.width / 320.0));
@@ -406,7 +467,7 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height) {
             draw_world(*scene, left, 0, full, height,
                        projection((left - middle_x) * across, (left + full - middle_x) * across,
                                   -middle_y * upward, (height - middle_y) * upward, 0.05),
-                       look_along(at, scene->forward, scene->up), look);
+                       look_along(at, moment.forward, moment.up), look, moment);
         }
     }
     const auto &hole = frame.hole;
@@ -476,7 +537,7 @@ void GlPresenter::draw(Machine &machine, const Scene *scene) {
                 height);
 }
 
-void GlPresenter::show(Machine &machine, const Scene *scene) {
+void GlPresenter::show(Machine &machine, const Scene *scene, Clock::time_point due) {
     Impl &s = *impl_;
     // The game soon draws over its scene, so the thread gets a copy.
     std::shared_ptr<const Scene> copy;
@@ -484,13 +545,16 @@ void GlPresenter::show(Machine &machine, const Scene *scene) {
         copy = s.newest->scene;
     else if (scene)
         copy = std::make_shared<Scene>(*scene);
-    auto frame = std::make_shared<const Frame>(machine, std::move(copy));
+    auto frame = std::make_shared<Frame>(machine, std::move(copy));
+    frame->due = due;
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(s.window));
     {
         const std::lock_guard lock(s.mutex);
         if (s.failure)
             std::rethrow_exception(s.failure);
         s.newest = std::move(frame);
         s.size(s.width, s.height);
+        s.refresh = mode && mode->refresh_rate > 0 ? mode->refresh_rate : usual_refresh;
     }
     s.changed.notify_all();
     if (!s.thread.joinable()) {

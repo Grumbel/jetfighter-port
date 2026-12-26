@@ -101,6 +101,22 @@ the state in memory and the CD, not from the original's polygons, since a headse
 looks where those are not. Only what is in the air comes from the primitives:
 those are called for things behind the eye as well.
 
+## Pace
+
+The simulator draws as many pictures as its processor allows. With the native view, the
+three routines that fill polygons (3D2FC, 570D2, 59179) return at once while it
+draws the world, which nobody would see. That leaves it time for four times as many.
+
+A thread of its own draws them with OpenGL at the rate of the display.
+`src/third_motion.cpp` finds what lies between two pictures: the eye and all aircraft, each
+of which is a piece of the picture with a list of its own, move and turn evenly from
+one to the next. So the native view is late by the time between two pictures and up to a
+step of the emulation, 14 ms. Smoke, tracers and the head-up display change with each picture.
+
+`src/governor.hpp` lowers the emulated speed if the computer is busy for more than 85
+percent of the time, since otherwise the sound would stop again and again.
+`--scene-stats` tells how far it went.
+
 ## JF3.CFG
 
 1108 bytes, all fields 32 bits unless noted. The names are those of `JF3CFG.EXE`.

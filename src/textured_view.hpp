@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace jf2 {
@@ -82,13 +83,15 @@ class TexturedView {
     using Source = std::function<TextureImage(std::uint32_t texture)>;
     void textures(Source source);                                   // forgets the old ones
     void replace(std::uint32_t texture, const TextureImage &image); // one that changes
-    void upload(const TexturedList &list);
+    // pieces have places of their own. One that was here before is not sent again.
+    using Pieces = std::vector<std::shared_ptr<const TexturedList>>;
+    void upload(const TexturedList &list, const Pieces &pieces = {});
     struct Options {
         bool wireframe = false;
         bool smooth = true; // textures; otherwise their pixels are to be seen
     };
     void draw(int x, int y, int width, int height, const Mat4 &projection, const Mat4 &view,
-              const Air &air, const Options &options);
+              const Air &air, const Options &options, std::span<const Mat4> places = {});
 
   private:
     struct Impl;

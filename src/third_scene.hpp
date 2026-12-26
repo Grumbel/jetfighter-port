@@ -4,6 +4,7 @@
 #pragma once
 #include "scene_capture.hpp"
 #include "third_paint.hpp"
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -18,13 +19,26 @@ namespace jf2::third {
 
 // What is around the eye in one of the simulator's pictures.
 struct Picture {
-    TexturedList list;
+    // Something with a list of its own.
+    struct Piece {
+        std::shared_ptr<const TexturedList> list;
+        // The same for the same thing in all pictures; 0 for what stands still.
+        std::uint32_t key = 0;
+        Placement at;         // where the list has it; without a key, where the list belongs
+        bool cockpit = false; // around the eye, and turns around that
+    };
+    TexturedList list; // of all that stands still, but the land
+    std::vector<Piece> pieces;
+    Vec3 eye;           // in the world, whose x is to be multiplied by stretch
+    double stretch = 1; // the cosine of the latitude
+    bool outside = false;
+    double time = 0; // when it was complete, in seconds of the machine
     Air air;
     Palette palette;
     std::shared_ptr<const Assets> assets; // for the textures
     // Those that the simulator changes: it draws the instruments into the texture
-    // of the cockpit.
-    std::map<std::uint32_t, TextureImage> live;
+    // of the cockpit. As long as one stays the same, so does its pointer.
+    std::map<std::uint32_t, std::shared_ptr<const TextureImage>> live;
     // Pixels of the original's picture that belong to the world have this color,
     // which nothing else uses.
     static constexpr std::uint8_t world_color = 0x0b;

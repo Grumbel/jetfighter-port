@@ -122,8 +122,15 @@ struct TexturedView::Impl {
         TexturedList::Batch batch;
         unsigned mode = GL_TRIANGLES;
         int first = 0, count = 0;
+        std::size_t source = 0; // 0: the list, otherwise a piece, from 1 on
     };
     std::vector<Range> ranges;
+    struct Piece {
+        std::shared_ptr<const TexturedList> list;
+        unsigned buffer = 0;
+        std::vector<Range> ranges;
+    };
+    std::vector<Piece> pieces;
     std::vector<TexturedVertex> vertices;
     bool smooth = true;
 
@@ -138,6 +145,8 @@ struct TexturedView::Impl {
     }
     ~Impl() {
         forget();
+        for (const Piece &piece : pieces)
+            gl.DeleteBuffers(1, &piece.buffer);
         gl.DeleteBuffers(1, &buffer);
         gl.DeleteBuffers(1, &corners);
         gl.DeleteVertexArrays(1, &array);
@@ -164,6 +173,25 @@ struct TexturedView::Impl {
         if (!ok)
             throw std::runtime_error("shader program does not link");
         return p;
+    }
+    std::vector<Range> fill(unsigned into, const TexturedList &list, unsigned usage) {
+        std::vector<Range> filled;
+        vertices.clear();
+        const auto add = [&](const TexturedList::Batch &batch, unsigned mode,
+                             const std::vector<TexturedVertex> &more) {
+            if (more.empty())
+                return;
+            filled.push_back({batch, mode, int(vertices.size()), int(more.size()), 0});
+            vertices.insert(vertices.end(), more.begin(), more.end());
+        };
+        for (const auto &[batch, triangles] : list.triangles)
+            add(batch, GL_TRIANGLES, triangles);
+        add({}, GL_LINES, list.lines);
+        add({}, GL_POINTS, list.points);
+        gl.BindBuffer(GL_ARRAY_BUFFER, into);
+        gl.BufferData(GL_ARRAY_BUFFER, std::ptrdiff_t(vertices.size() * sizeof(TexturedVertex)),
+                      vertices.data(), usage);
+        return filled;
     }
     int uniform(const char *name) { return gl.GetUniformLocation(program, name); }
 
@@ -244,33 +272,53 @@ void TexturedView::replace(std::uint32_t texture, const TextureImage &image) {
     impl_->load(texture, image);
 }
 
-void TexturedView::upload(const TexturedList &list) {
+void TexturedView::upload(const TexturedList &list, const Pieces &pieces) {
     Impl &s = *impl_;
-    s.ranges.clear();
-    s.vertices.clear();
-    const auto add = [&](const TexturedList::Batch &batch, unsigned mode,
-                         const std::vector<TexturedVertex> &vertices) {
-        if (vertices.empty())
-            return;
-        s.ranges.push_back({batch, mode, int(s.vertices.size()), int(vertices.size())});
-        s.vertices.insert(s.vertices.end(), vertices.begin(), vertices.end());
+    std::vector<Impl::Piece> now;
+    for (const auto &piece : pieces) {
+        const auto known = std::ranges::find(s.pieces, piece, &Impl::Piece::list);
+        if (known != s.pieces.end()) {
+            now.push_back(std::move(*known));
+            s.pieces.erase(known);
+        } else
+            now.push_back({piece, 0, {}});
+    }
+    // New ones take the buffers of those that are gone.
+    for (Impl::Piece &piece : now) {
+        if (piece.buffer)
+            continue;
+        if (s.pieces.empty())
+            s.gl.GenBuffers(1, &piece.buffer);
+        else {
+            piece.buffer = s.pieces.back().buffer;
+            s.pieces.pop_back();
+        }
+        piece.ranges = s.fill(piece.buffer, *piece.list, GL_STREAM_DRAW);
+    }
+    for (const Impl::Piece &piece : s.pieces)
+        s.gl.DeleteBuffers(1, &piece.buffer);
+    s.pieces = std::move(now);
+
+    s.ranges = s.fill(s.buffer, list, GL_STREAM_DRAW);
+    for (std::size_t i = 0; i < s.pieces.size(); ++i)
+        for (Impl::Range range : s.pieces[i].ranges) {
+            range.source = i + 1;
+            s.ranges.push_back(range);
+        }
+    // By layer, what mixes last.
+    const auto order = [](const Impl::Range &range) {
+        const int when = range.mode == GL_LINES                      ? 1
+                         : range.mode == GL_POINTS                   ? 2
+                         : range.batch.layer >= TexturedList::shadow ? 3
+                                                                     : 0;
+        return std::pair(when, range.batch);
     };
-    // The map has them sorted by layer, what mixes last.
-    for (const auto &[batch, vertices] : list.triangles)
-        if (batch.layer < TexturedList::shadow)
-            add(batch, GL_TRIANGLES, vertices);
-    add({}, GL_LINES, list.lines);
-    add({}, GL_POINTS, list.points);
-    for (const auto &[batch, vertices] : list.triangles)
-        if (batch.layer >= TexturedList::shadow)
-            add(batch, GL_TRIANGLES, vertices);
-    s.gl.BindBuffer(GL_ARRAY_BUFFER, s.buffer);
-    s.gl.BufferData(GL_ARRAY_BUFFER, std::ptrdiff_t(s.vertices.size() * sizeof(TexturedVertex)),
-                    s.vertices.data(), GL_STREAM_DRAW);
+    std::ranges::stable_sort(s.ranges, {}, order);
 }
 
 void TexturedView::draw(int x, int y, int width, int height, const Mat4 &projection,
-                        const Mat4 &view, const Air &air, const Options &options) {
+                        const Mat4 &view, const Air &air, const Options &options,
+                        std::span<const Mat4> places) {
     Impl &s = *impl_;
     GlFunctions &gl = s.gl;
     gl.Viewport(x, y, width, height);
@@ -286,7 +334,6 @@ void TexturedView::draw(int x, int y, int width, int height, const Mat4 &project
     gl.FrontFace(GL_CW);
     gl.PolygonMode(GL_FRONT_AND_BACK, options.wireframe ? GL_LINE : GL_FILL);
     gl.UseProgram(s.program);
-    gl.UniformMatrix4fv(s.uniform("u_view"), 1, 0, view.data());
     gl.UniformMatrix4fv(s.uniform("u_projection"), 1, 0, projection.data());
     gl.Uniform1f(s.uniform("u_point"), projection[5] * float(height) / 2);
     gl.Uniform1fv(s.uniform("u_haze"), Air::steps, air.amount.data());
@@ -296,20 +343,31 @@ void TexturedView::draw(int x, int y, int width, int height, const Mat4 &project
     gl.Uniform3fv(s.uniform("u_added"), 1, air.added.data());
     gl.Uniform1i(s.uniform("u_texture"), 0);
     const int u_kind = s.uniform("u_kind"), u_size = s.uniform("u_texture_size"),
-              u_nearer = s.uniform("u_nearer");
-    gl.BindBuffer(GL_ARRAY_BUFFER, s.buffer);
+              u_nearer = s.uniform("u_nearer"), u_view = s.uniform("u_view");
     const auto attribute = [&](unsigned index, int size, unsigned type, bool normalized,
                                std::size_t offset) {
         gl.EnableVertexAttribArray(index);
         gl.VertexAttribPointer(index, size, type, normalized, sizeof(TexturedVertex),
                                reinterpret_cast<const void *>(offset));
     };
-    attribute(0, 3, GL_FLOAT, false, offsetof(TexturedVertex, x));
-    attribute(1, 2, GL_FLOAT, false, offsetof(TexturedVertex, u));
-    attribute(2, 4, GL_UNSIGNED_BYTE, true, offsetof(TexturedVertex, r));
+    const auto choose = [&](std::size_t source) {
+        const bool placed = source > 0 && source <= places.size();
+        gl.UniformMatrix4fv(u_view, 1, 0,
+                            (placed ? multiply(view, places[source - 1]) : view).data());
+        gl.BindBuffer(GL_ARRAY_BUFFER, source ? s.pieces[source - 1].buffer : s.buffer);
+        attribute(0, 3, GL_FLOAT, false, offsetof(TexturedVertex, x));
+        attribute(1, 2, GL_FLOAT, false, offsetof(TexturedVertex, u));
+        attribute(2, 4, GL_UNSIGNED_BYTE, true, offsetof(TexturedVertex, r));
+    };
+    std::optional<std::size_t> chosen;
+    bool shadowed = false;
     gl.ActiveTexture(GL_TEXTURE0);
     for (const Impl::Range &range : s.ranges) {
         const TexturedList::Layer layer = range.batch.layer;
+        if (chosen != range.source) {
+            choose(range.source);
+            chosen = range.source;
+        }
         const bool textured = range.batch.texture != 0;
         int size = 1;
         if (textured) {
@@ -342,8 +400,11 @@ void TexturedView::draw(int x, int y, int width, int height, const Mat4 &project
             gl.DepthMask(0);
         }
         if (once) {
-            gl.ClearStencil(0);
-            gl.Clear(GL_STENCIL_BUFFER_BIT);
+            if (!shadowed) { // for all of them
+                gl.ClearStencil(0);
+                gl.Clear(GL_STENCIL_BUFFER_BIT);
+                shadowed = true;
+            }
             gl.Enable(GL_STENCIL_TEST);
             gl.StencilFunc(GL_EQUAL, 0, 0xff);
             gl.StencilOp(GL_KEEP, GL_KEEP, GL_INCR);

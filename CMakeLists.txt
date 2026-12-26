@@ -33,7 +33,7 @@ target_link_libraries(jf2_machine PUBLIC PkgConfig::UNICORN PRIVATE nuked_opl3)
 # The 3D models, read by native code. Rendering needs no GL at build time.
 add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp src/scene_capture.cpp
   src/world_state.cpp src/building_shapes.cpp src/third_data.cpp src/third_paint.cpp
-  src/third_scene.cpp)
+  src/third_scene.cpp src/third_motion.cpp)
 target_compile_options(jf2_models PRIVATE -Wall -Wextra)
 target_link_libraries(jf2_models PUBLIC jf2_machine)
 
@@ -92,6 +92,10 @@ if(BUILD_TESTING AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine_tests.cpp)
   target_compile_options(third-tests PRIVATE -Wall -Wextra)
   target_link_libraries(third-tests PRIVATE jf2_models)
   add_test(NAME third COMMAND third-tests)
+  add_executable(motion-tests tests/motion_tests.cpp)
+  target_compile_options(motion-tests PRIVATE -Wall -Wextra)
+  target_link_libraries(motion-tests PRIVATE jf2_models)
+  add_test(NAME motion COMMAND motion-tests)
   add_executable(vr-tests tests/vr_tests.cpp src/gl_view.cpp)
   target_compile_options(vr-tests PRIVATE -Wall -Wextra)
   target_link_libraries(vr-tests PRIVATE jf2_models)

@@ -696,11 +696,19 @@ int run(Options options) {
             imprecise += scene->stats.camera_error >= 0.03;
             if (scenes++ % 50 == 0 && scene->third) {
                 std::size_t corners = 0;
-                for (const auto &[batch, vertices] : scene->third->list.triangles)
-                    corners += vertices.size();
+                std::set<std::uint32_t> textures;
+                const auto count = [&](const jf2::TexturedList &list) {
+                    for (const auto &[batch, vertices] : list.triangles) {
+                        corners += vertices.size();
+                        textures.insert(batch.texture);
+                    }
+                };
+                count(scene->third->list);
+                for (const auto &piece : scene->third->pieces)
+                    count(*piece.list);
                 std::cerr << "scene " << scene->number << " at " << machine.now_us() / 1000
-                          << " ms: " << corners / 3 << " triangles of "
-                          << scene->third->list.triangles.size() << " textures\n";
+                          << " ms: " << corners / 3 << " triangles of " << textures.size()
+                          << " textures\n";
             } else if (scenes % 50 == 1)
                 std::cerr << "scene " << scene->number << " at " << machine.now_us() / 1000
                           << " ms: " << scene->stats.objects << " objects, " << scene->stats.terrain
@@ -717,7 +725,7 @@ int run(Options options) {
         else if (host) {
             host->play(audio);
             const auto due = origin + std::chrono::microseconds(machine.now_us());
-            host->present(machine, scene);
+            host->present(machine, scene, due);
             const std::chrono::duration<double, std::micro> busy = Clock::now() - begin;
             const unsigned speed = governor.update(busy.count() / jf2::Vga::frame_us);
             machine.speed(speed);

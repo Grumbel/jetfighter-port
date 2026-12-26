@@ -136,6 +136,27 @@ struct Capture::Impl {
     std::vector<Mark> marks;
     bool starry = false;
 
+    // The land around a tile, from the south-west corner of that. It is most of a
+    // picture, and stays the same until the eye leaves the tile.
+    struct Land {
+        int x = 0, z = 0;
+        double stretch = 0;
+        std::shared_ptr<const TexturedList> list;
+    } land;
+    // Textures in the simulator's memory, and what became of them.
+    struct Live {
+        std::vector<std::uint8_t> pixels;
+        Palette palette{};
+        std::shared_ptr<const TextureImage> image;
+    };
+    std::map<std::uint32_t, Live> live;
+    struct Clouds {
+        std::vector<std::uint8_t> pixels, table;
+        Palette raw{}, palette{};
+        Rgb tint{};
+        std::shared_ptr<const TextureImage> image;
+    } cloudy;
+
     Impl(Machine &m, const std::filesystem::path &cd)
         : machine(m), assets(std::make_shared<Assets>(cd)) {}
 
@@ -348,23 +369,33 @@ struct Capture::Impl {
     }
 
     // A layer of clouds is one texture again and again.
-    void clouds(const Memory &memory, const Palette &raw, const Vec3 &eye, Picture &picture) const {
+    void clouds(const Memory &memory, const Palette &raw, const Vec3 &eye, Picture &picture) {
         const double size = memory.s32(cloud_size);
         const std::uint32_t directory = memory.u32(sky_textures_at);
         if (!memory.u8(clouds_shown) || memory.u8(clouds_hidden) || size <= 0 || !directory ||
             memory.s32(visibility) >= memory.s32(most_visibility))
             return;
-        const Texture texture = texture_in_memory(memory, directory, 2);
+        Texture texture = texture_in_memory(memory, directory, 2);
         if (!texture.size)
             return;
-        const auto [amounts, color] = mixture<256>(memory, raw, cloud_table);
-        TextureImage image;
-        image.size = texture.size;
-        for (const std::uint8_t pixel : texture.pixels)
-            for (const int v : {255, 255, 255, int(amounts[pixel] * 255)})
-                image.pixels.push_back(std::uint8_t(v));
-        picture.live[cloud_texture] = std::move(image);
-        const Rgb tint{std::uint8_t(color[0]), std::uint8_t(color[1]), std::uint8_t(color[2])};
+        const auto table = memory.part(cloud_table, 0x10000);
+        if (!cloudy.image || cloudy.pixels != texture.pixels || cloudy.raw != raw ||
+            cloudy.palette != palette || !std::ranges::equal(cloudy.table, table)) {
+            const auto [amounts, color] = mixture<256>(memory, raw, cloud_table);
+            auto image = std::make_shared<TextureImage>();
+            image->size = texture.size;
+            for (const std::uint8_t pixel : texture.pixels)
+                for (const int v : {255, 255, 255, int(amounts[pixel] * 255)})
+                    image->pixels.push_back(std::uint8_t(v));
+            cloudy = {std::move(texture.pixels),
+                      {table.begin(), table.end()},
+                      raw,
+                      palette,
+                      {std::uint8_t(color[0]), std::uint8_t(color[1]), std::uint8_t(color[2])},
+                      std::move(image)};
+        }
+        picture.live[cloud_texture] = cloudy.image;
+        const Rgb tint = cloudy.tint;
         const double x = -std::fmod(eye.x, size), z = -std::fmod(eye.z, size),
                      y = memory.s32(cloud_height) / place_unit - eye.y, texels = texture.size;
         for (int row = -cloud_tiles; row <= cloud_tiles; ++row)
@@ -548,7 +579,7 @@ struct Capture::Impl {
     }
 
     void moving(const Memory &memory, const Painter &painter, const Vec3 &eye, const Vec3 &world,
-                double cosine, double zoom, Scene &scene, TexturedList &list) {
+                double cosine, double zoom, Scene &scene, std::vector<Picture::Piece> &pieces) {
         const std::uint32_t own = memory.u32(own_object);
         for (std::uint32_t i = 0; i < object_count; ++i) {
             const std::uint32_t at = objects + i * object_size;
@@ -576,6 +607,9 @@ struct Capture::Impl {
                 const unsigned type = memory.u16(at + 0x4c);
                 where.position = where.turned(eye_in(type) + lean(memory, type)) * -1;
             }
+            const auto whole_list = std::make_shared<TexturedList>();
+            TexturedList &list = *whole_list;
+            pieces.push_back({whole_list, i + 1, where, inside});
             Painter lit = painter;
             // Of the engines, from where the afterburner starts.
             lit.flame = std::clamp((memory.u8(at + 0x4f) - 0x50) / double(0x28), 0.0, 1.0);
@@ -593,8 +627,12 @@ struct Capture::Impl {
             if (!from_seat && distance * zoom < 4000)
                 if (const auto [found, ground, normal] =
                         below(world, cosine, where.position, painter.sunlight);
-                    found)
-                    painter.shadow(mesh, where, ground, normal, list);
+                    found) {
+                    // It moves over the ground, but does not turn.
+                    const auto shadow = std::make_shared<TexturedList>();
+                    painter.shadow(mesh, where, ground, normal, *shadow);
+                    pieces.push_back({shadow, object_count + i + 1, {.position = ground}, false});
+                }
             if (distance * zoom < 4000)
                 attached(memory, lit, i, where, inside, zoom, list);
         }
@@ -617,19 +655,26 @@ struct Capture::Impl {
     }
 
     // The textures of the cockpit as they are in memory, see Picture::live.
-    void live_textures(const Memory &memory, const Palette &raw, Picture &picture) const {
-        for (const auto &[batch, vertices] : picture.list.triangles) {
-            const std::uint32_t number = batch.texture;
-            if (!(number & Assets::live_texture) || vertices.empty())
-                continue;
-            const std::uint32_t directory = memory.u32(textures_at), index = number & 0xffff;
-            if (!directory || !index || index >= assets->things.size())
-                continue;
-            const Texture texture = texture_in_memory(memory, directory, index);
-            picture.live[number] = Assets::image(
-                texture.size == assets->things[index].size ? texture : assets->things[index],
-                number, raw);
-        }
+    void live_textures(const Memory &memory, const Palette &raw, Picture &picture) {
+        const std::uint32_t directory = memory.u32(textures_at);
+        for (const Picture::Piece &piece : picture.pieces)
+            for (const auto &[batch, vertices] : piece.list->triangles) {
+                const std::uint32_t number = batch.texture, index = number & 0xffff;
+                if (!(number & Assets::live_texture) || vertices.empty() || !directory || !index ||
+                    index >= assets->things.size() || picture.live.contains(number))
+                    continue;
+                Texture texture = texture_in_memory(memory, directory, index);
+                if (texture.size != assets->things[index].size)
+                    texture = assets->things[index];
+                Live &known = live[number];
+                if (!known.image || known.pixels != texture.pixels || known.palette != raw) {
+                    known.image =
+                        std::make_shared<TextureImage>(Assets::image(texture, number, raw));
+                    known.pixels = std::move(texture.pixels);
+                    known.palette = raw;
+                }
+                picture.live[number] = known.image;
+            }
     }
 
     // Canopy, seat, pilot and weapons.
@@ -710,9 +755,13 @@ struct Capture::Impl {
     }
 
     void ground(const Memory &memory, const Painter &painter, const Vec3 &eye, double cosine,
-                double zoom, TexturedList &list) {
+                double zoom, Picture &picture) {
         const auto tile_of = [](double units) { return int(std::floor(units / Tile::size)); };
         const int middle_x = tile_of(eye.x), middle_z = tile_of(eye.z);
+        TexturedList &list = picture.list;
+        const bool known =
+            land.list && land.x == middle_x && land.z == middle_z && land.stretch == cosine;
+        const auto painted = known ? nullptr : std::make_shared<TexturedList>();
         const Pose pose = shared_pose(memory);
         for (int z = middle_z - coarse_tiles; z <= middle_z + coarse_tiles; ++z)
             for (int x = middle_x - coarse_tiles; x <= middle_x + coarse_tiles; ++x) {
@@ -721,7 +770,11 @@ struct Capture::Impl {
                 const auto tile = assets->tile(x, z, fine);
                 const Vec3 corner{(x * Tile::size - eye.x) * cosine, -eye.y,
                                   z * Tile::size - eye.z};
-                painter.land(tile ? *tile : sea, corner, cosine, list);
+                if (painted)
+                    painter.land(
+                        tile ? *tile : sea,
+                        {(x - middle_x) * Tile::size * cosine, 0, (z - middle_z) * Tile::size},
+                        cosine, *painted);
                 if (!tile || !fine)
                     continue;
                 for (const Tile::Object &o : tile->objects) {
@@ -736,6 +789,13 @@ struct Capture::Impl {
                                      upright(at, o.heading), Assets::thing_texture, list);
                 }
             }
+        if (painted)
+            land = {middle_x, middle_z, cosine, painted};
+        picture.pieces.push_back({land.list,
+                                  0,
+                                  {.position = {(middle_x * Tile::size - eye.x) * cosine, -eye.y,
+                                                middle_z * Tile::size - eye.z}},
+                                  false});
     }
 
     void airports(const Memory &memory, const Painter &painter, const Vec3 &eye, double cosine,
@@ -891,15 +951,19 @@ struct Capture::Impl {
         const double cosine = memory.s32(stretch) / 65536.0;
         // Beyond the 75 degrees of the original's usual view.
         const double zoom = scene->tan_side / 0.72;
-        ground(memory, painter, world, cosine, zoom, picture->list);
+        picture->eye = world;
+        picture->stretch = cosine;
+        picture->outside = memory.u8(outside_view) != 0;
+        ground(memory, painter, world, cosine, zoom, *picture);
         airports(memory, painter, world, cosine, forward, picture->list);
         standing(memory, painter, eye, cosine, zoom, picture->list);
-        moving(memory, painter, eye, world, cosine, zoom, *scene, picture->list);
+        moving(memory, painter, eye, world, cosine, zoom, *scene, picture->pieces);
         sky_at_night(memory, raw, picture->list);
         in_the_air(raw, picture->list);
         live_textures(memory, raw, *picture);
         clouds(memory, raw, eye, *picture);
         scene->height = eye.y;
+        picture->time = double(machine.precise_us()) / 1e6;
         scene->third = std::move(picture);
         building = std::move(scene);
     }

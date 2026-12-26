@@ -3,6 +3,7 @@
 
 #pragma once
 #include "vr_headset.hpp"
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -33,7 +34,8 @@ class SdlHost {
     SdlHost &operator=(const SdlHost &) = delete;
     bool poll(Machine &machine); // false when the user closed the window
     // The scene, if there is one, needs HostOptions::native.
-    void present(Machine &machine, const Scene *scene);
+    // due is when the machine should have come this far.
+    void present(Machine &machine, const Scene *scene, std::chrono::steady_clock::time_point due);
     void play(std::span<const std::int16_t> audio);
 
   private:

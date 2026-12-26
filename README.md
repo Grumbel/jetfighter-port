@@ -109,7 +109,8 @@ nix run .#port -- --program 'DRIVERS\JF3CFG.EXE' local/jf3-cd
 programs. The default for `--cycles` is 100000. Flights begin in 320x200;
 Shift+F9 to Shift+F12 change that in the cockpit, and 640x480 asks for a higher
 number of cycles than most computers can emulate. The port then lowers the speed, so that
-the sound stays whole and only the number of pictures suffers. The options that lead straight
+the sound stays whole and only the number of pictures suffers; `--native` shows the way
+between those as smoothly as the display can. The options that lead straight
 into a flight are for the first two games; `--native`, `--stereo` and `--vr` work. How the game works is in
 [docs/jetfighter3.md](docs/jetfighter3.md).
 

@@ -408,11 +408,12 @@ void SdlHost::play(std::span<const std::int16_t> audio) {
         impl_->play(audio);
 }
 
-void SdlHost::present(Machine &machine, const Scene *scene) {
+void SdlHost::present(Machine &machine, const Scene *scene,
+                      std::chrono::steady_clock::time_point due) {
     auto &s = *impl_;
     if (s.native) {
         if (s.threaded) {
-            s.native->show(machine, scene);
+            s.native->show(machine, scene, due);
             return;
         }
         s.native->draw(machine, scene);

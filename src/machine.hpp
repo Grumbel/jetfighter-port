@@ -90,6 +90,8 @@ class Machine {
     const std::string &program() const { return program_; }
 
     std::uint64_t now_us() const { return clock_ * 1000000 / Pit::frequency; }
+    // The same from within a callback of watch(), where that lags behind.
+    std::uint64_t precise_us() const { return now_us() + cycles_ * 1000 / config_.cycles_per_ms; }
     void key(std::uint16_t code, bool down);
     void move_mouse(double x, double y); // 0..1 across the screen
     void nudge_mouse(double dx, double dy);

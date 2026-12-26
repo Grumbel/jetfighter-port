@@ -59,7 +59,8 @@ needs most of another thread, so neither can wait for the other. At the end the
 log tells how many pictures there were per second. So
 the view follows the head smoothly, while the world moves only as often as the
 game computes a new picture. `--cycles` makes that more often if the computer is
-fast enough.
+fast enough. In JetFighter III the world moves smoothly as well, see
+[there](jetfighter3.md#pace).
 
 ## Code
 

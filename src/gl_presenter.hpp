@@ -4,6 +4,7 @@
 #pragma once
 #include "scene_capture.hpp"
 #include "vr_headset.hpp"
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -42,8 +43,10 @@ class GlPresenter {
     void swap();
     // In place of these two: hands the picture to a thread that draws the newest
     // one, repeatedly if the headset wants it. The first call starts it, and
-    // from then on nothing else may draw.
-    void show(Machine &machine, const Scene *scene);
+    // from then on nothing else may draw. due is when the machine's clock and that of
+    // the world agree. Between the scenes of JetFighter III, it shows the way from one
+    // to the next at the rate of the display.
+    void show(Machine &machine, const Scene *scene, std::chrono::steady_clock::time_point due);
     // Null without vr.
     VrHeadset *headset() const;
     // What draw() made, XRGB8888.
