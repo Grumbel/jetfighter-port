@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "machine.hpp"
+#include <cstring>
 #include <algorithm>
 #include <cstdio>
+#include <iostream>
 #include <stdexcept>
 
 namespace jf2 {
@@ -32,6 +34,11 @@ void Machine::set_video_mode(std::uint8_t mode) {
             }
         write(text_base, blank);
     }
+    describe_video_mode(number);
+}
+
+// The BIOS data area.
+void Machine::describe_video_mode(std::uint8_t number) {
     poke8(0x449, number);
     poke16(0x44a, std::uint16_t(vga_.columns()));
     poke16(0x44c, std::uint16_t(vga_.page_size()));
@@ -386,7 +393,9 @@ void Machine::int10() {
             reg(UC_X86_REG_BX, 0x0008); // VGA with a color display
         }
         break;
-    case 0x4f: // VESA
+    case 0x4f:
+        vesa();
+        break;
     case 0x6f: // Video-7
     case 0xfe:
     case 0xff:
@@ -396,7 +405,177 @@ void Machine::int10() {
     }
 }
 
+// VESA BIOS extensions 2.0, for a machine that has directories on its drive:
+// JetFighter I and II only probe them, and find a plain VGA.
+void Machine::vesa() {
+    if (!drive_.has_directories())
+        return;
+    auto &state = vga_.svga_state();
+    const auto to = linear(reg(UC_X86_REG_ES), reg(UC_X86_REG_DI));
+    const auto bx = reg(UC_X86_REG_BX), cx = reg(UC_X86_REG_CX), dx = reg(UC_X86_REG_DX);
+    auto text = [&](std::uint32_t at, std::string_view s) {
+        write(at, std::span(reinterpret_cast<const std::uint8_t *>(s.data()), s.size()));
+    };
+    auto poke32 = [&](std::uint32_t at, std::uint32_t value) {
+        poke16(at, std::uint16_t(value));
+        poke16(at + 2, std::uint16_t(value >> 16));
+    };
+    std::uint16_t result = 0x004f;
+    switch (reg8(UC_X86_REG_AL)) {
+    case 0x00: {
+        write(to, std::vector<std::uint8_t>(256, 0));
+        text(to, "VESA");
+        poke16(to + 4, 0x0200);
+        // Text and mode list go into the reserved part of the block.
+        const auto far = [&](unsigned offset) {
+            return (std::uint32_t(reg(UC_X86_REG_ES)) << 16) | std::uint16_t(reg(UC_X86_REG_DI) + offset);
+        };
+        text(to + 0x40, "JetFighter port");
+        poke32(to + 6, far(0x40));
+        poke32(to + 0x0a, 1); // the DAC can have 8 bits
+        poke32(to + 0x0e, far(0x60));
+        poke16(to + 0x12, std::uint16_t(Vga::svga_memory_size >> 16));
+        unsigned at = 0x60;
+        for (const auto &mode : Vga::svga_modes()) {
+            poke16(to + at, mode.number);
+            at += 2;
+        }
+        poke16(to + at, 0xffff);
+        break;
+    }
+    case 0x01: {
+        const Vga::SvgaMode *found = nullptr;
+        for (const auto &mode : Vga::svga_modes())
+            if (mode.number == (cx & 0x1ff))
+                found = &mode;
+        if (!found) {
+            result = 0x014f;
+            break;
+        }
+        write(to, std::vector<std::uint8_t>(256, 0));
+        poke16(to, 0x009b);     // supported, color, graphics, linear frame buffer
+        poke8(to + 2, 7);       // window A: exists, readable, writable
+        poke16(to + 4, 64);     // granularity
+        poke16(to + 6, 64);     // and size, in K
+        poke16(to + 8, 0xa000); // segment
+        poke16(to + 0x0c, 0x9000 + Vga::svga_number * 4); // set by int10 as well
+        poke16(to + 0x0e, 0xf000);
+        poke16(to + 0x10, found->width);
+        poke16(to + 0x12, found->width);
+        poke16(to + 0x14, found->height);
+        poke8(to + 0x16, 8);
+        poke8(to + 0x17, 16);
+        poke8(to + 0x18, 1);
+        poke8(to + 0x19, 8);
+        poke8(to + 0x1a, 1);
+        poke8(to + 0x1b, 4); // packed pixels
+        poke8(to + 0x1d,
+              std::uint8_t(Vga::svga_memory_size / (unsigned(found->width) * found->height) - 1));
+        poke8(to + 0x1e, 1);
+        poke32(to + 0x28, Dpmi::frame_buffer);
+        break;
+    }
+    case 0x02:
+        if ((bx & 0x1ff) < 0x100)
+            set_video_mode(std::uint8_t((bx & 0x7f) | (bx & 0x8000 ? 0x80 : 0)));
+        else if (vga_.set_svga_mode(bx & 0x1ff, !(bx & 0x8000)))
+            describe_video_mode(Vga::svga_number);
+        else
+            result = 0x014f;
+        break;
+    case 0x03:
+        reg(UC_X86_REG_BX, state.number ? state.number : vga_.mode());
+        break;
+    case 0x05:
+        if (bx & 0xff)
+            result = 0x014f;
+        else if (bx >> 8)
+            reg(UC_X86_REG_DX, std::uint16_t(state.bank));
+        else
+            state.bank = dx;
+        break;
+    case 0x06:
+        if (!vga_.svga()) {
+            result = 0x014f;
+            break;
+        }
+        if ((bx & 0xff) == 0 || (bx & 0xff) == 2)
+            state.pitch = std::max<unsigned>(state.width, (cx + 7u) & ~7u);
+        reg(UC_X86_REG_BX, std::uint16_t(state.pitch));
+        reg(UC_X86_REG_CX, std::uint16_t(state.pitch));
+        reg(UC_X86_REG_DX, std::uint16_t(Vga::svga_memory_size / state.pitch));
+        break;
+    case 0x07:
+        if (!vga_.svga())
+            result = 0x014f;
+        else if (bx & 1) {
+            reg(UC_X86_REG_BX, 0);
+            reg(UC_X86_REG_CX, std::uint16_t(state.start % state.pitch));
+            reg(UC_X86_REG_DX, std::uint16_t(state.start / state.pitch));
+        } else
+            state.start = dx * state.pitch + cx;
+        break;
+    case 0x08:
+        if (!(bx & 0xff))
+            state.dac_bits = bx >> 8 >= 8 ? 8 : 6;
+        reg8(UC_X86_REG_BH, std::uint8_t(state.dac_bits));
+        break;
+    default: // among them the interface for protected mode
+        log_once("unhandled VESA service");
+        result = 0x014f;
+    }
+    reg(UC_X86_REG_AX, result);
+}
+
 // ---------------------------------------------------------------- the rest
+
+void Machine::int2f() {
+    const auto ax = reg(UC_X86_REG_AX);
+    if (ax == 0x1680) {
+        idle_ = stop_requested_ = true;
+        uc_emu_stop(uc_);
+        return;
+    }
+    if (!drive_.has_directories())
+        return;
+    switch (ax) {
+    case 0x1600:
+        // The simulator's DOS extender uses a DPMI host only where Windows runs.
+        // This is the answer of Windows/386 2, whose name nothing else looks for.
+        reg8(UC_X86_REG_AL, 1);
+        break;
+    case 0x1687: // a DPMI host
+        if (!dpmi_)
+            create_protected_cpu();
+        if (dpmi_->client)
+            break;
+        reg(UC_X86_REG_AX, 0);
+        reg(UC_X86_REG_BX, 1); // with 32 bits
+        reg8(UC_X86_REG_CL, 5);
+        reg(UC_X86_REG_DX, 0x005a);
+        reg(UC_X86_REG_SI, 0);
+        reg(UC_X86_REG_ES, 0xf000);
+        reg(UC_X86_REG_DI, 0x9000);
+        break;
+    case 0x1500: // the CD-ROM extensions: one drive, D:
+        reg(UC_X86_REG_BX, 1);
+        reg(UC_X86_REG_CX, 3);
+        break;
+    case 0x150b:
+        reg(UC_X86_REG_AX, reg(UC_X86_REG_CX) == 3 ? 0x5ad8 : 0);
+        reg(UC_X86_REG_BX, 0xadad);
+        break;
+    case 0x150c:
+        reg(UC_X86_REG_BX, 0x0217);
+        break;
+    case 0x150d:
+        poke8(linear(reg(UC_X86_REG_ES), reg(UC_X86_REG_BX)), 3);
+        break;
+    default:
+        if (config_.trace)
+            std::cerr << "INT2F " << describe_cpu() << '\n';
+    }
+}
 
 void Machine::int15() {
     switch (reg8(UC_X86_REG_AH)) {
@@ -587,12 +766,43 @@ void Machine::int1a() {
     }
 }
 
+// The menus of the third game move a cursor of their own by half of the motion.
+// With the motion made up from the distance that is left, the cursor stays
+// under the pointer of the host.
+void Machine::aim_motion() {
+    if (!dpmi_ || !dpmi_->client || !vga_.svga())
+        return;
+    if (!guest_cursor_) {
+        // MOV AX, [x]; MOV DX, [presses]; MOV [press_x], AX; INC EDX; MOV AX, [y]
+        constexpr int code[]{0x66, 0xa1, -1, -1, -1, -1, 0x66, 0x8b, 0x15, -1, -1, -1, -1, 0x66,
+                             0xa3, -1,   -1, -1, -1, 0x42, 0x66, 0xa1, -1, -1, -1, -1};
+        const std::span heap(memory_ + Dpmi::heap, Dpmi::heap_size);
+        const auto at = std::search(heap.begin(), heap.end(), std::begin(code), std::end(code),
+                                    [](int byte, int wanted) { return wanted < 0 || byte == wanted; });
+        std::uint32_t x = 0, y = 0;
+        if (at != heap.end()) {
+            std::memcpy(&x, &at[2], 4);
+            std::memcpy(&y, &at[22], 4);
+        }
+        guest_cursor_ = y == x + 2 && x >= Dpmi::heap && y + 2 <= Dpmi::memory_end ? x : 0;
+    }
+    if (!*guest_cursor_)
+        return;
+    std::int16_t at[2];
+    std::memcpy(at, memory_ + *guest_cursor_, 4);
+    mouse_.motion_x = 2 * (mouse_.x - at[0]);
+    mouse_.motion_y = 2 * (mouse_.y - at[1]);
+}
+
 void Machine::int33() {
     const auto bx = reg(UC_X86_REG_BX), cx = reg(UC_X86_REG_CX), dx = reg(UC_X86_REG_DX);
     auto clamp = [&] {
         mouse_.x = std::clamp(mouse_.x, mouse_.min_x, mouse_.max_x);
         mouse_.y = std::clamp(mouse_.y, mouse_.min_y, mouse_.max_y);
     };
+    if (const auto ax = reg(UC_X86_REG_AX);
+        config_.trace && ax != 0x03 && ax != 0x05 && ax != 0x06 && ax != 0x0b)
+        std::cerr << "INT33 " << describe_cpu() << '\n';
     switch (reg(UC_X86_REG_AX)) {
     case 0x00:
     case 0x21:
@@ -638,6 +848,7 @@ void Machine::int33() {
         break;
     }
     case 0x0b:
+        aim_motion();
         reg(UC_X86_REG_CX, std::uint16_t(std::exchange(mouse_.motion_x, 0)));
         reg(UC_X86_REG_DX, std::uint16_t(std::exchange(mouse_.motion_y, 0)));
         break;
@@ -651,7 +862,7 @@ void Machine::int33() {
     case 0x1d:
         break; // cursor shapes and speeds
     default:
-        log_once("unhandled mouse service");
+        log_once("unhandled mouse service " + std::to_string(reg(UC_X86_REG_AX)));
     }
 }
 

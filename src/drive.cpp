@@ -53,6 +53,14 @@ DirEntry describe(const fs::path &path) {
 
 } // namespace
 
+fs::path find_file(const fs::path &directory, std::string_view name) {
+    std::error_code error;
+    for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error))
+        if (upper(it->path().filename().string()) == upper(name))
+            return it->path();
+    return {};
+}
+
 bool wildcard_match(std::string_view pattern, std::string_view name) {
     auto expand = [](std::string_view text) {
         std::string result;
@@ -88,6 +96,110 @@ Drive::Drive(fs::path game, fs::path state) : game_(std::move(game)), state_(std
         fs::create_directories(state_);
 }
 
+Drive::Drive(fs::path game, fs::path state, fs::path cd) : Drive(std::move(game), std::move(state)) {
+    cd_ = std::move(cd);
+    if (!fs::is_directory(cd_))
+        throw std::runtime_error("not a CD directory: " + cd_.string());
+    tree_ = true;
+    directories_[0] = "JF3";
+}
+
+std::string Drive::resolve(std::string_view path) const {
+    if (!tree_)
+        return normalize(path);
+    unsigned drive = current_;
+    if (path.size() >= 2 && path[1] == ':') {
+        drive = unsigned(std::toupper(static_cast<unsigned char>(path[0]))) - 'A';
+        path.remove_prefix(2);
+    }
+    if (!present(drive))
+        throw DosError(3, "drive is not present");
+    std::string text = upper(path);
+    std::replace(text.begin(), text.end(), '/', '\\');
+    if (!text.starts_with('\\'))
+        text = directories_[drive - 2] + '\\' + text;
+    std::vector<std::string> parts;
+    for (std::size_t at = 0; at <= text.size();) {
+        const auto end = std::min(text.find('\\', at), text.size());
+        std::string part = text.substr(at, end - at);
+        at = end + 1;
+        if (part == "..") {
+            if (parts.empty())
+                throw DosError(3, "path not found");
+            parts.pop_back();
+            continue;
+        }
+        while (part.ends_with('.') || part.ends_with(' '))
+            part.pop_back();
+        if (!part.empty())
+            parts.push_back(std::move(part));
+    }
+    std::string name{char('A' + drive), ':'};
+    for (const auto &part : parts)
+        name += '\\' + part;
+    return name;
+}
+
+std::string Drive::full_name(std::string_view path) const {
+    return tree_ ? resolve(path) : "C:\\" + normalize(path);
+}
+
+void Drive::select(unsigned drive) {
+    if (present(drive))
+        current_ = drive;
+}
+
+std::string Drive::directory(unsigned drive) const {
+    if (!present(drive))
+        throw DosError(15, "drive is not present");
+    return directories_[drive - 2];
+}
+
+void Drive::change_directory(std::string_view dos_path) {
+    if (!tree_)
+        return;
+    const auto name = resolve(dos_path);
+    if (name != "C:" && !fs::is_directory(locate(name)))
+        throw DosError(3, "path not found");
+    directories_[name[0] - 'C'] = name.size() > 3 ? name.substr(3) : "";
+}
+
+fs::path Drive::descend(const fs::path &root, std::string_view rest, bool keep) const {
+    fs::path at = root;
+    while (!rest.empty() && !at.empty()) {
+        const auto end = std::min(rest.find('\\'), rest.size());
+        const std::string part(rest.substr(0, end));
+        rest.remove_prefix(std::min(end + 1, rest.size()));
+        auto kept = keep ? listings_.find(at.string()) : listings_.end();
+        Listing fresh;
+        if (kept == listings_.end()) {
+            std::error_code error;
+            for (fs::directory_iterator it(at, error), last; !error && it != last;
+                 it.increment(error))
+                fresh.emplace(upper(it->path().filename().string()), it->path());
+            if (keep)
+                kept = listings_.emplace(at.string(), std::move(fresh)).first;
+        }
+        const Listing &listing = keep ? kept->second : fresh;
+        const auto found = listing.find(part);
+        at = found == listing.end() ? fs::path{} : found->second;
+    }
+    return at;
+}
+
+fs::path Drive::locate(const std::string &name) const {
+    if (name.starts_with("D:"))
+        return descend(cd_, std::string_view(name).substr(std::min<std::size_t>(3, name.size())),
+                       true);
+    if (name != "C:\\JF3" && !name.starts_with("C:\\JF3\\"))
+        return {};
+    const auto rest = std::string_view(name).substr(std::min<std::size_t>(7, name.size()));
+    if (!state_.empty())
+        if (auto path = descend(state_, rest, false); !path.empty())
+            return path;
+    return removed_.contains(name) ? fs::path{} : descend(game_, rest, true);
+}
+
 std::string Drive::normalize(std::string_view path) {
     if (path.size() >= 2 && path[1] == ':') {
         if (std::toupper(static_cast<unsigned char>(path[0])) != 'C')
@@ -111,6 +223,10 @@ std::string Drive::normalize(std::string_view path) {
 }
 
 fs::path Drive::find(const std::string &name) const {
+    if (tree_) {
+        auto path = locate(name);
+        return fs::is_regular_file(path) ? path : fs::path{};
+    }
     if (auto path = find_in(state_, name); !path.empty())
         return path;
     return removed_.contains(name) ? fs::path{} : find_in(game_, name);
@@ -119,15 +235,38 @@ fs::path Drive::find(const std::string &name) const {
 fs::path Drive::writable(const std::string &name) const {
     if (state_.empty())
         throw DosError(5, "drive is read-only");
+    if (tree_) {
+        if (!name.starts_with("C:\\JF3\\"))
+            throw DosError(5, "drive is read-only");
+        const auto rest = name.substr(7);
+        if (auto path = descend(state_, rest, false); !path.empty())
+            return path;
+        // Only directories that the game has.
+        const auto slash = rest.rfind('\\');
+        if (slash == rest.npos)
+            return state_ / rest;
+        if (locate(name.substr(0, 7 + slash)).empty())
+            throw DosError(3, "path not found");
+        fs::path directory = state_;
+        for (std::string_view left(rest.data(), slash); !left.empty();) {
+            const auto end = std::min(left.find('\\'), left.size());
+            const std::string part(left.substr(0, end));
+            const auto found = descend(directory, part, false);
+            directory = found.empty() ? directory / part : found;
+            left.remove_prefix(std::min(end + 1, left.size()));
+        }
+        fs::create_directories(directory);
+        return directory / rest.substr(slash + 1);
+    }
     if (auto path = find_in(state_, name); !path.empty())
         return path;
     return state_ / name;
 }
 
-bool Drive::exists(std::string_view path) const { return !find(normalize(path)).empty(); }
+bool Drive::exists(std::string_view path) const { return !find(resolve(path)).empty(); }
 
 std::vector<std::uint8_t> Drive::load(std::string_view dos_path) const {
-    const auto path = find(normalize(dos_path));
+    const auto path = find(resolve(dos_path));
     if (path.empty())
         throw DosError(2, "file not found: " + std::string(dos_path));
     std::ifstream in(path, std::ios::binary);
@@ -138,17 +277,43 @@ std::vector<std::uint8_t> Drive::load(std::string_view dos_path) const {
 }
 
 DirEntry Drive::stat(std::string_view dos_path) const {
-    const auto path = find(normalize(dos_path));
+    const auto path = find(resolve(dos_path));
     if (path.empty())
         throw DosError(2, "file not found");
     return describe(path);
 }
 
 std::vector<DirEntry> Drive::list(std::string_view dos_pattern) const {
-    const auto pattern = normalize(dos_pattern);
+    const auto pattern = resolve(dos_pattern);
     std::map<std::string, DirEntry> found;
+    if (tree_) {
+        const auto slash = pattern.rfind('\\');
+        const auto directory = pattern.substr(0, std::min(slash, pattern.size()));
+        const auto files = slash == pattern.npos ? "" : pattern.substr(slash + 1);
+        const auto rest = directory.size() > 7 ? directory.substr(7) : std::string();
+        std::vector<fs::path> places;
+        if (directory.starts_with("C:\\JF3")) {
+            if (!state_.empty())
+                places.push_back(descend(state_, rest, false));
+            places.push_back(descend(game_, rest, true));
+        } else if (directory.starts_with("D:"))
+            places.push_back(locate(directory));
+        for (const auto &place : places) {
+            if (place.empty())
+                continue;
+            for (const auto &item : fs::directory_iterator(place)) {
+                const auto name = upper(item.path().filename().string());
+                if (!wildcard_match(files, name) || removed_.contains(directory + '\\' + name))
+                    continue;
+                auto entry = describe(item.path());
+                if (item.is_directory())
+                    entry.attributes = 0x10, entry.size = 0;
+                found.try_emplace(name, entry);
+            }
+        }
+    }
     for (const auto &directory : {state_, game_}) {
-        if (directory.empty())
+        if (directory.empty() || tree_)
             continue;
         for (const auto &item : fs::directory_iterator(directory)) {
             const auto name = upper(item.path().filename().string());
@@ -165,7 +330,7 @@ std::vector<DirEntry> Drive::list(std::string_view dos_pattern) const {
 }
 
 int Drive::open(std::string_view dos_path, unsigned access) {
-    const auto name = normalize(dos_path);
+    const auto name = resolve(dos_path);
     auto path = find(name);
     if (path.empty())
         throw DosError(2, "file not found: " + name);
@@ -185,7 +350,7 @@ int Drive::open(std::string_view dos_path, unsigned access) {
 }
 
 int Drive::create(std::string_view dos_path, bool exclusive) {
-    const auto name = normalize(dos_path);
+    const auto name = resolve(dos_path);
     if (exclusive && !find(name).empty())
         throw DosError(80, "file exists");
     const int fd = ::open(writable(name).c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
@@ -195,7 +360,7 @@ int Drive::create(std::string_view dos_path, bool exclusive) {
 }
 
 void Drive::remove(std::string_view dos_path) {
-    const auto name = normalize(dos_path);
+    const auto name = resolve(dos_path);
     if (find(name).empty())
         throw DosError(2, "file not found");
     if (const auto path = writable(name); fs::exists(path))
@@ -204,7 +369,7 @@ void Drive::remove(std::string_view dos_path) {
 }
 
 void Drive::rename(std::string_view from, std::string_view to) {
-    const auto source = normalize(from), target = normalize(to);
+    const auto source = resolve(from), target = resolve(to);
     const auto path = find(source);
     if (path.empty())
         throw DosError(2, "file not found");

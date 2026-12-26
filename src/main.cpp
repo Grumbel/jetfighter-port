@@ -4,6 +4,7 @@
 #include "flight_setup.hpp"
 #include "gamepad.hpp"
 #include "jetfighter1.hpp"
+#include "jetfighter3.hpp"
 #include "machine.hpp"
 #include "png.hpp"
 #include "scene_capture.hpp"
@@ -24,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 namespace {
@@ -34,6 +36,8 @@ Run the original JetFighter program files on an emulated CPU, with DOS,
 the BIOS and the PC hardware replaced by SDL3. A directory with JF2.EXE
 starts JetFighter II; one with JF.EXE and no JF2.EXE starts JetFighter I.
 JetFighter I skips its startup screens when their picture files are absent.
+One with JF3.EXE starts JetFighter III. It needs the files of the CD, either as
+GAME_DIRECTORY itself or, next to an installed game, with --cd.
 
 Without one of the first four, the game starts with its title and menus:
 
@@ -51,7 +55,9 @@ Without one of the first four, the game starts with its title and menus:
   --program FILE        program to start (default JF2.EXE, or JF.EXE for
                         JetFighter I)
   --args TEXT           its command line
-  --cycles N            instructions per millisecond (default 12000)
+  --cd DIR              the files of JetFighter III's CD
+  --cycles N            instructions per millisecond (default 12000; 100000 for
+                        JetFighter III)
   --flight-time HH:MM   time of day at which flights begin; Instant Flight by
                         itself takes 06:08 or 23:30, as chance has it
   --state-dir DIR       where the game's own writes go
@@ -73,6 +79,8 @@ Diagnostics:
   --headless            no window; run as fast as possible, fixed clock
   --run-ms N            stop after N emulated milliseconds
   --key MS:KEY[:HOLD]   press KEY at MS for HOLD milliseconds (default 100)
+  --click MS:X,Y[,B]    move the mouse to a point of the screen at MS and press
+                        button B (1, the left one, or 2)
   --stick MS:X,Y[,B]    from MS on, hold a joystick at X,Y (percent, right and
                         down positive) with button B (1, 2 or 12) pressed
   --pad MS:STATE        from MS on, hold a gamepad in STATE: buttons and axes in
@@ -84,16 +92,17 @@ Diagnostics:
                         turned by degrees to the right, up and clockwise, eyes MM
                         millimetres apart (64), FOV degrees of view (90)
   --scene-stats         report on the scenes behind --native at the end
-  --dump MS:FILE        write the 640K of conventional memory
+  --dump MS:FILE        write the program's memory at MS, or earlier when the
+                        program fails
   --wav FILE            record the sound output
   --trace               log DOS calls to stderr
   --help
 )";
 
 struct Options {
-    fs::path game, state;
+    fs::path game, state, cd;
     std::string program = "JF2.EXE", arguments, wav, joystick;
-    unsigned cycles = 12000;
+    unsigned cycles = 0; // as the game needs
     std::optional<int> flight_time; // minutes of the day
     std::optional<jf2::FlightSetup> flight;
     std::string mission, aircraft, weapons;
@@ -105,6 +114,11 @@ struct Options {
     bool native = false, gles = false, stereo = false, scene_stats = false, vr = false;
     std::optional<jf2::SimulatedHead> simulated_head;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
+    struct Mouse {
+        int x, y, button;
+        bool down;
+    };
+    std::multimap<std::uint64_t, Mouse> mouse;
     std::multimap<std::uint64_t, std::string> screenshots, native_shots, dumps;
     std::multimap<std::uint64_t, jf2::Joystick> sticks;
     std::multimap<std::uint64_t, jf2::PadState> pads;
@@ -220,7 +234,9 @@ Options parse(int argc, char **argv) {
                 minute > 59)
                 throw UsageError("--flight-time expects HH:MM, got '" + text + "'");
             options.flight_time = hour * 60 + minute;
-        } else if (arg == "--state-dir")
+        } else if (arg == "--cd")
+            options.cd = value();
+        else if (arg == "--state-dir")
             options.state = value();
         else if (arg == "--window-size") {
             const std::string size(value());
@@ -266,6 +282,18 @@ Options parse(int argc, char **argv) {
                 name.resize(colon);
             }
             add_key(options, at, name, hold * 1000);
+        } else if (arg == "--click") {
+            const auto [at, where] = timed(value());
+            Options::Mouse m{0, 0, 1, false};
+            char end = 0;
+            if (const int n = std::sscanf(where.c_str(), "%d,%d,%d%c", &m.x, &m.y, &m.button, &end);
+                (n != 2 && n != 3) || m.button < 1 || m.button > 2)
+                throw UsageError("not a click: " + where);
+            options.mouse.emplace(at, m);
+            m.down = true;
+            options.mouse.emplace(at + 100'000, m);
+            m.down = false;
+            options.mouse.emplace(at + 250'000, m);
         } else if (arg == "--stick") {
             const auto [at, position] = timed(value());
             options.sticks.emplace(at, stick(position));
@@ -431,21 +459,55 @@ bool prepare_flight(Options &options, jf2::Drive &drive) {
     return true;
 }
 
+// JetFighter III is on a CD, and its programs may be on a hard disk as well.
+bool is_third_game(const fs::path &game) { return !jf2::find_file(game, "JF3X.EXE").empty(); }
+
+jf2::Drive open_drive(const Options &options) {
+    if (!is_third_game(options.game))
+        return {options.game, options.state};
+    if (options.cd.empty() && jf2::find_file(options.game, "MOVIES").empty())
+        throw UsageError("this JetFighter III has no CD files; name them with --cd");
+    return {options.game, options.state, options.cd.empty() ? options.game : options.cd};
+}
+
+// The launcher runs the installer when there are no settings.
+void default_third_settings(jf2::Drive &drive) {
+    if (drive.exists("JF3.CFG"))
+        return;
+    const auto settings = jf2::third_game_settings();
+    const int fd = drive.create("JF3.CFG", true);
+    const bool written = ::write(fd, settings.data(), settings.size()) == ssize_t(settings.size());
+    if (::close(fd) || !written)
+        throw std::runtime_error("cannot write JF3.CFG");
+}
+
 int run(Options options) {
-    jf2::Drive drive(options.game, options.state);
-    if (!options.program_set && !drive.exists("JF2.EXE") && drive.exists("JF.EXE"))
-        options.program = "JF.EXE";
+    jf2::Drive drive = open_drive(options);
+    const bool third = drive.has_directories();
+    if (!options.cycles)
+        options.cycles = third ? 100000 : 12000;
+    if (third) {
+        if (options.flight || options.native || options.list_missions)
+            throw UsageError("JetFighter III has no flight options and no native view yet");
+        if (!options.program_set)
+            options.program = "JF3.EXE";
+        default_third_settings(drive);
+    } else
+        if (!options.program_set && !drive.exists("JF2.EXE") && drive.exists("JF.EXE"))
+            options.program = "JF.EXE";
     // The intro is three pictures. Without them the menu never appears;
     // "JF B" is the game's own way past that.
-    if (options.arguments.empty() && jf2::Drive::normalize(options.program) == "JF.EXE" &&
+    if (options.arguments.empty() && drive.resolve(options.program) == "JF.EXE" &&
         !drive.exists("ELOGO6.PCC") && !drive.exists("EVEL2.PCC") && !drive.exists("SBOR.PCX"))
         options.arguments = " B";
     if (options.list_missions)
         return list_missions(drive);
-    default_to_adlib(options, drive);
-    default_to_joystick(options, drive);
+    if (!third) {
+        default_to_adlib(options, drive);
+        default_to_joystick(options, drive);
+    }
     std::optional<jf2::FlightStarter> starter;
-    if (options.flight && jf2::Drive::normalize(options.program) == "JF.EXE") {
+    if (options.flight && drive.resolve(options.program) == "JF.EXE") {
         auto &flight = *options.flight;
         if (flight.kind != jf2::FlightSetup::free_flight)
             throw std::runtime_error("JetFighter I has only --free-flight and --approach; its "
@@ -515,7 +577,7 @@ int run(Options options) {
         throw std::runtime_error("built without SDL3; only --headless is available");
 #endif
     machine.start(options.program, options.arguments);
-    if (starter && jf2::Drive::normalize(options.program) != "JF.EXE") {
+    if (starter && drive.resolve(options.program) != "JF.EXE") {
         std::tm now{};
         ::localtime_r(&config.start_time, &now);
         machine.poke16(0x500, jf2::start_mark(now.tm_hour));
@@ -550,6 +612,12 @@ int run(Options options) {
             machine.key(code, down);
             options.keys.erase(options.keys.begin());
         }
+        while (!options.mouse.empty() && options.mouse.begin()->first <= now) {
+            const auto m = options.mouse.begin()->second;
+            machine.move_mouse((m.x + 0.5) / machine.width(), (m.y + 0.5) / machine.height());
+            machine.mouse_button(unsigned(m.button - 1), m.down);
+            options.mouse.erase(options.mouse.begin());
+        }
         while (!options.sticks.empty() && options.sticks.begin()->first <= now) {
             machine.joystick = options.sticks.begin()->second;
             options.sticks.erase(options.sticks.begin());
@@ -578,7 +646,7 @@ int run(Options options) {
 #endif
         for (auto &[at, path] : options.dumps)
             if (at <= now && !path.empty()) {
-                write_file(path, machine.read(0, 0xa0000));
+                write_file(path, machine.memory());
                 std::cerr << "dump " << path << ": " << machine.describe_cpu() << '\n';
                 path.clear();
             }
@@ -586,7 +654,14 @@ int run(Options options) {
         // Stop where the display ends and vertical blanking begins. That
         // is when a frame is complete for guests that draw in the blank.
         const auto target = ++frame * jf2::Vga::frame_us + jf2::Vga::frame_us * 400 / 449;
-        machine.run_until(std::min<std::uint64_t>(target, end));
+        try {
+            machine.run_until(std::min<std::uint64_t>(target, end));
+        } catch (const std::exception &) {
+            for (const auto &[at, path] : options.dumps) // of the state it failed in
+                if (!path.empty())
+                    write_file(path, machine.memory());
+            throw;
+        }
         if (capture)
             capture->update();
         const jf2::Scene *scene = capture ? capture->shown() : nullptr;

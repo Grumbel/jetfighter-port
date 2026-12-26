@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "dpmi.hpp"
 #include "drive.hpp"
 #include "keyboard.hpp"
 #include "opl.hpp"
@@ -100,6 +101,11 @@ class Machine {
 
     std::vector<std::uint8_t> read(std::uint32_t address, std::size_t size) const;
     std::string describe_cpu() const;
+    // Everything a program can use: conventional memory, and with a program in
+    // protected mode all up to the end of extended memory.
+    std::span<const std::uint8_t> memory() const {
+        return {memory_, dpmi_ ? std::size_t(Dpmi::memory_end) : 0xa0000};
+    }
 
     // For looking into the simulator while it runs. The address of its data
     // segment is 0 while it does not.
@@ -128,6 +134,11 @@ class Machine {
         return std::uint32_t(segment) * 16 + offset;
     }
     void check(uc_err error) const;
+    void add_hooks(uc_engine *uc, bool of_protected);
+    void map_graphics(uc_engine *uc);
+    // Which CPU runs now.
+    bool in_protected() const { return dpmi_ && dpmi_->active; }
+    uc_engine *running() const { return in_protected() ? dpmi_->uc : uc_; }
     void push(std::uint16_t value);
     void deliver(unsigned vector);
     void sync();
@@ -152,17 +163,67 @@ class Machine {
     void wait_and_retry();
     void host_service(unsigned number);
 
+    // dpmi.cpp
+    std::uint32_t wide_reg(int id) const; // of the CPU in protected mode
+    void wide_reg(int id, std::uint32_t value);
+    void wide_half(int id, std::uint16_t value);
+    Dpmi::Registers registers(bool of_protected) const;
+    void registers(bool of_protected, const Dpmi::Registers &r);
+    Dpmi::Registers simulated_registers(std::uint32_t at) const;
+    std::uint32_t wide_peek(std::uint32_t address, unsigned size) const;
+    void wide_poke(std::uint32_t address, unsigned size, std::uint32_t value);
+    std::uint64_t descriptor(std::uint16_t selector) const;
+    void descriptor(std::uint16_t selector, std::uint64_t value);
+    std::uint64_t segment_descriptor(std::uint16_t segment) const;
+    std::uint32_t segment_base(std::uint16_t selector) const;
+    void segment_base(std::uint16_t selector, std::uint32_t base);
+    std::uint16_t new_selectors(unsigned count);
+    std::uint16_t new_segment(std::uint32_t base, std::uint32_t limit, std::uint8_t rights,
+                              bool wide);
+    std::uint16_t stack_window(std::uint16_t segment);
+    void install_protected_rom();
+    void create_protected_cpu();
+    void find_pending_exception();
+    void clear_pending_exception();
+    void enter_protected();
+    void leave_protected();
+    void switch_mode(bool to_protected);
+    void call_real(Dpmi::Registers r, std::uint16_t segment, std::uint16_t offset, bool with_flags,
+                   std::span<const std::uint16_t> arguments = {});
+    // The host's stub for each interrupt, in the ROM segment.
+    static constexpr std::uint16_t stubs = 0x1000, stub_size = 16;
+    bool serve_directly(const Dpmi::Registers &r, std::uint16_t offset);
+    void real_returned();
+    void real_callback(unsigned index);
+    bool real_trap(unsigned number);
+    void reflect(unsigned number, Dpmi::Frame::Kind kind, bool on_stack);
+    void on_protected_interrupt(unsigned number);
+    void protected_trap(std::uint32_t offset);
+    void protected_fault(unsigned number);
+    void protected_default(unsigned number, bool on_stack);
+    void protected_interrupt(unsigned number);
+    void protected_push(std::uint32_t value);
+    void protected_flag(std::uint32_t flag, bool value, bool on_stack);
+    void protected_returned(bool from_callback);
+    bool protected_irq(unsigned vector);
+    void use_locked_stack();
+    void dpmi_service(std::uint16_t function, bool on_stack);
+
     // bios.cpp
     void int10();
+    void vesa();
+    void int2f();
     void int10_palette();
     void int10_font();
     void int15();
     void int16();
     void int1a();
     void int33();
+    void aim_motion();
     void bios_timer();
     void bios_keyboard();
     void set_video_mode(std::uint8_t mode);
+    void describe_video_mode(std::uint8_t number);
     void teletype(std::uint8_t character, std::uint8_t color);
     void put_character(std::uint8_t character, std::optional<std::uint8_t> attribute,
                        unsigned column, unsigned row, unsigned page);
@@ -212,13 +273,16 @@ class Machine {
         uc_hook hook;
     };
     std::vector<std::unique_ptr<Watch>> watches_;
-    uc_engine *uc_ = nullptr;
+    uc_engine *uc_ = nullptr; // real mode
+    std::uint8_t *memory_ = nullptr;
+    std::unique_ptr<Dpmi> dpmi_; // once a program asked for it
     Drive &drive_;
     Config config_;
     Vga vga_;
     Pit pit_;
     Opl opl_;
     MouseState mouse_;
+    std::optional<std::uint32_t> guest_cursor_; // where the third game keeps it, 0 if not found
 
     std::uint64_t clock_ = 0;          // PIT ticks, synchronized
     std::uint64_t cycles_ = 0;         // executed since the last sync

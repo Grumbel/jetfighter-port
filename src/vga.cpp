@@ -3,6 +3,7 @@
 
 #include "vga.hpp"
 #include <algorithm>
+#include <new>
 #include <stdexcept>
 
 namespace jf2 {
@@ -40,7 +41,31 @@ std::array<std::array<std::uint8_t, 3>, 256> default_palette() {
 
 } // namespace
 
-Vga::Vga() { set_mode(3); }
+Vga::Vga() : vram_(static_cast<std::uint8_t *>(std::aligned_alloc(4096, svga_memory_size))) {
+    if (!vram_)
+        throw std::bad_alloc();
+    std::fill_n(vram_.get(), svga_memory_size, 0);
+    set_mode(3);
+}
+
+const std::vector<Vga::SvgaMode> &Vga::svga_modes() {
+    static const std::vector<SvgaMode> modes{
+        {0x100, 640, 400}, {0x101, 640, 480}, {0x103, 800, 600}, {0x105, 1024, 768}};
+    return modes;
+}
+
+bool Vga::set_svga_mode(std::uint16_t number, bool clear) {
+    for (const auto &m : svga_modes())
+        if (m.number == number) {
+            set_mode(0x13, false);
+            mode_ = svga_number;
+            svga_ = {number, m.width, m.height, m.width, 0, 0, 6};
+            if (clear)
+                std::fill_n(vram_.get(), svga_memory_size, 0);
+            return true;
+        }
+    return false;
+}
 
 bool Vga::supported(std::uint8_t mode) {
     return mode <= 7 || mode == 0x0d || mode == 0x0e || mode == 0x10 || mode == 0x12 ||
@@ -51,6 +76,7 @@ void Vga::set_mode(std::uint8_t mode, bool clear) {
     if (!supported(mode))
         throw std::runtime_error("unsupported video mode");
     mode_ = mode;
+    svga_ = {};
     if (clear)
         for (auto &plane : planes_)
             plane.fill(0);
@@ -99,9 +125,13 @@ void Vga::set_mode(std::uint8_t mode, bool clear) {
 }
 
 int Vga::width() const {
+    if (svga())
+        return int(svga_.width);
     return mode_ <= 1 || mode_ == 4 || mode_ == 5 || mode_ == 0x0d || mode_ == 0x13 ? 320 : 640;
 }
 int Vga::height() const {
+    if (svga())
+        return int(svga_.height);
     return text_mode() ? 400 : mode_ == 0x12 ? 480 : mode_ == 0x10 ? 350 : 200;
 }
 unsigned Vga::cell_height() const {
@@ -200,7 +230,7 @@ void Vga::out(std::uint16_t port, std::uint8_t value) {
         dac_component_ = 0;
         break;
     case 0x3c9:
-        dac_[dac_write_][dac_component_] = value & 63;
+        dac_[dac_write_][dac_component_] = value & (svga_.dac_bits == 8 ? 255 : 63);
         if (++dac_component_ == 3) {
             dac_component_ = 0;
             ++dac_write_;
@@ -227,6 +257,8 @@ void Vga::out(std::uint16_t port, std::uint8_t value) {
 }
 
 std::uint8_t Vga::read(std::uint16_t offset) {
+    if (svga())
+        return vram_[(svga_.bank * 65536 + offset) % svga_memory_size];
     // Chained pixels are stored packed (plane = low bits, address = rest), so
     // chained and unchained views share one scanout formula.
     if (chain4())
@@ -245,6 +277,10 @@ std::uint8_t Vga::read(std::uint16_t offset) {
 }
 
 void Vga::write(std::uint16_t offset, std::uint8_t value) {
+    if (svga()) {
+        vram_[(svga_.bank * 65536 + offset) % svga_memory_size] = value;
+        return;
+    }
     if (chain4()) {
         if (seq_[2] & (1 << (offset & 3)))
             planes_[offset & 3][offset >> 2] = value, marks_[offset & 3][offset >> 2] = layer_;
@@ -298,6 +334,10 @@ void Vga::mark_pixels(std::uint16_t offset, std::uint8_t mask) {
 void Vga::plot(unsigned x, unsigned y, std::uint8_t color, unsigned page) {
     if (x >= unsigned(width()) || y >= unsigned(height()))
         return;
+    if (svga()) {
+        vram_[(y * svga_.pitch + x) % svga_memory_size] = color;
+        return;
+    }
     if (mode_ == 0x13) {
         const unsigned offset = y * 320 + x;
         planes_[offset & 3][offset >> 2] = color;
@@ -317,6 +357,8 @@ void Vga::plot(unsigned x, unsigned y, std::uint8_t color, unsigned page) {
 unsigned Vga::pixel(unsigned x, unsigned y, unsigned page) const {
     if (x >= unsigned(width()) || y >= unsigned(height()))
         return 0;
+    if (svga())
+        return vram_[(y * svga_.pitch + x) % svga_memory_size];
     if (mode_ == 0x13) {
         const unsigned offset = y * 320 + x;
         return planes_[offset & 3][offset >> 2];
@@ -333,7 +375,8 @@ void Vga::start_address(std::uint16_t start) {
     crtc_[0x0d] = start;
 }
 void Vga::dac(std::uint8_t index, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
-    dac_[index] = {std::uint8_t(r & 63), std::uint8_t(g & 63), std::uint8_t(b & 63)};
+    const unsigned mask = svga_.dac_bits == 8 ? 255 : 63;
+    dac_[index] = {std::uint8_t(r & mask), std::uint8_t(g & mask), std::uint8_t(b & mask)};
 }
 void Vga::glyph(unsigned character, std::span<const std::uint8_t, 8> rows) {
     std::copy(rows.begin(), rows.end(), font_.at(character).begin());
@@ -341,7 +384,7 @@ void Vga::glyph(unsigned character, std::span<const std::uint8_t, 8> rows) {
 
 std::uint32_t Vga::rgb(unsigned index) const {
     const auto &c = dac_[index & dac_mask_];
-    auto expand = [](unsigned v) { return (v << 2) | (v >> 4); };
+    auto expand = [this](unsigned v) { return svga_.dac_bits == 8 ? v : (v << 2) | (v >> 4); };
     return 0xff000000u | (expand(c[0]) << 16) | (expand(c[1]) << 8) | expand(c[2]);
 }
 
@@ -371,7 +414,7 @@ std::vector<Vga::Layer> Vga::layers() const {
 }
 
 unsigned Vga::dac_index(unsigned color) const {
-    if (mode_ == 0x13)
+    if (mode_ == 0x13 || svga())
         return color;
     unsigned index = attr_[color & 15] & 63;
     if (attr_[0x10] & 0x80)
@@ -387,6 +430,13 @@ std::vector<std::uint32_t> Vga::pixels(std::span<const std::uint8_t> text) const
     std::array<std::uint32_t, 256> palette;
     for (unsigned i = 0; i < 256; ++i)
         palette[i] = rgb(dac_index(i));
+    if (svga()) {
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x)
+                out[y * w + x] =
+                    palette[vram_[(svga_.start + y * svga_.pitch + x) % svga_memory_size]];
+        return out;
+    }
     const unsigned start = (unsigned(crtc_[0x0c]) << 8) | crtc_[0x0d];
     if (text_mode()) {
         const unsigned cols = columns();

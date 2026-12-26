@@ -162,7 +162,7 @@ void Machine::make_psp(std::uint16_t segment, std::uint16_t top, std::uint16_t e
 
 void Machine::execute(std::string_view program, std::string_view tail,
                       std::uint16_t parent_environment) {
-    const auto name = Drive::normalize(program);
+    const auto name = drive_.resolve(program);
     auto file = drive_.load(program);
     if (auto plain = decrypt_prefetch_stub(file))
         file = std::move(*plain);
@@ -188,8 +188,12 @@ void Machine::execute(std::string_view program, std::string_view tail,
     std::string environment;
     if (parent_environment) {
         for (auto at = parent_environment * 16u; peek8(at);) {
-            const auto entry = read_string(at);
+            auto entry = read_string(at);
             at += std::uint32_t(entry.size()) + 1;
+            // JF3.EXE sets this for the CauseWay extender of the menus, which
+            // would otherwise drive the CPU's own protected mode.
+            if (drive_.has_directories() && entry == "CAUSEWAY=NOVM")
+                entry = "CAUSEWAY=DPMI NOVM";
             environment += entry + '\0';
         }
     } else
@@ -197,7 +201,7 @@ void Machine::execute(std::string_view program, std::string_view tail,
     environment += '\0';
     environment += '\1';
     environment += '\0';
-    environment += "C:\\" + name + '\0';
+    environment += drive_.full_name(program) + '\0';
 
     std::uint16_t largest = 0;
     const auto strategy = std::exchange(allocation_strategy_, 0);
@@ -303,6 +307,7 @@ void Machine::terminate(std::uint8_t code, unsigned reason, std::uint16_t keep) 
         std::cerr << "EXIT " << program_ << " code " << std::hex << unsigned(code) << std::dec
                   << '\n';
     return_code_ = std::uint16_t(code | (reason << 8));
+    leave_protected();
     // A program may have switched to a PSP of its own (AH=26h and AH=50h).
     // Free what belongs to either one.
     const std::uint16_t first_psp = parents_.empty() ? psp_ : parents_.back().child_psp;
@@ -351,7 +356,7 @@ unsigned Machine::new_handle(int fd, std::string name, unsigned access) {
     std::size_t number = 5;
     while (number < handles_.size() && handles_[number].open)
         ++number;
-    if (number >= 40) {
+    if (number >= 255) {
         ::close(fd);
         throw DosError(4, "too many open files");
     }
@@ -555,10 +560,11 @@ void Machine::dos_call(unsigned function) {
     case 0x0d:
         break;
     case 0x0e:
-        reg8(UC_X86_REG_AL, 3);
+        drive_.select(dl);
+        reg8(UC_X86_REG_AL, drive_.has_directories() ? 4 : 3);
         break;
     case 0x19:
-        reg8(UC_X86_REG_AL, 2);
+        reg8(UC_X86_REG_AL, std::uint8_t(drive_.current()));
         break;
     case 0x1a:
         dta_segment_ = reg(UC_X86_REG_DS);
@@ -617,7 +623,7 @@ void Machine::dos_call(unsigned function) {
                 ++si;
         if (!ends(at()) && at(1) == ':') {
             const auto drive = (at() | 32) - 'a' + 1;
-            bad_drive = drive != 3; // the game directory is C:
+            bad_drive = !drive_.present(unsigned(drive - 1));
             poke8(fcb, std::uint8_t(drive));
             si += 2;
         } else if (!(al & 2))
@@ -675,12 +681,24 @@ void Machine::dos_call(unsigned function) {
         reg(UC_X86_REG_ES, peek16(al * 4u + 2));
         break;
     case 0x36: // 16M free
+        if (dl && !drive_.present(dl - 1u)) {
+            reg(UC_X86_REG_AX, 0xffff);
+            break;
+        }
+        if ((dl ? dl - 1u : drive_.current()) == 3) { // a CD, by which programs know it
+            reg(UC_X86_REG_AX, 1);
+            reg(UC_X86_REG_BX, 0);
+            reg(UC_X86_REG_CX, 2048);
+            reg(UC_X86_REG_DX, 0xffff);
+            break;
+        }
         reg(UC_X86_REG_AX, 8);
         reg(UC_X86_REG_BX, 4096);
         reg(UC_X86_REG_CX, 512);
         reg(UC_X86_REG_DX, 8192);
         break;
     case 0x3b:
+        drive_.change_directory(read_string(ds_dx));
         success();
         break;
     case 0x3c:
@@ -694,9 +712,9 @@ void Machine::dos_call(unsigned function) {
     case 0x3d: {
         const auto name = read_string(ds_dx);
         reg(UC_X86_REG_AX, std::uint16_t(new_handle(drive_.open(name, al), name, al & 7)));
-        if (program_.ends_with("DATA.EXE") && Drive::normalize(name) == "JF2Z.DAT")
+        if (program_.ends_with("DATA.EXE") && drive_.resolve(name) == "JF2Z.DAT")
             prepare_simulator();
-        else if (Drive::normalize(name) == "JFCON.DAT")
+        else if (drive_.resolve(name) == "JFCON.DAT")
             prepare_first_simulator();
         success();
         break;
@@ -795,8 +813,12 @@ void Machine::dos_call(unsigned function) {
         break;
     }
     case 0x47:
-        poke8(linear(reg(UC_X86_REG_DS), reg(UC_X86_REG_SI)), 0);
+    {
+        const auto directory = drive_.directory(dl ? dl - 1u : drive_.current()) + '\0';
+        write(linear(reg(UC_X86_REG_DS), reg(UC_X86_REG_SI)),
+              std::span(reinterpret_cast<const std::uint8_t *>(directory.data()), directory.size()));
         success();
+    }
         break;
     case 0x48: {
         std::uint16_t largest = 0;
@@ -832,7 +854,7 @@ void Machine::dos_call(unsigned function) {
         }
         if (al != 0)
             throw DosError(1, "unsupported EXEC mode");
-        if (!skip_.first.empty() && Drive::normalize(name) == skip_.first) {
+        if (!skip_.first.empty() && drive_.resolve(name) == skip_.first) {
             skip_.first.clear();
             return_code_ = skip_.second;
             success();
@@ -843,7 +865,11 @@ void Machine::dos_call(unsigned function) {
         std::string arguments;
         for (unsigned i = 0; i < peek8(tail); ++i)
             arguments += char(peek8(tail + 1 + i));
-        execute(name, arguments, environment ? environment : peek16(psp_ * 16u + 0x2c));
+        const bool in_dpmi = dpmi_ && dpmi_->client && dpmi_->psp == psp_;
+        execute(name, arguments,
+                environment ? environment
+                : in_dpmi   ? dpmi_->environment
+                            : peek16(psp_ * 16u + 0x2c));
         break;
     }
     case 0x4c:
@@ -854,7 +880,22 @@ void Machine::dos_call(unsigned function) {
         success();
         break;
     case 0x4e:
-        search_ = drive_.list(read_string(ds_dx));
+    {
+        const auto pattern = read_string(ds_dx);
+        const bool on_cd = drive_.has_directories() &&
+                           ((pattern.size() > 1 && pattern[1] == ':') ? (pattern[0] | 32) == 'd'
+                                                                      : drive_.current() == 3);
+        if (cx == 8) { // only the label of the disk
+            if (!on_cd)
+                throw DosError(18, "no label");
+            search_ = {{std::string(Drive::volume), 8, 0, 0, 0}};
+            search_[0].name.insert(8, ".");
+        } else {
+            search_ = drive_.list(pattern);
+            if (!(cx & 0x10))
+                std::erase_if(search_, [](const DirEntry &e) { return e.attributes & 0x10; });
+        }
+    }
         find_next();
         success();
         break;
@@ -870,7 +911,7 @@ void Machine::dos_call(unsigned function) {
         reg(UC_X86_REG_BX, psp_);
         break;
     case 0x67: // DOS 3.3+ set handle count. The runtime asks for 20.
-        if (bx < 20 || bx > 40)
+        if (bx < 20 || bx > 255)
             throw DosError(4, "too many open files");
         poke16(psp_ * 16u + 0x32, bx);
         success();

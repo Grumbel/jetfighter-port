@@ -26,15 +26,34 @@ struct DirEntry {
     std::uint16_t time = 0, date = 0;
 };
 
-// Drive C: as one flat directory. The game directory is only ever read; files
-// opened for writing are copied to the state directory first, and the state
-// copy then hides the original. Without a state directory the drive is
-// read-only.
+// The guest's drives. The game directory is only ever read; files opened for
+// writing are copied to the state directory first, and the state copy then
+// hides the original. Without a state directory the drive is read-only.
+//
+// JetFighter I and II see drive C: as one flat directory. JetFighter III has
+// directories: the game is in C:\\JF3, and its CD is drive D:.
 class Drive {
   public:
     Drive(std::filesystem::path game, std::filesystem::path state);
+    // With directories, and the files of a CD.
+    Drive(std::filesystem::path game, std::filesystem::path state, std::filesystem::path cd);
 
     static std::string normalize(std::string_view dos_path);
+    // What a path means to this drive, for comparing: the bare name without
+    // directories, and with them the full path including the drive.
+    std::string resolve(std::string_view dos_path) const;
+    std::string full_name(std::string_view dos_path) const; // with drive and directory
+    bool has_directories() const { return tree_; }
+    static constexpr std::string_view volume = "JETFIGHTER3"; // label of the CD
+
+    // Drives are counted from 0, A:. Only C: and D: exist.
+    unsigned current() const { return current_; }
+    void select(unsigned drive);
+    bool present(unsigned drive) const { return drive == 2 || (drive == 3 && tree_); }
+    // The current directory without drive and leading backslash.
+    std::string directory(unsigned drive) const;
+    void change_directory(std::string_view dos_path);
+
     bool exists(std::string_view dos_path) const;
     std::vector<std::uint8_t> load(std::string_view dos_path) const;
     DirEntry stat(std::string_view dos_path) const;
@@ -49,9 +68,22 @@ class Drive {
   private:
     std::filesystem::path find(const std::string &name) const; // empty if absent
     std::filesystem::path writable(const std::string &name) const;
-    std::filesystem::path game_, state_;
+    // For drives with directories: where a resolved name is below one of the
+    // host directories. Listings of the game and the CD are kept.
+    std::filesystem::path descend(const std::filesystem::path &root, std::string_view rest,
+                                  bool keep) const;
+    std::filesystem::path locate(const std::string &name) const; // also a directory
+    std::filesystem::path game_, state_, cd_;
+    bool tree_ = false;
+    unsigned current_ = 2;
+    std::string directories_[2]; // of C: and D:
+    using Listing = std::map<std::string, std::filesystem::path>;
+    mutable std::map<std::string, Listing> listings_;
     std::set<std::string> removed_;
 };
+
+// A file or directory by its name in any case, or an empty path.
+std::filesystem::path find_file(const std::filesystem::path &directory, std::string_view name);
 
 bool wildcard_match(std::string_view pattern, std::string_view name);
 

@@ -8,12 +8,12 @@
 #include <cstdio>
 #include <iostream>
 #include <stdexcept>
+#include <sys/mman.h>
 
 namespace jf2 {
 namespace {
 constexpr std::uint32_t memory_size = 0x110000; // 1M plus the high memory area
 constexpr std::uint16_t rom = 0xf000;
-constexpr std::uint16_t stubs = 0x1000, stub_size = 16;
 constexpr std::uint16_t font_offset = 0xfa6e; // where the IBM ROM keeps it
 
 std::string hex(unsigned value, int digits = 4) {
@@ -26,67 +26,24 @@ std::string hex(unsigned value, int digits = 4) {
 Machine::Machine(Drive &drive, Config config) : drive_(drive), config_(config) {
     if (!config_.cycles_per_ms)
         throw std::runtime_error("cycles must not be zero");
-    check(uc_open(UC_ARCH_X86, UC_MODE_16, &uc_));
+    // Fresh pages are zero, and those never used cost nothing.
+    void *const pages = ::mmap(nullptr, Dpmi::memory_end, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pages == MAP_FAILED)
+        throw std::bad_alloc();
+    memory_ = static_cast<std::uint8_t *>(pages);
     try {
-        check(uc_mem_map(uc_, 0, 0xa0000, UC_PROT_ALL));
-        check(uc_mmio_map(
-            uc_, 0xa0000, 0x10000,
-            [](uc_engine *, std::uint64_t offset, unsigned size, void *self) -> std::uint64_t {
-                auto &vga = static_cast<Machine *>(self)->vga_;
-                std::uint64_t value = 0;
-                for (unsigned i = 0; i < size; ++i)
-                    value |= std::uint64_t(vga.read(std::uint16_t(offset + i))) << (8 * i);
-                return value;
-            },
-            this,
-            [](uc_engine *, std::uint64_t offset, unsigned size, std::uint64_t value, void *self) {
-                auto &vga = static_cast<Machine *>(self)->vga_;
-                for (unsigned i = 0; i < size; ++i)
-                    vga.write(std::uint16_t(offset + i), std::uint8_t(value >> (8 * i)));
-            },
-            this));
-        check(uc_mem_map(uc_, 0xb0000, memory_size - 0xb0000, UC_PROT_ALL));
-
-        uc_hook hook;
-        check(uc_hook_add(uc_, &hook, UC_HOOK_INTR,
-                          reinterpret_cast<void *>(+[](uc_engine *, std::uint32_t n, void *self) {
-                              auto &m = *static_cast<Machine *>(self);
-                              m.guarded([&] { m.on_interrupt(n); });
-                          }),
-                          this, 1, 0));
-        check(uc_hook_add(uc_, &hook, UC_HOOK_BLOCK,
-                          reinterpret_cast<void *>(+[](uc_engine *, std::uint64_t address,
-                                                       std::uint32_t size, void *self) {
-                              static_cast<Machine *>(self)->on_block(address, size);
-                          }),
-                          this, 1, 0));
-        check(uc_hook_add(uc_, &hook, UC_HOOK_INSN_INVALID,
-                          reinterpret_cast<void *>(+[](uc_engine *, void *self) -> bool {
-                              auto &m = *static_cast<Machine *>(self);
-                              bool handled = false;
-                              m.guarded([&] { handled = m.on_invalid(); });
-                              return handled;
-                          }),
-                          this, 1, 0));
-        check(uc_hook_add(uc_, &hook, UC_HOOK_INSN,
-                          reinterpret_cast<void *>(+[](uc_engine *, std::uint32_t port, int size,
-                                                       void *self) -> std::uint32_t {
-                              auto &m = *static_cast<Machine *>(self);
-                              std::uint32_t value = 0xffffffff;
-                              m.guarded([&] { value = m.port_in(port, size); });
-                              return value;
-                          }),
-                          this, 1, 0, UC_X86_INS_IN));
-        check(uc_hook_add(uc_, &hook, UC_HOOK_INSN,
-                          reinterpret_cast<void *>(+[](uc_engine *, std::uint32_t port, int size,
-                                                       std::uint32_t value, void *self) {
-                              auto &m = *static_cast<Machine *>(self);
-                              m.guarded([&] { m.port_out(port, size, value); });
-                          }),
-                          this, 1, 0, UC_X86_INS_OUT));
+        check(uc_open(UC_ARCH_X86, UC_MODE_16, &uc_));
+        check(uc_mem_map_ptr(uc_, 0, 0xa0000, UC_PROT_ALL, memory_));
+        map_graphics(uc_);
+        check(uc_mem_map_ptr(uc_, 0xb0000, memory_size - 0xb0000, UC_PROT_ALL,
+                             memory_ + 0xb0000));
+        add_hooks(uc_, false);
         install_rom();
     } catch (...) {
-        uc_close(uc_);
+        if (uc_)
+            uc_close(uc_);
+        ::munmap(memory_, Dpmi::memory_end);
         throw;
     }
 }
@@ -94,7 +51,79 @@ Machine::Machine(Drive &drive, Config config) : drive_(drive), config_(config) {
 Machine::~Machine() {
     for (auto &entry : handles_)
         close_handle(entry);
+    if (dpmi_)
+        uc_context_free(dpmi_->context), uc_close(dpmi_->uc);
     uc_close(uc_);
+    ::munmap(memory_, Dpmi::memory_end);
+}
+
+void Machine::map_graphics(uc_engine *uc) {
+    check(uc_mmio_map(
+        uc, 0xa0000, 0x10000,
+        [](uc_engine *, std::uint64_t offset, unsigned size, void *self) -> std::uint64_t {
+            auto &vga = static_cast<Machine *>(self)->vga_;
+            std::uint64_t value = 0;
+            for (unsigned i = 0; i < size; ++i)
+                value |= std::uint64_t(vga.read(std::uint16_t(offset + i))) << (8 * i);
+            return value;
+        },
+        this,
+        [](uc_engine *, std::uint64_t offset, unsigned size, std::uint64_t value, void *self) {
+            auto &vga = static_cast<Machine *>(self)->vga_;
+            for (unsigned i = 0; i < size; ++i)
+                vga.write(std::uint16_t(offset + i), std::uint8_t(value >> (8 * i)));
+        },
+        this));
+}
+
+void Machine::add_hooks(uc_engine *uc, bool of_protected) {
+    uc_hook hook;
+    const auto on_int = of_protected
+                            ? +[](uc_engine *, std::uint32_t n, void *self) {
+                                  auto &m = *static_cast<Machine *>(self);
+                                  m.guarded([&] { m.on_protected_interrupt(n); });
+                              }
+                            : +[](uc_engine *, std::uint32_t n, void *self) {
+                                  auto &m = *static_cast<Machine *>(self);
+                                  m.guarded([&] { m.on_interrupt(n); });
+                              };
+    check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void *>(on_int), this, 1, 0));
+    check(uc_hook_add(uc, &hook, UC_HOOK_BLOCK,
+                      reinterpret_cast<void *>(+[](uc_engine *, std::uint64_t address,
+                                                   std::uint32_t size, void *self) {
+                          static_cast<Machine *>(self)->on_block(address, size);
+                      }),
+                      this, 1, 0));
+    check(uc_hook_add(uc, &hook, UC_HOOK_INSN_INVALID,
+                      reinterpret_cast<void *>(+[](uc_engine *, void *self) -> bool {
+                          auto &m = *static_cast<Machine *>(self);
+                          bool handled = false;
+                          m.guarded([&] {
+                              if (m.in_protected()) {
+                                  m.protected_fault(6);
+                                  handled = true;
+                              } else
+                                  handled = m.on_invalid();
+                          });
+                          return handled;
+                      }),
+                      this, 1, 0));
+    check(uc_hook_add(uc, &hook, UC_HOOK_INSN,
+                      reinterpret_cast<void *>(
+                          +[](uc_engine *, std::uint32_t port, int size, void *self) -> std::uint32_t {
+                              auto &m = *static_cast<Machine *>(self);
+                              std::uint32_t value = 0xffffffff;
+                              m.guarded([&] { value = m.port_in(port, size); });
+                              return value;
+                          }),
+                      this, 1, 0, UC_X86_INS_IN));
+    check(uc_hook_add(uc, &hook, UC_HOOK_INSN,
+                      reinterpret_cast<void *>(+[](uc_engine *, std::uint32_t port, int size,
+                                                   std::uint32_t value, void *self) {
+                          auto &m = *static_cast<Machine *>(self);
+                          m.guarded([&] { m.port_out(port, size, value); });
+                      }),
+                      this, 1, 0, UC_X86_INS_OUT));
 }
 
 void Machine::check(uc_err error) const {
@@ -114,7 +143,7 @@ template <class F> void Machine::guarded(F &&function) {
 void Machine::fail(const std::string &message) {
     if (failure_.empty())
         failure_ = message;
-    uc_emu_stop(uc_);
+    uc_emu_stop(running());
 }
 
 void Machine::log_once(const std::string &message) {
@@ -142,8 +171,13 @@ std::vector<std::uint8_t> Machine::read(std::uint32_t address, std::size_t size)
     return data;
 }
 void Machine::write(std::uint32_t address, std::span<const std::uint8_t> data) {
-    if (!data.empty())
-        check(uc_mem_write(uc_, address, data.data(), data.size()));
+    if (data.empty())
+        return;
+    check(uc_mem_write(uc_, address, data.data(), data.size()));
+    // Unicorn drops translated code where it is told of the write, so tell the
+    // other CPU as well. Graphics memory must see it only once.
+    if (dpmi_ && dpmi_->client && (address + data.size() <= 0xa0000 || address >= 0xb0000))
+        check(uc_mem_write(dpmi_->uc, address, data.data(), data.size()));
 }
 std::uint8_t Machine::peek8(std::uint32_t address) const {
     std::uint8_t value = 0;
@@ -154,11 +188,11 @@ std::uint16_t Machine::peek16(std::uint32_t address) const {
     return peek8(address) | (peek8(address + 1) << 8);
 }
 void Machine::poke8(std::uint32_t address, std::uint8_t value) {
-    check(uc_mem_write(uc_, address, &value, 1));
+    write(address, std::span(&value, 1));
 }
 void Machine::poke16(std::uint32_t address, std::uint16_t value) {
     const std::uint8_t bytes[2]{std::uint8_t(value), std::uint8_t(value >> 8)};
-    check(uc_mem_write(uc_, address, bytes, 2));
+    write(address, bytes);
 }
 std::string Machine::read_string(std::uint32_t address, char terminator) const {
     std::string text;
@@ -172,6 +206,14 @@ std::string Machine::read_string(std::uint32_t address, char terminator) const {
 }
 
 std::string Machine::describe_cpu() const {
+    if (in_protected()) {
+        const auto r = registers(true);
+        return program_ + " " + hex(r.cs) + ":" + hex(r.eip, 8) + " EAX=" + hex(r.eax, 8) +
+               " EBX=" + hex(r.ebx, 8) + " ECX=" + hex(r.ecx, 8) + " EDX=" + hex(r.edx, 8) +
+               " ESI=" + hex(r.esi, 8) + " EDI=" + hex(r.edi, 8) + " EBP=" + hex(r.ebp, 8) +
+               " DS=" + hex(r.ds) + " ES=" + hex(r.es) + " SS:ESP=" + hex(r.ss) + ":" +
+               hex(r.esp, 8);
+    }
     return program_ + " " + hex(reg(UC_X86_REG_CS)) + ":" + hex(reg(UC_X86_REG_IP)) +
            " AX=" + hex(reg(UC_X86_REG_AX)) + " BX=" + hex(reg(UC_X86_REG_BX)) +
            " CX=" + hex(reg(UC_X86_REG_CX)) + " DX=" + hex(reg(UC_X86_REG_DX)) +
@@ -272,7 +314,7 @@ void Machine::sync() {
 
 void Machine::on_block(std::uint64_t address, std::uint32_t size) {
     if ((stop_requested_ || cycles_ >= budget_) && !block_interrupt_shadow()) {
-        uc_emu_stop(uc_);
+        uc_emu_stop(running());
         return;
     }
     last_block_ = std::uint32_t(address);
@@ -288,7 +330,7 @@ bool Machine::block_interrupt_shadow() const {
         return false;
     std::uint8_t tail[4]{};
     const unsigned count = std::min<std::uint32_t>(4, last_size_);
-    if (uc_mem_read(uc_, last_block_ + last_size_ - count, tail + 4 - count, count) != UC_ERR_OK)
+    if (uc_mem_read(running(), last_block_ + last_size_ - count, tail + 4 - count, count) != UC_ERR_OK)
         return false;
     return tail[3] == 0x17 || (tail[2] == 0x8e && (tail[3] & 0xf8) == 0xd0) ||
            (tail[1] == 0x8e && (tail[2] & 0xf8) == 0x50) || (tail[0] == 0x8e && tail[1] == 0x16) ||
@@ -303,8 +345,12 @@ void Machine::poll_interrupts() {
         // One byte per millisecond, about what a keyboard sends.
         keyboard_next_ = clock_ + Pit::frequency / 1000;
     }
-    if (!(reg(UC_X86_REG_FLAGS) & flag_interrupt))
+    if (!((in_protected() ? wide_reg(UC_X86_REG_EFLAGS) : reg(UC_X86_REG_FLAGS)) & flag_interrupt))
         return;
+    auto deliver = [this](unsigned vector) {
+        if (!protected_irq(vector))
+            this->deliver(vector);
+    };
     if (pit_.pending() && !(pic_mask_ & 1) && !(pic_service_ & 1)) {
         pit_.acknowledge();
         pic_service_ |= 1;
@@ -329,14 +375,19 @@ void Machine::run_until(std::uint64_t target_us) {
         ticks = std::max<std::uint64_t>(ticks, 1);
         budget_ = std::max<std::uint64_t>(1, (ticks * rate + Pit::frequency - 1) / Pit::frequency);
         stop_requested_ = idle_ = false;
-        const auto status =
-            uc_emu_start(uc_, linear(reg(UC_X86_REG_CS), reg(UC_X86_REG_IP)), 0xffffffff, 0, 0);
+        const bool wide = in_protected();
+        const std::uint32_t begin = wide ? wide_reg(UC_X86_REG_EIP)
+                                         : linear(reg(UC_X86_REG_CS), reg(UC_X86_REG_IP));
+        const auto status = uc_emu_start(running(), begin, 0xffffffff, 0, 0);
         if (!failure_.empty())
             throw std::runtime_error(failure_ + " at " + describe_cpu());
         if (status != UC_ERR_OK) {
             std::string bytes;
-            for (auto byte : read(linear(reg(UC_X86_REG_CS), reg(UC_X86_REG_IP)), 16))
-                bytes += " " + hex(byte, 2);
+            const auto at = in_protected() ? segment_base(registers(true).cs) + registers(true).eip
+                                           : linear(reg(UC_X86_REG_CS), reg(UC_X86_REG_IP));
+            for (unsigned i = 0; i < 16; ++i)
+                if (std::uint8_t byte = 0; !uc_mem_read(running(), at + i, &byte, 1))
+                    bytes += " " + hex(byte, 2);
             throw std::runtime_error(std::string("guest stopped: ") + uc_strerror(status) + " at " +
                                      describe_cpu() + " code" + bytes);
         }
@@ -372,6 +423,13 @@ void Machine::on_interrupt(unsigned number) {
     // raises INT 1Ch, which belongs to the guest if it hooked that.
     if (reg(UC_X86_REG_CS) == rom && reg(UC_X86_REG_IP) == stubs + number * stub_size + 2)
         host_service(number);
+    else if (real_trap(number))
+        return;
+    // Of the interrupts that DOS and the BIOS raise, a program in protected mode
+    // gets the ones that are meant for programs.
+    else if ((number == 0x1c || number == 0x23 || number == 0x24) && dpmi_ && dpmi_->client &&
+             dpmi_->hooked[number])
+        protected_irq(number);
     else
         deliver(number);
 }
@@ -460,10 +518,7 @@ void Machine::host_service(unsigned number) {
         uc_emu_stop(uc_);
         break;
     case 0x2f:
-        if (reg(UC_X86_REG_AX) == 0x1680) {
-            idle_ = stop_requested_ = true;
-            uc_emu_stop(uc_);
-        }
+        int2f();
         break;
     case 0x33:
         int33();
@@ -595,7 +650,8 @@ void Machine::key(std::uint16_t code, bool down) {
 void Machine::move_mouse(double x, double y) {
     const int nx = std::clamp(int(x * 640), mouse_.min_x, mouse_.max_x);
     const int rows = vga_.text_mode() ? 200 : vga_.height();
-    const int ny = std::clamp(int(y * rows), mouse_.min_y, mouse_.max_y);
+    // The third game asks for the mouse in text mode and never sets a range.
+    const int ny = std::clamp(int(y * rows), mouse_.min_y, vga_.svga() ? rows - 1 : mouse_.max_y);
     mouse_.motion_x += nx - mouse_.x;
     mouse_.motion_y += ny - mouse_.y;
     mouse_.x = nx;

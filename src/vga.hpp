@@ -4,6 +4,8 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -16,6 +18,26 @@ class Vga {
   public:
     Vga();
     void set_mode(std::uint8_t mode, bool clear = true);
+
+    // VESA modes with 256 colors. Their memory is linear; a 64K bank of it
+    // shows at A0000, and all of it in the linear frame buffer.
+    struct SvgaMode {
+        std::uint16_t number, width, height;
+    };
+    static const std::vector<SvgaMode> &svga_modes();
+    static constexpr std::size_t svga_memory_size = 4 << 20;
+    static constexpr std::uint8_t svga_number = 0x6a; // what mode() is then
+    bool set_svga_mode(std::uint16_t number, bool clear = true);
+    bool svga() const { return svga_.number != 0; }
+    struct SvgaState {
+        std::uint16_t number = 0;
+        unsigned width = 0, height = 0, pitch = 0, start = 0; // in bytes
+        unsigned bank = 0;
+        unsigned dac_bits = 6;
+    };
+    SvgaState &svga_state() { return svga_; }
+    std::span<std::uint8_t> svga_memory() { return {vram_.get(), svga_memory_size}; }
+
     static bool supported(std::uint8_t mode);
     std::uint8_t mode() const { return mode_; }
     bool text_mode() const { return mode_ <= 3 || mode_ == 7; }
@@ -72,6 +94,12 @@ class Vga {
     std::uint32_t rgb(unsigned index) const;
     bool chain4() const { return seq_[4] & 8; }
     std::uint8_t mode_ = 3;
+    SvgaState svga_;
+    // On a page boundary, so that the linear frame buffer can map it.
+    struct Free {
+        void operator()(std::uint8_t *memory) const { std::free(memory); }
+    };
+    std::unique_ptr<std::uint8_t[], Free> vram_;
     std::array<std::array<std::uint8_t, 65536>, 4> planes_{};
     // A layer for each byte in mode 13h. In planar modes the bits of a pixel are in
     // four bytes of one address, so there it is a plane of bits for each layer
