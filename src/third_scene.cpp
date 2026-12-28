@@ -782,7 +782,10 @@ struct Capture::Impl {
                     const double distance = length(at);
                     if (!o.general || distance > object_range)
                         continue;
-                    if (const Model *model = assets->object(o.type, o.variant))
+                    if (o.box)
+                        painter.mesh(build_box(*o.box), upright(at, o.heading),
+                                     Assets::thing_texture, list);
+                    else if (const Model *model = assets->object(o.type, o.variant))
                         painter.mesh(assets->models.decode(*model,
                                                            level_for(*model, distance, zoom), pose,
                                                            &problems),

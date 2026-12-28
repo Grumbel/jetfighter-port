@@ -112,8 +112,16 @@ struct Subject {
                 triangles += t->triangles.size();
                 for (const Tile::Object &o : t->objects) {
                     const Vec3 at = corner + Vec3{o.x * cosine, o.y, o.z};
+                    if (length(at) > 60000)
+                        continue;
+                    if (o.box) {
+                        const Mesh m = build_box(*o.box);
+                        painter.mesh(m, upright(at, o.heading), Assets::thing_texture, list);
+                        triangles += m.triangles.size();
+                        continue;
+                    }
                     const Model *m = o.general ? assets.object(o.type, o.variant) : nullptr;
-                    if (!m || length(at) > 60000)
+                    if (!m)
                         continue;
                     unsigned l = 0;
                     while (l + 1 < m->levels.size() && m->levels[l].distance < length(at))

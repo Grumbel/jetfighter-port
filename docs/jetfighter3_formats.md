@@ -184,4 +184,8 @@ Objects follow each other; a length of −1 ends them.
 | +14, +16, +18 | x, z and height in units, from the corner of the cell |
 | +1A | heading, 7080h for a full circle |
 
-Type 42h, 292 bytes long, has a box in place of a model.
+Type 42h, 292 bytes long, has a procedural building box in place of a model: half-depth,
+half-width and height are at +26, +28 and +2A (1/16 unit, matching template `270604h` in
+`JF3X.EXE`), and +0A indexes the 11 facade styles at `C26B8h` (textures 14–24 in
+`JF3X13.DAT`). `build_box` constructs its four textured walls, flat gray roof (color 32)
+and four corner warning lamps (color D3h).

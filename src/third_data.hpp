@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -132,10 +133,17 @@ struct Tile {
         int type = 0, variant = 0;
         std::uint16_t heading = 0; // by full_circle
         bool general = false;      // type is in the simulator's table of objects
+        struct Box {               // type 0x42 procedural building
+            float half_x = 0, half_z = 0, height = 0;
+            std::uint8_t style = 0; // index into JF3X.EXE's facade table (0..10)
+        };
+        std::optional<Box> box;
     };
     std::vector<Triangle> triangles; // texture numbers are those of JF3X12A.DAT
     std::vector<Object> objects;
 };
+// Builds the 4-wall + roof mesh (and corner roof lights) for a type 0x42 box.
+Mesh build_box(const Tile::Object::Box &box);
 // ids is JF3X01A.DAT. textures says how large each is; one that it lacks has 128
 // pixels on a side.
 Tile read_tile(std::span<const std::uint8_t> file, std::span<const std::uint8_t> ids,

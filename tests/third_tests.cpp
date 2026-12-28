@@ -228,6 +228,14 @@ void terrain() {
         refused = true;
     }
     CHECK(refused);
+
+    // Type 0x42 procedural building box.
+    const Mesh box = build_box({50, 40, 100, 0});
+    CHECK(box.triangles.size() == 10 && box.lamps.size() == 4);
+    CHECK(box.triangles[0].kind == Triangle::textured && box.triangles[0].texture == 14);
+    CHECK(box.triangles[0].dark == 0xf0 && box.triangles[0].lit == 0);
+    CHECK(box.triangles[8].kind == Triangle::flat && box.triangles[8].color == 32);
+    CHECK(box.lamps[0].color == 0xd3);
 }
 int run() {
     paths();

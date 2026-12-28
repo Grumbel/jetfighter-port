@@ -620,10 +620,88 @@ Tile read_tile(std::span<const std::uint8_t> data, std::span<const std::uint8_t>
             object.z = south + file.s16(o + 22);
             object.y = file.s16(o + 24);
             object.heading = file.u16(o + 26);
+            if (object.type == 0x42 && file.u16(o) >= 0x2c) {
+                const int h = file.s16(o + 0x26), hz = file.s16(o + 0x28),
+                          hx = file.s16(o + 0x2a);
+                if (h > 0 && hz > 0 && hx > 0) {
+                    const unsigned style = file.u16(o + 0x0a);
+                    object.box = Tile::Object::Box{
+                        float(hz / 16.0), float(hx / 16.0), float(h / 16.0),
+                        std::uint8_t(style < 11 ? style : 0)};
+                }
+            }
             tile.objects.push_back(object);
         }
     }
     return tile;
+}
+
+Mesh build_box(const Tile::Object::Box &box) {
+    // Table at 0xC26B8 in JF3X.EXE (11 facade styles, textures 14..24 in JF3X13.DAT).
+    struct Facade {
+        std::uint16_t texture;
+        int h_step, w_step, v_step, u_step, u0, v0, u_mid;
+    };
+    static constexpr std::array<Facade, 11> facades{{
+        {14, 576, 280, 8, 8, 1, 8, 64},
+        {15, 576, 280, 10, 10, 1, 21, 64},
+        {16, 576, 280, 8, 6, 1, 33, 64},
+        {17, 576, 280, 8, 8, 1, 8, 64},
+        {18, 576, 280, 15, 8, 1, 9, 64},
+        {19, 576, 280, 8, 6, 1, 6, 64},
+        {20, 576, 280, 8, 8, 1, 8, 64},
+        {21, 576, 280, 10, 5, 1, 18, 64},
+        {22, 576, 280, 8, 8, 1, 8, 64},
+        {23, 576, 280, 8, 8, 1, 8, 64},
+        {24, 576, 280, 8, 8, 1, 8, 64},
+    }};
+    const Facade &f = facades[box.style < facades.size() ? box.style : 0];
+    const float hx = box.half_x, hz = box.half_z, h = box.height;
+    const int raw_h = int(h * 16.0f + 0.5f), raw_x = int(hx * 16.0f + 0.5f),
+              raw_z = int(hz * 16.0f + 0.5f);
+    const float v_bot = float((raw_h / f.h_step) * f.v_step + f.v0);
+    const float mid = float(f.u_mid / 2);
+    const float ux = float((raw_x / (2 * f.w_step)) * f.u_step + f.u0);
+    const float uz = float((raw_z / (2 * f.w_step)) * f.u_step + f.u0);
+
+    Mesh mesh;
+    mesh.radius = std::sqrt(hx * hx + hz * hz + h * h);
+    const auto quad = [&](const std::array<Vec3, 4> &p, const Vec3 &n,
+                          const std::array<std::array<float, 2>, 4> &uv, bool textured) {
+        Triangle t;
+        t.kind = textured ? Triangle::textured : Triangle::flat;
+        t.light = textured ? Triangle::one : Triangle::none;
+        t.texture = textured ? f.texture : 0;
+        t.color = textured ? 36 : 32;
+        t.dark = textured ? 0xf0 : 0;
+        t.lit = 0;
+        std::array<Corner, 4> c{};
+        for (std::size_t i = 0; i < 4; ++i) {
+            c[i] = {float(p[i].x), float(p[i].y), float(p[i].z),
+                    float(n.x),   float(n.y),   float(n.z),
+                    uv[i][0],     uv[i][1]};
+        }
+        t.corners = {c[0], c[1], c[2]};
+        mesh.triangles.push_back(t);
+        t.corners = {c[0], c[2], c[3]};
+        mesh.triangles.push_back(t);
+    };
+    // Four textured walls (matching template 0x270604 in JF3X.EXE).
+    quad({{{hx, 0, -hz}, {-hx, 0, -hz}, {-hx, h, -hz}, {hx, h, -hz}}}, {0, 0, -1},
+         {{{mid - ux, v_bot}, {mid + ux, v_bot}, {mid + ux, 0}, {mid - ux, 0}}}, true);
+    quad({{{hx, 0, hz}, {hx, 0, -hz}, {hx, h, -hz}, {hx, h, hz}}}, {1, 0, 0},
+         {{{mid - uz, v_bot}, {mid + uz, v_bot}, {mid + uz, 0}, {mid - uz, 0}}}, true);
+    quad({{{-hx, 0, hz}, {hx, 0, hz}, {hx, h, hz}, {-hx, h, hz}}}, {0, 0, 1},
+         {{{mid + ux, v_bot}, {mid - ux, v_bot}, {mid - ux, 0}, {mid + ux, 0}}}, true);
+    quad({{{-hx, 0, -hz}, {-hx, 0, hz}, {-hx, h, hz}, {-hx, h, -hz}}}, {-1, 0, 0},
+         {{{mid + uz, v_bot}, {mid - uz, v_bot}, {mid - uz, 0}, {mid + uz, 0}}}, true);
+    // Flat gray roof (color 32).
+    quad({{{-hx, h, -hz}, {-hx, h, hz}, {hx, h, hz}, {hx, h, -hz}}}, {0, 1, 0}, {}, false);
+    // Four red warning lamps on the roof corners (0x4c instruction at 0x270604+0x46e).
+    for (const Vec3 &corner :
+         {Vec3{-hx, h, -hz}, Vec3{-hx, h, hz}, Vec3{hx, h, hz}, Vec3{hx, h, -hz}})
+        mesh.lamps.push_back({corner, 0, 0xd3});
+    return mesh;
 }
 
 } // namespace jf2::third
