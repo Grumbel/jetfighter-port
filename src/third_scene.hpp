@@ -35,10 +35,13 @@ struct Picture {
     double time = 0; // when it was complete, in seconds of the machine
     Air air;
     Palette palette;
+    Overlay overlay; // native lens flare, HUD, target markers, and status text
     std::shared_ptr<const Assets> assets; // for the textures
     // Those that the simulator changes: it draws the instruments into the texture
     // of the cockpit. As long as one stays the same, so does its pointer.
     std::map<std::uint32_t, std::shared_ptr<const TextureImage>> live;
+    // Native vector/text overlays drawn on top of live cockpit textures (MFDs).
+    std::map<std::uint32_t, std::shared_ptr<const Overlay>> live_overlays;
     // Pixels of the original's picture that belong to the world have this color,
     // which nothing else uses.
     static constexpr std::uint8_t world_color = 0x0b;

@@ -106,12 +106,90 @@ void main() {
     COLOR = vec4(color * u_kept + u_added, 1.0);
 }
 )";
+const char *overlay_vertex_source = R"(#version 330 core
+layout(location = 0) in vec2 a_position;
+layout(location = 1) in vec4 a_color;
+uniform mat4 u_place;
+out vec4 v_color;
+void main() {
+    gl_Position = u_place * vec4(a_position, 0.0, 1.0);
+    v_color = a_color;
+}
+)";
+const char *overlay_fragment_source = R"(#version 330 core
+in vec4 v_color;
+out vec4 COLOR;
+void main() {
+    COLOR = v_color;
+}
+)";
+const char *stroke_vertex_source = R"(#version 330 core
+layout(location = 0) in vec2 a_position;
+layout(location = 1) in vec2 a_local;
+layout(location = 2) in vec2 a_params;
+layout(location = 3) in vec4 a_color;
+uniform mat4 u_place;
+out vec2 v_local;
+out vec2 v_params;
+out vec4 v_color;
+void main() {
+    gl_Position = u_place * vec4(a_position, 0.0, 1.0);
+    v_local = a_local;
+    v_params = a_params;
+    v_color = a_color;
+}
+)";
+const char *stroke_fragment_source = R"(#version 330 core
+in vec2 v_local;
+in vec2 v_params;
+in vec4 v_color;
+out vec4 COLOR;
+void main() {
+    float dx = max(abs(v_local.x) - v_params.x, 0.0);
+    float d = length(vec2(dx, v_local.y));
+    float aa = max(fwidth(d), 0.65);
+    float cov = clamp((v_params.y - d) / aa + 0.5, 0.0, 1.0);
+    if (cov <= 0.0)
+        discard;
+    COLOR = vec4(v_color.rgb, v_color.a * cov);
+}
+)";
+const char *blit_vertex_source = R"(#version 330 core
+layout(location = 0) in vec2 a_position;
+out vec2 v_texel;
+void main() {
+    v_texel = a_position * 0.5 + 0.5;
+    gl_Position = vec4(a_position, 0.0, 1.0);
+}
+)";
+const char *blit_fragment_source = R"(#version 330 core
+in vec2 v_texel;
+uniform sampler2D u_texture;
+out vec4 COLOR;
+void main() {
+    COLOR = texture(u_texture, v_texel);
+}
+)";
 constexpr float max_anisotropy = 8;
 } // namespace
 
 struct TexturedView::Impl {
     GlFunctions gl;
-    unsigned program = 0, sky_program = 0, array = 0, buffer = 0, corners = 0;
+    unsigned program = 0, sky_program = 0, overlay_program = 0, stroke_program = 0,
+             blit_program = 0, array = 0, buffer = 0, corners = 0, overlay_buffer = 0,
+             stroke_buffer = 0, fbo = 0, base_texture = 0;
+    struct OverlayVertex {
+        float x, y;
+        std::uint8_t r, g, b, a;
+    };
+    struct StrokeVertex {
+        float x, y;
+        float u, v;
+        float half_len, half_w;
+        std::uint8_t r, g, b, a;
+    };
+    std::vector<OverlayVertex> overlay_vertices;
+    std::vector<StrokeVertex> stroke_vertices;
     Source source;
     struct Uploaded {
         unsigned name = 0;
@@ -137,19 +215,33 @@ struct TexturedView::Impl {
     explicit Impl(GlLoader loader) : gl(loader, false) {
         program = link(vertex_source, fragment_source);
         sky_program = link(sky_vertex_source, sky_fragment_source);
+        overlay_program = link(overlay_vertex_source, overlay_fragment_source);
+        stroke_program = link(stroke_vertex_source, stroke_fragment_source);
+        blit_program = link(blit_vertex_source, blit_fragment_source);
         gl.GenVertexArrays(1, &array);
         gl.BindVertexArray(array);
         gl.GenBuffers(1, &buffer);
         gl.GenBuffers(1, &corners);
+        gl.GenBuffers(1, &overlay_buffer);
+        gl.GenBuffers(1, &stroke_buffer);
+        gl.GenFramebuffers(1, &fbo);
+        gl.GenTextures(1, &base_texture);
         gl.Enable(GL_PROGRAM_POINT_SIZE);
     }
     ~Impl() {
         forget();
         for (const Piece &piece : pieces)
             gl.DeleteBuffers(1, &piece.buffer);
+        gl.DeleteTextures(1, &base_texture);
+        gl.DeleteFramebuffers(1, &fbo);
+        gl.DeleteBuffers(1, &stroke_buffer);
+        gl.DeleteBuffers(1, &overlay_buffer);
         gl.DeleteBuffers(1, &buffer);
         gl.DeleteBuffers(1, &corners);
         gl.DeleteVertexArrays(1, &array);
+        gl.DeleteProgram(blit_program);
+        gl.DeleteProgram(stroke_program);
+        gl.DeleteProgram(overlay_program);
         gl.DeleteProgram(program);
         gl.DeleteProgram(sky_program);
     }
@@ -270,6 +362,67 @@ void TexturedView::textures(Source source) {
 
 void TexturedView::replace(std::uint32_t texture, const TextureImage &image) {
     impl_->load(texture, image);
+}
+
+void TexturedView::composite(std::uint32_t number, const TextureImage &base, const Overlay &overlay,
+                             int scale) {
+    if (base.size <= 0 || scale < 1) {
+        replace(number, base);
+        return;
+    }
+    Impl &s = *impl_;
+    GlFunctions &gl = s.gl;
+    const int target_size = std::min(base.size * scale, 2048);
+    Impl::Uploaded &dst = s.textures[number];
+    if (!dst.name)
+        gl.GenTextures(1, &dst.name);
+    dst.size = base.size; // UV coordinates in the model stay in base texels
+    gl.BindTexture(GL_TEXTURE_2D, dst.name);
+    gl.TexImage2D(GL_TEXTURE_2D, 0, int(GL_RGBA), target_size, target_size, 0, GL_RGBA,
+                  GL_UNSIGNED_BYTE, nullptr);
+    const int wrap = int(base.repeats ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, int(GL_LINEAR_MIPMAP_LINEAR));
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, int(GL_LINEAR));
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, int(max_anisotropy));
+
+    gl.ActiveTexture(GL_TEXTURE0);
+    gl.BindTexture(GL_TEXTURE_2D, s.base_texture);
+    gl.TexImage2D(GL_TEXTURE_2D, 0, int(GL_RGBA), base.size, base.size, 0, GL_RGBA,
+                  GL_UNSIGNED_BYTE, base.pixels.data());
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, int(GL_CLAMP_TO_EDGE));
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, int(GL_CLAMP_TO_EDGE));
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, int(GL_NEAREST));
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, int(GL_NEAREST));
+
+    gl.BindFramebuffer(GL_FRAMEBUFFER, s.fbo);
+    gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst.name, 0);
+    gl.Viewport(0, 0, target_size, target_size);
+    gl.Disable(GL_SCISSOR_TEST);
+    gl.Disable(GL_DEPTH_TEST);
+    gl.Disable(GL_CULL_FACE);
+    gl.Disable(GL_BLEND);
+    gl.UseProgram(s.blit_program);
+    gl.Uniform1i(gl.GetUniformLocation(s.blit_program, "u_texture"), 0);
+    gl.BindVertexArray(s.array);
+    static constexpr float square[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    gl.BindBuffer(GL_ARRAY_BUFFER, s.corners);
+    gl.BufferData(GL_ARRAY_BUFFER, sizeof square, square, GL_STREAM_DRAW);
+    gl.EnableVertexAttribArray(0);
+    gl.VertexAttribPointer(0, 2, GL_FLOAT, false, 0, nullptr);
+    gl.DisableVertexAttribArray(1);
+    gl.DisableVertexAttribArray(2);
+    gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    // Flip Y so overlay row 0 aligns with base pixel row 0 (texture v = 0).
+    static constexpr Mat4 flip_y{1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    draw_overlay(0, 0, target_size, target_size, overlay, false, true, flip_y, 0.38f);
+
+    gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    gl.BindTexture(GL_TEXTURE_2D, dst.name);
+    gl.GenerateMipmap(GL_TEXTURE_2D);
+    gl.GetError();
 }
 
 void TexturedView::upload(const TexturedList &list, const Pieces &pieces) {
@@ -420,6 +573,143 @@ void TexturedView::draw(int x, int y, int width, int height, const Mat4 &project
     gl.PolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     gl.Disable(GL_CULL_FACE);
     gl.Disable(GL_DEPTH_TEST);
+}
+
+void TexturedView::draw_overlay(int x, int y, int width, int height, const Overlay &overlay,
+                                bool flares, bool hud, const Mat4 &place, float min_half_px) {
+    if (overlay.width <= 0 || overlay.height <= 0 || width <= 0 || height <= 0)
+        return;
+    const bool has_flares = flares && !overlay.polygons.empty();
+    const bool has_hud =
+        hud && (!overlay.rects.empty() || !overlay.shapes.empty() || !overlay.lines.empty());
+    if (!has_flares && !has_hud)
+        return;
+    Impl &s = *impl_;
+    GlFunctions &gl = s.gl;
+    const float sx = 2.0f / float(overlay.width), sy = 2.0f / float(overlay.height);
+    const auto ndc_x = [&](float px) { return px * sx - 1.0f; };
+    const auto ndc_y = [&](float py) { return 1.0f - py * sy; };
+    const auto push = [&](float px, float py, const std::array<std::uint8_t, 4> &c) {
+        s.overlay_vertices.push_back({ndc_x(px), ndc_y(py), c[0], c[1], c[2], c[3]});
+    };
+    const auto push_polygons = [&](const std::vector<Overlay::Polygon> &polys) {
+        for (const Overlay::Polygon &poly : polys) {
+            if (poly.corners.size() < 3)
+                continue;
+            for (std::size_t i = 2; i < poly.corners.size(); ++i) {
+                push(poly.corners[0][0], poly.corners[0][1], poly.color);
+                push(poly.corners[i - 1][0], poly.corners[i - 1][1], poly.color);
+                push(poly.corners[i][0], poly.corners[i][1], poly.color);
+            }
+        }
+    };
+    s.overlay_vertices.clear();
+    s.stroke_vertices.clear();
+    if (has_flares)
+        push_polygons(overlay.polygons);
+    if (has_hud) {
+        push_polygons(overlay.shapes);
+        for (const Overlay::Rect &r : overlay.rects) {
+            const float x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
+            push(x0, y0, r.color);
+            push(x1, y0, r.color);
+            push(x1, y1, r.color);
+            push(x0, y0, r.color);
+            push(x1, y1, r.color);
+            push(x0, y1, r.color);
+        }
+        // Compute vector strokes in square output-pixel space (width x height)
+        // with analytical capsule-SDF anti-aliasing so diagonal lines, rings,
+        // ticks, and stroke-font glyphs have uniform crisp thickness at any
+        // resolution or aspect ratio.
+        const float px_x = float(width) / float(overlay.width);
+        const float px_y = float(height) / float(overlay.height);
+        const float base_half_px =
+            min_half_px > 0.0f
+                ? std::max(min_half_px * px_y, 0.85f)
+                : std::clamp(float(height) / 900.0f, 0.70f, 1.65f);
+        const float feather = 1.0f;
+        const auto push_stroke = [&](float px, float py, float u, float v, float half_len,
+                                     float half_w, const std::array<std::uint8_t, 4> &c) {
+            s.stroke_vertices.push_back({px * (2.0f / float(width)) - 1.0f,
+                                         1.0f - py * (2.0f / float(height)), u, v, half_len,
+                                         half_w, c[0], c[1], c[2], c[3]});
+        };
+        for (const Overlay::Line &line : overlay.lines) {
+            const float x0 = line.x0 * px_x, y0 = line.y0 * px_y;
+            const float x1 = line.x1 * px_x, y1 = line.y1 * px_y;
+            const float dx = x1 - x0, dy = y1 - y0;
+            const float len = std::hypot(dx, dy);
+            const float half_len = len * 0.5f;
+            const float half_w = std::max(base_half_px * line.weight, 0.55f);
+            const float pad = half_w + feather;
+            const float tx = len > 1e-4f ? dx / len : 1.0f;
+            const float ty = len > 1e-4f ? dy / len : 0.0f;
+            const float nx = -ty, ny = tx;
+            const float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
+            const float u_ext = half_len + pad;
+            const float ax = mx - tx * u_ext, ay = my - ty * u_ext;
+            const float bx = mx + tx * u_ext, by = my + ty * u_ext;
+            push_stroke(ax - nx * pad, ay - ny * pad, -u_ext, -pad, half_len, half_w, line.color);
+            push_stroke(ax + nx * pad, ay + ny * pad, -u_ext, pad, half_len, half_w, line.color);
+            push_stroke(bx + nx * pad, by + ny * pad, u_ext, pad, half_len, half_w, line.color);
+            push_stroke(ax - nx * pad, ay - ny * pad, -u_ext, -pad, half_len, half_w, line.color);
+            push_stroke(bx + nx * pad, by + ny * pad, u_ext, pad, half_len, half_w, line.color);
+            push_stroke(bx - nx * pad, by - ny * pad, u_ext, -pad, half_len, half_w, line.color);
+        }
+    }
+    if (s.overlay_vertices.empty() && s.stroke_vertices.empty())
+        return;
+    gl.Viewport(x, y, width, height);
+    gl.Enable(GL_SCISSOR_TEST);
+    gl.Scissor(x, y, width, height);
+    gl.Disable(GL_DEPTH_TEST);
+    gl.Disable(GL_CULL_FACE);
+    gl.Enable(GL_BLEND);
+    gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    gl.BindVertexArray(s.array);
+    if (!s.overlay_vertices.empty()) {
+        gl.UseProgram(s.overlay_program);
+        gl.UniformMatrix4fv(gl.GetUniformLocation(s.overlay_program, "u_place"), 1, 0,
+                            place.data());
+        gl.BindBuffer(GL_ARRAY_BUFFER, s.overlay_buffer);
+        gl.BufferData(GL_ARRAY_BUFFER,
+                      std::ptrdiff_t(s.overlay_vertices.size() * sizeof(Impl::OverlayVertex)),
+                      s.overlay_vertices.data(), GL_STREAM_DRAW);
+        gl.EnableVertexAttribArray(0);
+        gl.VertexAttribPointer(0, 2, GL_FLOAT, false, sizeof(Impl::OverlayVertex),
+                               reinterpret_cast<const void *>(offsetof(Impl::OverlayVertex, x)));
+        gl.EnableVertexAttribArray(1);
+        gl.VertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, true, sizeof(Impl::OverlayVertex),
+                               reinterpret_cast<const void *>(offsetof(Impl::OverlayVertex, r)));
+        gl.DisableVertexAttribArray(2);
+        gl.DisableVertexAttribArray(3);
+        gl.DrawArrays(GL_TRIANGLES, 0, int(s.overlay_vertices.size()));
+    }
+    if (!s.stroke_vertices.empty()) {
+        gl.UseProgram(s.stroke_program);
+        gl.UniformMatrix4fv(gl.GetUniformLocation(s.stroke_program, "u_place"), 1, 0, place.data());
+        gl.BindBuffer(GL_ARRAY_BUFFER, s.stroke_buffer);
+        gl.BufferData(GL_ARRAY_BUFFER,
+                      std::ptrdiff_t(s.stroke_vertices.size() * sizeof(Impl::StrokeVertex)),
+                      s.stroke_vertices.data(), GL_STREAM_DRAW);
+        gl.EnableVertexAttribArray(0);
+        gl.VertexAttribPointer(0, 2, GL_FLOAT, false, sizeof(Impl::StrokeVertex),
+                               reinterpret_cast<const void *>(offsetof(Impl::StrokeVertex, x)));
+        gl.EnableVertexAttribArray(1);
+        gl.VertexAttribPointer(1, 2, GL_FLOAT, false, sizeof(Impl::StrokeVertex),
+                               reinterpret_cast<const void *>(offsetof(Impl::StrokeVertex, u)));
+        gl.EnableVertexAttribArray(2);
+        gl.VertexAttribPointer(
+            2, 2, GL_FLOAT, false, sizeof(Impl::StrokeVertex),
+            reinterpret_cast<const void *>(offsetof(Impl::StrokeVertex, half_len)));
+        gl.EnableVertexAttribArray(3);
+        gl.VertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, true, sizeof(Impl::StrokeVertex),
+                               reinterpret_cast<const void *>(offsetof(Impl::StrokeVertex, r)));
+        gl.DrawArrays(GL_TRIANGLES, 0, int(s.stroke_vertices.size()));
+        gl.DisableVertexAttribArray(3);
+    }
+    gl.Disable(GL_BLEND);
 }
 
 } // namespace jf2

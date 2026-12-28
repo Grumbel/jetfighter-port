@@ -117,6 +117,7 @@ struct GlPresenter::Impl {
     std::optional<third::Palette> texture_palette;
     std::shared_ptr<const third::Picture> uploaded;
     std::map<std::uint32_t, std::shared_ptr<const TextureImage>> live; // the same
+    std::map<std::uint32_t, std::shared_ptr<const Overlay>> live_overlays;
     GlLoader loader;
     std::unique_ptr<VrHeadset> headset;
     std::atomic<bool> in_flight = false; // what was shown last
@@ -170,16 +171,27 @@ struct GlPresenter::Impl {
             if (texture_palette != picture->palette) {
                 texture_palette = picture->palette;
                 live.clear();
+                live_overlays.clear();
                 textured->textures(
                     [assets = picture->assets, palette = picture->palette](std::uint32_t texture) {
                         return assets->image(texture, palette);
                     });
             }
-            for (const auto &[number, image] : picture->live)
-                if (auto &shown = live[number]; shown != image) {
-                    textured->replace(number, *image);
+            for (const auto &[number, image] : picture->live) {
+                const auto ov_it = picture->live_overlays.find(number);
+                const std::shared_ptr<const Overlay> ov =
+                    ov_it != picture->live_overlays.end() ? ov_it->second : nullptr;
+                auto &shown = live[number];
+                auto &shown_ov = live_overlays[number];
+                if (shown != image || shown_ov != ov) {
+                    if (ov)
+                        textured->composite(number, *image, *ov, 4);
+                    else
+                        textured->replace(number, *image);
                     shown = image;
+                    shown_ov = ov;
                 }
+            }
             TexturedView::Pieces pieces;
             for (const third::Picture::Piece &piece : picture->pieces)
                 pieces.push_back(piece.list);
@@ -272,10 +284,15 @@ struct GlPresenter::Impl {
             if (scene->third) {
                 const double tan_line = 2 * scene->tan_up / scene->rows, above = scene->tan_up,
                              below = above - picture_rows * tan_line;
-                picture(image, display, columns, rows,
-                        multiply(lens, look_along({}, eye.forward, eye.up)),
-                        rectangle({0, (above + below) / 2, 1}, {-scene->tan_side, 0, 0},
-                                  {0, (above - below) / 2, 0}));
+                const Mat4 infinity = multiply(lens, look_along({}, eye.forward, eye.up));
+                const Mat4 quad = rectangle({0, (above + below) / 2, 1}, {-scene->tan_side, 0, 0},
+                                            {0, (above - below) / 2, 0});
+                const Mat4 hud_place = multiply(infinity, quad);
+                textured->draw_overlay(0, 0, eye.width, eye.height, scene->third->overlay, true,
+                                       false, hud_place);
+                picture(image, display, columns, rows, infinity, quad);
+                textured->draw_overlay(0, 0, eye.width, eye.height, scene->third->overlay, false,
+                                       true, hud_place);
                 headset->end_eye(i);
                 continue;
             }
@@ -475,9 +492,13 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
         const int left = eye * (width / eyes), full = width / eyes;
         Rectangle r = picture(full, height);
         r.x += left;
-        if (scene)
+        if (scene && scene->third)
+            textured->draw_overlay(r.x, r.y, r.width, r.height, scene->third->overlay, true, false);
+        if (scene && !scene->third)
             extend_panel(r, left, left + full, image, hole, frame.columns, frame.rows);
         view->draw_picture(r.x, r.y, r.width, r.height, image, hole, frame.columns, frame.rows);
+        if (scene && scene->third)
+            textured->draw_overlay(r.x, r.y, r.width, r.height, scene->third->overlay, false, true);
     }
 }
 

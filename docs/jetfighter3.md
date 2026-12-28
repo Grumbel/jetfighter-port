@@ -76,7 +76,8 @@ those of the program, which begins at linear 1000000h.
 | 37573 | trails |
 | 3C612 | the clouds |
 | 236E3 | what the world has put off: see-through surfaces and the shine on the edges of the head-up display's glass (6E4C4), dots (6CBA7) |
-| 236ED | the world is complete; lens flare (7446B), displays and texts follow |
+| 236ED | the world is complete; lens flare (7446B), radar MFD (290F2) and markers follow |
+| 22EB5 | cockpit HUD (18309); then outside HUD (23E7A) and radio/status texts (1D011, 1D4B4, 1D583) |
 
 All angles have 7080h units for a full circle. Places are 24.8 fixed point in the
 frame of the nearest cells. x is east, y up, z north, and x shrinks with the cosine
@@ -99,7 +100,18 @@ clouds, glass, shade; at 164E78 [color * 4 + value] the smoke of the engines.
 `src/third_scene.cpp` reads all that for the native view. It takes the world from
 the state in memory and the CD, not from the original's polygons, since a headset also
 looks where those are not. Only what is in the air comes from the primitives:
-those are called for things behind the eye as well.
+those are called for things behind the eye as well. For the lens flare (7446B), the
+cockpit and outside HUDs (18309, 23E7A) and the status texts (1D011, 1D4B4, 1D583), it
+intercepts their 2D drawing routines (3C1DE, 3C1E8, 3C1ED, 3C206, 3C21A, 3C274) plus
+pixel-plotted HUD sprites (192E7: velocity vector, heading triangles, waypoint chevrons)
+and reticles/arcs (1AE9A), drawing them natively with OpenGL (`TexturedView::draw_overlay`)
+and skipping their pixel writes in the software buffer. HUD and MFD text uses a crisp
+MIL-STD-1787 vector stroke font (`src/hud_font.hpp`) rendered together with lines and
+ticks via an analytical capsule-SDF anti-aliased stroke shader in true output-pixel space.
+For the cockpit's live MFD texture (23C4D), it captures
+its text, lines, pixels, fill clears (1E078) and radar circles (29769 as 64-segment
+rings), and composites them into a 4x supersampled (up to 2048x2048) mipmapped OpenGL
+texture (`TexturedView::composite`).
 
 ## Pace
 

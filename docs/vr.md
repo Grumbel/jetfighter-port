@@ -46,8 +46,8 @@ from the window:
   one could see the ground through the floor.
 * The parts of the pilot that are within 20 cm of the eyes are left out, as is the
   original's leaning of the head.
-* What the game writes on top, the head-up display first of all, is infinitely far away.
-  Its black border is left out.
+* The head-up display and status texts are drawn natively with OpenGL on a quad infinitely
+  far away; any remaining software overlay pixels omit the black border.
 
 Try it with `--vr-head 0,-35,0 --native-shot 23000:FILE` in a free flight.
 

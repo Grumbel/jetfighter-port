@@ -3,6 +3,7 @@
 
 // The decoders for JetFighter III's files, with small files made here.
 
+#include "hud_font.hpp"
 #include "third_data.hpp"
 #include "third_paint.hpp"
 #include <cmath>
@@ -237,11 +238,32 @@ void terrain() {
     CHECK(box.triangles[8].kind == Triangle::flat && box.triangles[8].color == 32);
     CHECK(box.lamps[0].color == 0xd3);
 }
+void hud_font() {
+    Overlay ov;
+    const std::array<std::uint8_t, 4> green{0, 255, 0, 255};
+    // Printable ASCII, lowercase normalization, and JF3 special HUD/MFD symbols.
+    for (const char ch : std::string_view("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.%\"#'^")) {
+        const std::size_t before = ov.lines.size();
+        CHECK(emit_hud_glyph(ov, ch, 10.0f, 20.0f, 6.0f, 9.0f, green));
+        CHECK(ov.lines.size() > before);
+    }
+    // Space succeeds with no strokes; control char falls back (returns false).
+    const std::size_t after_chars = ov.lines.size();
+    CHECK(emit_hud_glyph(ov, ' ', 10.0f, 20.0f, 6.0f, 9.0f, green));
+    CHECK(ov.lines.size() == after_chars);
+    CHECK(!emit_hud_glyph(ov, '\x01', 10.0f, 20.0f, 6.0f, 9.0f, green));
+    // All emitted stroke endpoints stay within the requested glyph cell.
+    for (const Overlay::Line &l : ov.lines) {
+        CHECK(l.x0 >= 9.9f && l.x0 <= 16.1f && l.x1 >= 9.9f && l.x1 <= 16.1f);
+        CHECK(l.y0 >= 19.9f && l.y0 <= 29.1f && l.y1 >= 19.9f && l.y1 <= 29.1f);
+    }
+}
 int run() {
     paths();
     textures();
     models();
     terrain();
+    hud_font();
     if (failures)
         std::printf("%d failures\n", failures);
     return failures ? 1 : 0;

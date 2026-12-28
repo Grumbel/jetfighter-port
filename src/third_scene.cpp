@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "third_scene.hpp"
+#include "hud_font.hpp"
 #include "jetfighter3.hpp"
 #include "machine.hpp"
 #include <algorithm>
@@ -22,6 +23,28 @@ constexpr std::uint32_t draw_world = 0x23631; // sky and ground are done
 // the head-up display's glass. Displays and texts follow.
 constexpr std::uint32_t world_done = 0x236ed;
 constexpr std::uint32_t frame_done = 0x23773; // the picture is complete
+// Lens flare (inside 234BF, right after world_done) and 2D HUD/status passes
+// (right after 234BF returns).
+constexpr std::uint32_t lens_flare = 0x7446b, lens_flare_end = 0x74513;
+constexpr std::uint32_t hud_begin = 0x22eb5, hud_end = 0x22eba;
+constexpr std::uint32_t outside_hud_begin = 0x22eda, outside_hud_end = 0x22ee4;
+constexpr std::uint32_t status_begin = 0x22f27, status_end = 0x22f31;
+constexpr std::uint32_t mfd_begin = 0x2352e, mfd_end = 0x23533;
+constexpr std::uint32_t mfd_fill_rect = 0x1e078;
+constexpr std::uint32_t mfd_circle = 0x29769, mfd_circle_ret = 0x299ad;
+constexpr std::uint32_t mfd_clip = 0x918a4; // left, top, right, bottom (4 dwords)
+// 2D overlay drawing routines and their return addresses.
+constexpr std::uint32_t hud_sprite = 0x192e7, hud_sprite_ret = 0x19317;
+constexpr std::uint32_t hud_circle = 0x1ae9a, hud_circle_ret = 0x1af74;
+constexpr std::uint32_t hud_circle_cx = 0x8803e, hud_circle_cy = 0x88040, hud_circle_steps = 0x8804a;
+constexpr std::uint32_t pixel_raw = 0x6cb76, pixel_raw_ret = 0x6cba0;
+// Hook pixel_off after its off_x/off_y additions and clip checks so AX/BX stay
+// updated for callers (e.g. heading lubber line, vertical alignment markers).
+constexpr std::uint32_t pixel_off = 0x6cad4, pixel_off_ok_ret = 0x6cb6f;
+constexpr std::uint32_t tick_2px = 0x6c9c7, tick_2px_ret = 0x6c9dc;
+constexpr std::uint32_t dot_2px = 0x6ca1a, dot_2px_ret = 0x6ca9f;
+constexpr std::uint32_t line_2d_a = 0x6e02f, line_2d = 0x6e03a, line_2d_ret = 0x6e09a;
+constexpr std::uint32_t draw_text = 0x6d30c, draw_text_ret = 0x6d3b6;
 
 // Its routines that draw with corners that are already seen from the eye.
 constexpr std::uint32_t draw_line = 0x3bba4, draw_dot = 0x3b744, draw_disc = 0x3b694;
@@ -65,6 +88,12 @@ constexpr std::uint32_t materials = 0x26f428, characters = 0x26f604, material_si
 constexpr std::uint32_t lamps = 0x950, lamp_size = 0x30, unstretch = 0xfaeac;
 constexpr std::uint32_t lamp_colors = 0x11d878, running_colors = 0x247f18, angles = 0x1ca890;
 constexpr std::uint32_t sky_textures_at = 0xfb054;
+constexpr std::uint32_t flare_count = 0x247d80, flare_corners = 0x247d82, flare_amount = 0x1b337c;
+constexpr std::uint32_t font_low = 0xfb3be, font_med = 0xfb6e0, font_hi = 0xfba02;
+constexpr std::uint32_t font_mode = 0x11e5b1, text_bg = 0x1c7d00, text_count = 0x26e803;
+constexpr std::uint32_t off_x = 0xb3250, off_y = 0xb3164;
+constexpr std::uint32_t line_color_add1 = 0x26e800, line_color_add2 = 0x26e801;
+constexpr std::uint32_t offscreen_flag = 0x26e7fc, defer_flag = 0x11e5ae;
 
 constexpr int fine_tiles = 1, coarse_tiles = 4; // to all sides of the one below
 constexpr std::uint8_t lining_color = 0x13;     // a dark gray
@@ -117,12 +146,26 @@ struct Capture::Impl {
     const Tile sea = open_sea();
     bool watching = false;
     bool drawing_world = false;
-    std::shared_ptr<Scene> building, complete;
+    bool in_flare = false;
+    bool in_hud = false;
+    bool in_mfd = false;
+    std::uint32_t mfd_texture = 0;
+    bool mfd_dirty = false;
+    Overlay mfd_overlay;
+    std::shared_ptr<const Overlay> mfd_snapshot;
+    std::shared_ptr<Scene> building, pending, complete;
+    Overlay flares, hud;
+    struct PixelDot {
+        int x, y;
+        std::array<std::uint8_t, 4> color;
+    };
+    std::vector<PixelDot> hud_dots;
     mutable bool visible = false;
     std::uint64_t number = 0;
     std::vector<std::string> problems;
     bool head_turns = false;
     Palette palette{};
+    Palette dac_palette{};
 
     // Something in the air that the simulator has just drawn.
     struct Mark {
@@ -187,6 +230,7 @@ struct Capture::Impl {
             for (unsigned k = 0; k < 3; ++k)
                 palette[i][k] = wide ? c[k] : std::uint8_t(c[k] << 2 | c[k] >> 4);
         }
+        dac_palette = palette;
         Palette clear;
         for (std::uint32_t i = 0; i < 256; ++i)
             for (std::uint32_t k = 0; k < 3; ++k) {
@@ -964,6 +1008,13 @@ struct Capture::Impl {
         sky_at_night(memory, raw, picture->list);
         in_the_air(raw, picture->list);
         live_textures(memory, raw, *picture);
+        if (mfd_texture && picture->live.contains(mfd_texture)) {
+            if (mfd_dirty || !mfd_snapshot) {
+                mfd_snapshot = std::make_shared<Overlay>(mfd_overlay);
+                mfd_dirty = false;
+            }
+            picture->live_overlays[mfd_texture] = mfd_snapshot;
+        }
         clouds(memory, raw, eye, *picture);
         scene->height = eye.y;
         picture->time = double(machine.precise_us()) / 1e6;
@@ -971,6 +1022,409 @@ struct Capture::Impl {
         building = std::move(scene);
     }
     static double picture_middle_of(const Vga &vga) { return picture_middle * vga.width() / 320.0; }
+
+    std::array<std::uint8_t, 4> dac_rgba(std::uint8_t index, std::uint8_t alpha = 255) const {
+        const auto c = machine.vga().dac(index);
+        const bool wide = machine.vga().svga() && machine.vga().svga_state().dac_bits == 8;
+        return {wide ? c[0] : std::uint8_t(c[0] << 2 | c[0] >> 4),
+                wide ? c[1] : std::uint8_t(c[1] << 2 | c[1] >> 4),
+                wide ? c[2] : std::uint8_t(c[2] << 2 | c[2] >> 4), alpha};
+    }
+
+    bool hud_active(const Memory &memory) const {
+        return in_hud && !drawing_world && !memory.u8(offscreen_flag) && !memory.u8(defer_flag);
+    }
+
+    bool mfd_active(const Memory &memory) const {
+        return in_mfd && !drawing_world && !memory.u8(offscreen_flag) && !memory.u8(defer_flag);
+    }
+
+    Overlay *target_overlay(const Memory &memory) {
+        if (mfd_active(memory)) {
+            mfd_dirty = true;
+            return &mfd_overlay;
+        }
+        if (hud_active(memory))
+            return &hud;
+        return nullptr;
+    }
+
+    static void erase_rect(Overlay &ov, float x0, float y0, float x1, float y1) {
+        std::erase_if(ov.rects, [&](const Overlay::Rect &r) {
+            const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+            return cx >= x0 && cx < x1 && cy >= y0 && cy < y1;
+        });
+        std::erase_if(ov.lines, [&](const Overlay::Line &l) {
+            const float cx = (l.x0 + l.x1) * 0.5f, cy = (l.y0 + l.y1) * 0.5f;
+            return cx >= x0 && cx < x1 && cy >= y0 && cy < y1;
+        });
+    }
+
+    void add_flare() {
+        const Memory memory(machine.memory());
+        const unsigned count = memory.u8(flare_count);
+        if (count < 3 || count > 16)
+            return;
+        Overlay::Polygon poly;
+        poly.corners.reserve(count);
+        for (unsigned i = 0; i < count; ++i) {
+            const float x = float(memory.u16(flare_corners + 4 * i));
+            const float y = float(memory.u16(flare_corners + 4 * i + 2));
+            poly.corners.push_back({x, y});
+        }
+        const unsigned amount = memory.u8(flare_amount);
+        // Approximate the haze-table blend of column `amount` over the frame's DAC palette.
+        const auto blend = mixture<Air::steps>(memory, dac_palette, haze_table);
+        const double step = amount * double(Air::steps - 1) / 255.0;
+        const std::size_t low = std::min(std::size_t(step), std::size_t(Air::steps - 2));
+        const double alpha = std::clamp(
+            blend.first[low] + (blend.first[low + 1] - blend.first[low]) * (step - low), 0.0,
+            1.0);
+        poly.color = {std::uint8_t(std::clamp(blend.second[0], 0.0, 255.0)),
+                      std::uint8_t(std::clamp(blend.second[1], 0.0, 255.0)),
+                      std::uint8_t(std::clamp(blend.second[2], 0.0, 255.0)),
+                      std::uint8_t(alpha * 255.0)};
+        flares.width = machine.vga().width();
+        flares.height = machine.vga().height();
+        flares.polygons.push_back(std::move(poly));
+    }
+
+    // Converts raw single-pixel HUD plots (velocity vector circle, waterline
+    // bars, vertical/horizontal ticks, gun pipper) into clean connected vector
+    // strokes of uniform HUD line weight rather than fat 320x200 pixel blocks.
+    static void coalesce_dots(const std::vector<PixelDot> &dots, Overlay &out) {
+        if (dots.empty())
+            return;
+        // Deduplicate exact (x, y, color) dots.
+        std::vector<PixelDot> pts;
+        pts.reserve(dots.size());
+        for (const PixelDot &d : dots) {
+            const bool dup = std::ranges::any_of(pts, [&](const PixelDot &p) {
+                return p.x == d.x && p.y == d.y && p.color == d.color;
+            });
+            if (!dup)
+                pts.push_back(d);
+        }
+        const std::size_t n = pts.size();
+        std::vector<bool> connected(n, false);
+        const auto find_at = [&](int x, int y, const std::array<std::uint8_t, 4> &c) -> int {
+            for (std::size_t i = 0; i < n; ++i)
+                if (pts[i].x == x && pts[i].y == y && pts[i].color == c)
+                    return int(i);
+            return -1;
+        };
+        // 1. Connect cardinal (horizontal/vertical) neighbors into strokes.
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto &p = pts[i];
+            for (const auto [dx, dy] : std::array<std::pair<int, int>, 2>{{{1, 0}, {0, 1}}}) {
+                const int j = find_at(p.x + dx, p.y + dy, p.color);
+                if (j >= 0) {
+                    connected[i] = connected[std::size_t(j)] = true;
+                    out.lines.push_back({float(p.x) + 0.5f, float(p.y) + 0.5f,
+                                         float(pts[std::size_t(j)].x) + 0.5f,
+                                         float(pts[std::size_t(j)].y) + 0.5f, p.color, 1.0f});
+                }
+            }
+        }
+        // 2. Connect 45-degree diagonal neighbors only where no cardinal corner
+        //    already bridges them (turns pixel circles into smooth closed rings).
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto &p = pts[i];
+            for (const int dx : {-1, 1}) {
+                const int j = find_at(p.x + dx, p.y + 1, p.color);
+                if (j >= 0 && find_at(p.x + dx, p.y, p.color) < 0 &&
+                    find_at(p.x, p.y + 1, p.color) < 0) {
+                    connected[i] = connected[std::size_t(j)] = true;
+                    out.lines.push_back({float(p.x) + 0.5f, float(p.y) + 0.5f,
+                                         float(pts[std::size_t(j)].x) + 0.5f,
+                                         float(pts[std::size_t(j)].y) + 0.5f, p.color, 1.0f});
+                }
+            }
+        }
+        // 3. Emit isolated dots (e.g. tape ticks) as crisp uniform dots.
+        for (std::size_t i = 0; i < n; ++i)
+            if (!connected[i])
+                out.lines.push_back({float(pts[i].x) + 0.5f, float(pts[i].y) + 0.5f,
+                                     float(pts[i].x) + 0.5f, float(pts[i].y) + 0.5f, pts[i].color,
+                                     1.0f});
+    }
+
+    void add_overlay_text() {
+        const Memory memory(machine.memory());
+        Overlay *out = target_overlay(memory);
+        if (!out)
+            return;
+        const bool is_mfd = out == &mfd_overlay;
+        const int count = memory.u8(text_count);
+        if (count <= 0)
+            return;
+        const int mode = memory.u8(font_mode);
+        const int gw = mode == 2 ? 8 : 4;
+        const int gh = mode == 2 ? 12 : 6;
+        const int y_scale = mode == 2 ? 16 : 8;
+        const int x_scale = mode == 2 ? 2 : 1;
+        const int x0 = std::int16_t(machine.wide_register(UC_X86_REG_ECX) & 0xffff);
+        const int dx0 = std::int16_t(machine.wide_register(UC_X86_REG_EDX) & 0xffff);
+        const int y0 = std::int16_t(machine.wide_register(UC_X86_REG_EDI) & 0xffff);
+        const std::uint32_t text_at = machine.wide_register(UC_X86_REG_EBP);
+        const std::uint32_t off_at = machine.wide_register(UC_X86_REG_ESI);
+        const auto fg = dac_rgba(memory.u8(color_in_use));
+        const std::uint8_t bg_index = memory.u8(text_bg);
+        const bool transp = bg_index == 0xff;
+        const auto bg = dac_rgba(bg_index);
+        const int vw = is_mfd ? mfd_overlay.width : machine.vga().width();
+        const int vh = is_mfd ? mfd_overlay.height : machine.vga().height();
+        out->width = vw;
+        out->height = vh;
+        // Inset inside each cell with MIL-STD-1787 fighter-HUD proportions
+        // (~0.62 aspect ratio in square 640x480 and MFD coordinates, matching
+        // the tall slender appearance of 320x200 4:3 text without crowding).
+        const float pad_x = mode == 2 ? 1.25f : 0.45f;
+        const float glyph_w = mode == 2 ? 5.3f : 2.9f;
+        const float pad_y = mode == 2 ? 0.9f : 0.6f;
+        const float glyph_h = mode == 2 ? 8.6f : 4.6f;
+        const float stroke_weight = is_mfd ? 0.85f : 0.82f;
+        for (int i = 0; i < count; ++i) {
+            const std::int8_t ch = std::int8_t(memory.u8(text_at + std::uint32_t(i)));
+            if (ch <= 0)
+                break;
+            // Each entry in esi is (cell * 8px X offset, sub-column X offset).
+            const int gx = x0 + dx0 + int(memory.u8(off_at + 2 * std::uint32_t(i))) * y_scale +
+                           int(memory.u8(off_at + 2 * std::uint32_t(i) + 1)) * x_scale;
+            const int gy = y0;
+            if (gy < 0 || gy + gh > vh || gx < 0 || gx + gw > vw)
+                continue;
+            if (is_mfd && !transp)
+                erase_rect(*out, float(gx), float(gy), float(gx + gw), float(gy + gh));
+            if (!transp)
+                out->rects.push_back({float(gx), float(gy), float(gw), float(gh), bg});
+            if (emit_hud_glyph(*out, char(ch), float(gx) + pad_x, float(gy) + pad_y, glyph_w,
+                               glyph_h, fg, stroke_weight))
+                continue;
+            // Fallback for any symbol outside the stroke font: use JF3's 8x12
+            // high-resolution font table scaled cleanly into the cell.
+            const int idx = int(std::uint8_t(ch)) - 0x20;
+            if (idx < 0 || idx >= 96)
+                continue;
+            const std::uint32_t glyph = font_hi + memory.u16(font_hi + 2 * std::uint32_t(idx));
+            const float sx = float(gw) / 8.0f, sy = float(gh) / 12.0f;
+            for (int r = 0; r < 12; ++r) {
+                const std::uint8_t bits = memory.u8(glyph + std::uint32_t(r));
+                int c = 0;
+                while (c < 8) {
+                    if (!(bits & (0x80u >> c))) {
+                        ++c;
+                        continue;
+                    }
+                    const int start = c;
+                    while (c < 8 && (bits & (0x80u >> c)))
+                        ++c;
+                    out->rects.push_back({float(gx) + float(start) * sx, float(gy) + float(r) * sy,
+                                          float(c - start) * sx, sy, fg});
+                }
+            }
+        }
+    }
+
+    // Replaces JF3's pixel-plotted HUD sprites (velocity vector, heading bug
+    // triangles, waypoint chevrons, and vertical marker ticks) with crisp
+    // high-resolution vector geometry. Returns false for any unknown table.
+    bool add_hud_sprite() {
+        const Memory memory(machine.memory());
+        if (!hud_active(memory))
+            return false;
+        const int vw = machine.vga().width(), vh = machine.vga().height();
+        if (vw <= 0 || vh <= 0)
+            return false;
+        hud.width = vw;
+        hud.height = vh;
+        const float cx = float(std::int16_t(machine.wide_register(UC_X86_REG_EAX) & 0xffff)) + 0.5f;
+        const float cy = float(std::int16_t(machine.wide_register(UC_X86_REG_EBX) & 0xffff)) + 0.5f;
+        const std::uint32_t table = machine.wide_register(UC_X86_REG_ESI);
+        const auto color = dac_rgba(memory.u8(color_in_use));
+        const float pixel_aspect = (float(vw) / float(vh)) / (4.0f / 3.0f);
+        const auto emit_poly = [&](std::initializer_list<std::array<float, 2>> pts) {
+            Overlay::Polygon poly;
+            poly.color = color;
+            poly.corners.assign(pts.begin(), pts.end());
+            hud.shapes.push_back(poly);
+            // Thin anti-aliased perimeter stroke for crisp edges at any resolution.
+            for (std::size_t i = 0; i < poly.corners.size(); ++i) {
+                const auto &a = poly.corners[i];
+                const auto &b = poly.corners[(i + 1) % poly.corners.size()];
+                hud.lines.push_back({a[0], a[1], b[0], b[1], color, 0.45f});
+            }
+        };
+        const auto emit_chevron = [&](std::array<float, 2> tip, std::array<float, 2> left_tip,
+                                      std::array<float, 2> notch, std::array<float, 2> right_tip) {
+            hud.shapes.push_back({{tip, left_tip, notch}, color});
+            hud.shapes.push_back({{tip, notch, right_tip}, color});
+            const std::array<std::array<float, 2>, 4> ring = {tip, left_tip, notch, right_tip};
+            for (std::size_t i = 0; i < 4; ++i) {
+                const auto &a = ring[i];
+                const auto &b = ring[(i + 1) % 4];
+                hud.lines.push_back({a[0], a[1], b[0], b[1], color, 0.45f});
+            }
+        };
+        switch (table) {
+        case 0x88414: // Velocity vector (320x200)
+        case 0x884b8: // Velocity vector (640x480)
+        {
+            const bool hi = table == 0x884b8;
+            const float ry = hi ? 4.2f : 2.1f;
+            const float rx = ry * pixel_aspect;
+            const float wing = hi ? 9.5f : 5.4f;
+            const float fin = hi ? 8.2f : 4.2f;
+            constexpr int segments = 32;
+            for (int i = 0; i < segments; ++i) {
+                const double a0 = i * 2.0 * std::numbers::pi / segments;
+                const double a1 = (i + 1) * 2.0 * std::numbers::pi / segments;
+                hud.lines.push_back({cx + float(std::cos(a0)) * rx, cy + float(std::sin(a0)) * ry,
+                                     cx + float(std::cos(a1)) * rx, cy + float(std::sin(a1)) * ry,
+                                     color, 1.0f});
+            }
+            hud.lines.push_back({cx - wing, cy, cx - rx, cy, color, 1.0f});
+            hud.lines.push_back({cx + rx, cy, cx + wing, cy, color, 1.0f});
+            hud.lines.push_back({cx, cy - ry, cx, cy - fin, color, 1.0f});
+            return true;
+        }
+        case 0x88874: // Left-pointing solid triangle (320x200)
+        case 0x88958: // Left-pointing solid triangle (640x480)
+        {
+            const bool hi = table == 0x88958;
+            const float w = hi ? 4.4f : 2.4f, h = hi ? 8.2f : 4.1f;
+            emit_poly({{cx - w, cy + h * 0.5f}, {cx, cy}, {cx, cy + h}});
+            return true;
+        }
+        case 0x888c0: // Right-pointing solid triangle (320x200)
+        case 0x88a24: // Right-pointing solid triangle (640x480)
+        {
+            const bool hi = table == 0x88a24;
+            const float w = hi ? 4.4f : 2.4f, h = hi ? 8.2f : 4.1f;
+            emit_poly({{cx + w, cy + h * 0.5f}, {cx, cy}, {cx, cy + h}});
+            return true;
+        }
+        case 0x8890c: // Up-pointing solid triangle (320x200)
+        case 0x88af0: // Up-pointing solid triangle (640x480)
+        {
+            const bool hi = table == 0x88af0;
+            const float hw = hi ? 4.2f : 2.3f, h = hi ? 4.2f : 2.2f;
+            emit_poly({{cx, cy}, {cx - hw, cy + h}, {cx + hw, cy + h}});
+            return true;
+        }
+        case 0x88bbc: // Left-pointing waypoint chevron (320x200)
+        case 0x88d00: // Left-pointing waypoint chevron (640x480)
+        {
+            const bool hi = table == 0x88d00;
+            const float w = hi ? 5.2f : 3.0f, h = hi ? 9.5f : 5.5f, y0 = cy - 1.0f;
+            const float ym = y0 + h * 0.5f;
+            emit_chevron({cx - w, ym}, {cx, y0}, {cx - w * 0.35f, ym}, {cx, y0 + h});
+            return true;
+        }
+        case 0x88c28: // Right-pointing waypoint chevron (320x200)
+        case 0x88dfc: // Right-pointing waypoint chevron (640x480)
+        {
+            const bool hi = table == 0x88dfc;
+            const float w = hi ? 5.2f : 3.0f, h = hi ? 9.5f : 5.5f, y0 = cy - 1.0f;
+            const float ym = y0 + h * 0.5f;
+            emit_chevron({cx + w, ym}, {cx, y0}, {cx + w * 0.35f, ym}, {cx, y0 + h});
+            return true;
+        }
+        case 0x88c94: // Up-pointing waypoint chevron (320x200)
+        case 0x88ef8: // Up-pointing waypoint chevron (640x480)
+        {
+            const bool hi = table == 0x88ef8;
+            const float hw = hi ? 5.0f : 3.0f, h = hi ? 5.0f : 3.0f;
+            emit_chevron({cx, cy}, {cx - hw, cy + h}, {cx, cy + h * 0.65f}, {cx + hw, cy + h});
+            return true;
+        }
+        case 0x887c4:
+            hud.lines.push_back({cx + 1.0f, cy, cx + 1.0f, cy + 3.0f, color, 1.0f});
+            return true;
+        case 0x887e8:
+            hud.lines.push_back({cx + 1.0f, cy, cx + 1.0f, cy + 5.0f, color, 1.0f});
+            return true;
+        case 0x8881c:
+            hud.lines.push_back({cx, cy, cx, cy + 3.0f, color, 1.0f});
+            return true;
+        case 0x88840:
+            hud.lines.push_back({cx, cy, cx, cy + 5.0f, color, 1.0f});
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // Replaces JF3's pixel-plotted HUD reticles/arcs (0x1ae08) with smooth
+    // aspect-corrected vector circles/arcs.
+    bool add_hud_circle() {
+        const Memory memory(machine.memory());
+        if (!hud_active(memory))
+            return false;
+        const int vw = machine.vga().width(), vh = machine.vga().height();
+        if (vw <= 0 || vh <= 0)
+            return false;
+        const std::uint32_t table = machine.wide_register(UC_X86_REG_ESI);
+        int max_x = 0, max_y = 0, q_count = 0;
+        for (; q_count < 64; ++q_count) {
+            const std::int8_t b0 = std::int8_t(memory.u8(table + std::uint32_t(2 * q_count)));
+            if (b0 < 0)
+                break;
+            const int dy = int(std::uint8_t(b0));
+            const int dx = int(memory.u8(table + std::uint32_t(2 * q_count + 1)));
+            max_y = std::max(max_y, dy);
+            max_x = std::max(max_x, dx);
+        }
+        if (q_count == 0 || max_y == 0)
+            return false;
+        const float cx = float(memory.s16(hud_circle_cx)) + 0.5f;
+        const float cy = float(memory.s16(hud_circle_cy));
+        const int steps = int(memory.u8(hud_circle_steps)) + 1;
+        const double frac = std::clamp(double(steps) / double(4 * q_count), 0.0, 1.0);
+        const float pixel_aspect = (float(vw) / float(vh)) / (4.0f / 3.0f);
+        const float ry = float(max_y);
+        const float rx = std::max(float(max_x), ry * pixel_aspect);
+        const auto color = dac_rgba(memory.u8(color_in_use));
+        hud.width = vw;
+        hud.height = vh;
+        const int segments = std::max(1, int(std::ceil(48.0 * frac)));
+        const double total_angle = 2.0 * std::numbers::pi * frac;
+        for (int i = 0; i < segments; ++i) {
+            const double a0 = -std::numbers::pi * 0.5 + total_angle * double(i) / segments;
+            const double a1 = -std::numbers::pi * 0.5 + total_angle * double(i + 1) / segments;
+            hud.lines.push_back({cx + float(std::cos(a0)) * rx, cy + float(std::sin(a0)) * ry,
+                                 cx + float(std::cos(a1)) * rx, cy + float(std::sin(a1)) * ry,
+                                 color, 1.0f});
+        }
+        return true;
+    }
+
+    void add_mfd_circle() {
+        const Memory memory(machine.memory());
+        const int cx = std::int32_t(machine.wide_register(UC_X86_REG_EAX));
+        const int cy = std::int32_t(machine.wide_register(UC_X86_REG_EBX));
+        const int radius = std::int32_t(machine.wide_register(UC_X86_REG_ECX));
+        if (radius <= 10 || radius >= 512)
+            return;
+        const int left = memory.s32(mfd_clip), top = memory.s32(mfd_clip + 4),
+                  right = memory.s32(mfd_clip + 8), bottom = memory.s32(mfd_clip + 12);
+        const auto color = dac_rgba(memory.u8(color_in_use));
+        constexpr int segments = 64;
+        const auto in_bounds = [&](float x, float y) {
+            return x >= float(left) && x <= float(right) && y >= float(top) && y <= float(bottom);
+        };
+        for (int i = 0; i < segments; ++i) {
+            const double a0 = i * 2.0 * std::numbers::pi / segments;
+            const double a1 = (i + 1) * 2.0 * std::numbers::pi / segments;
+            const float x0 = float(cx + 0.5 + std::cos(a0) * radius);
+            const float y0 = float(cy + 0.5 + std::sin(a0) * radius);
+            const float x1 = float(cx + 0.5 + std::cos(a1) * radius);
+            const float y1 = float(cy + 0.5 + std::sin(a1) * radius);
+            if (in_bounds(x0, y0) && in_bounds(x1, y1))
+                mfd_overlay.lines.push_back({x0, y0, x1, y1, color});
+        }
+        mfd_dirty = true;
+    }
 
     // Takes the original's view of the world out of the picture it is drawing.
     void clear_world() {
@@ -1006,6 +1460,7 @@ void Capture::update() {
         s.machine.watch(program + draw_world, [&s] {
             s.drawing_world = true;
             s.marks.clear();
+            s.flares.clear();
         });
         // Keep clipping, projection and the polygon counts. In the three scan
         // converters, go straight to the epilogue that clears the texture and
@@ -1016,14 +1471,245 @@ void Capture::update() {
             constexpr std::uint8_t finish[]{0xf9, 0x66, 0xc7, 0x05, 0x38, 0xe8, 0x26, 0x00};
             if (std::ranges::equal(data.part(begin, code.size()), code) &&
                 std::ranges::equal(data.part(end, sizeof finish), finish))
-                s.machine.watch(program + begin, [&s, end] {
-                    if (s.drawing_world)
+                s.machine.watch(program + begin, [&s, begin, end] {
+                    if (begin == 0x3d2fc && s.in_flare) {
+                        s.add_flare();
+                        s.machine.resume_at(end);
+                    } else if (s.drawing_world)
                         s.machine.resume_at(end);
                 });
         };
         skip_fill(0x3d2fc, 0x3d599, {0x8a, 0x0d, 0x28, 0x5e, 0x0f, 0x00});
         skip_fill(0x570d2, 0x57296, {0xf6, 0x05, 0xfc, 0xe7, 0x26, 0x00, 0x01});
         skip_fill(0x59179, 0x59353, {0x8a, 0x0d, 0x28, 0x5e, 0x0f, 0x00});
+        s.machine.watch(program + lens_flare, [&s] { s.in_flare = true; });
+        s.machine.watch(program + lens_flare_end, [&s] { s.in_flare = false; });
+        s.machine.watch(program + hud_begin, [&s] { s.in_hud = true; });
+        s.machine.watch(program + hud_end, [&s] { s.in_hud = false; });
+        s.machine.watch(program + outside_hud_begin, [&s] { s.in_hud = true; });
+        s.machine.watch(program + outside_hud_end, [&s] { s.in_hud = false; });
+        s.machine.watch(program + status_begin, [&s] { s.in_hud = true; });
+        s.machine.watch(program + status_end, [&s] {
+            s.in_hud = false;
+            if (s.pending) {
+                auto pic = std::make_shared<Picture>(*s.pending->third);
+                pic->overlay.width = s.machine.vga().width();
+                pic->overlay.height = s.machine.vga().height();
+                pic->overlay.polygons = std::move(s.flares.polygons);
+                pic->overlay.shapes = std::move(s.hud.shapes);
+                pic->overlay.rects = std::move(s.hud.rects);
+                pic->overlay.lines = std::move(s.hud.lines);
+                s.coalesce_dots(s.hud_dots, pic->overlay);
+                s.flares.clear();
+                s.hud.clear();
+                s.hud_dots.clear();
+                s.pending->third = std::move(pic);
+                s.complete = std::move(s.pending);
+            }
+        });
+        s.machine.watch(program + mfd_begin, [&s] {
+            const Memory mem(s.machine.memory());
+            if (mem.u8(outside_view))
+                return;
+            const std::uint32_t own = mem.u32(own_object);
+            const std::uint32_t index = mem.u16(own + 0x4c) == 0x203 ? 3u : 6u;
+            const std::uint32_t wanted = Assets::live_texture | index;
+            if (s.mfd_texture != wanted) {
+                s.mfd_texture = wanted;
+                s.mfd_overlay.clear();
+                s.mfd_snapshot.reset();
+                s.mfd_dirty = true;
+            }
+            const int size =
+                index < s.assets->things.size() && s.assets->things[index].size > 0
+                    ? s.assets->things[index].size
+                    : 512;
+            s.mfd_overlay.width = size;
+            s.mfd_overlay.height = size;
+            s.in_mfd = true;
+        });
+        s.machine.watch(program + mfd_end, [&s] { s.in_mfd = false; });
+        s.machine.watch(program + mfd_fill_rect, [&s] {
+            const Memory mem(s.machine.memory());
+            if (!s.mfd_active(mem))
+                return;
+            const int x0 = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
+            const int x1 = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
+            const int y0 = std::int16_t(s.machine.wide_register(UC_X86_REG_ECX) & 0xffff);
+            const int y1 = std::int16_t(s.machine.wide_register(UC_X86_REG_EDX) & 0xffff);
+            if (x1 >= x0 && y1 >= y0) {
+                s.erase_rect(s.mfd_overlay, float(x0), float(y0), float(x1 + 1), float(y1 + 1));
+                s.mfd_dirty = true;
+            }
+        });
+        s.machine.watch(program + mfd_circle, [&s] {
+            const Memory mem(s.machine.memory());
+            if (!s.mfd_active(mem))
+                return;
+            s.add_mfd_circle();
+            s.machine.resume_at(mfd_circle_ret);
+        });
+        s.machine.watch(program + hud_sprite, [&s] {
+            if (s.add_hud_sprite())
+                s.machine.resume_at(hud_sprite_ret);
+        });
+        s.machine.watch(program + hud_circle, [&s] {
+            if (s.add_hud_circle())
+                s.machine.resume_at(hud_circle_ret);
+        });
+        s.machine.watch(program + pixel_raw, [&s] {
+            const Memory mem(s.machine.memory());
+            Overlay *out = s.target_overlay(mem);
+            if (!out)
+                return;
+            const int x = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
+            const int y = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
+            const int bottom = out == &s.mfd_overlay ? out->height - 1 : mem.s32(view_left + 12);
+            if (y < 0 || y > bottom)
+                return;
+            const auto rgba = s.dac_rgba(mem.u8(color_in_use));
+            if (out == &s.hud) {
+                const int vw = s.machine.vga().width(), vh = s.machine.vga().height();
+                out->width = vw;
+                out->height = vh;
+                const std::uint32_t from = s.call_of_routine(mem);
+                const float scale = float(vw) / 320.0f;
+                if (from == 0x19ebc || from == 0x19f31) {
+                    // Airspeed / altitude tape minor tick -> crisp short horizontal dash.
+                    const float half = 0.5f * scale;
+                    out->lines.push_back({float(x) + 0.5f - half, float(y) + 0.5f,
+                                          float(x) + 0.5f + half, float(y) + 0.5f, rgba, 0.9f});
+                } else if (from == 0x19feb || from == 0x1a06d) {
+                    // Heading tape minor tick -> crisp short vertical tick.
+                    const float len = 0.9f * scale;
+                    out->lines.push_back({float(x) + 0.5f, float(y) + 0.5f - len, float(x) + 0.5f,
+                                          float(y) + 0.5f, rgba, 0.9f});
+                } else if (from == 0x19ff2 || from == 0x1a074) {
+                    // Heading tape major tick (first pixel of 2px pair) -> crisp tall tick.
+                    const float len = 2.0f * scale;
+                    out->lines.push_back({float(x) + 0.5f, float(y) + 0.5f - len, float(x) + 0.5f,
+                                          float(y) + 0.5f, rgba, 1.0f});
+                } else if (from == 0x19f89 || from == 0x1a000 || from == 0x1a084) {
+                    // Second pixel of heading tape major tick (already emitted above).
+                } else {
+                    s.hud_dots.push_back({x, y, rgba});
+                }
+            } else {
+                out->lines.push_back(
+                    {float(x) + 0.5f, float(y) + 0.5f, float(x) + 0.5f, float(y) + 0.5f, rgba});
+            }
+            s.machine.resume_at(pixel_raw_ret);
+        });
+        s.machine.watch(program + pixel_off, [&s] {
+            const Memory mem(s.machine.memory());
+            Overlay *out = s.target_overlay(mem);
+            if (!out)
+                return;
+            // AX and BX already include off_x/off_y and passed the routine's clip checks.
+            const int x = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
+            const int y = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
+            const auto rgba = s.dac_rgba(mem.u8(color_in_use));
+            if (out == &s.hud) {
+                const int vw = s.machine.vga().width(), vh = s.machine.vga().height();
+                out->width = vw;
+                out->height = vh;
+                const std::uint32_t from = s.call_of_routine(mem);
+                if (from == 0x19f77) {
+                    // Heading tape center major tick (followed by 0x19f84 one row up).
+                    const float len = 2.0f * (float(vw) / 320.0f);
+                    out->lines.push_back({float(x) + 0.5f, float(y) + 0.5f - len, float(x) + 0.5f,
+                                          float(y) + 0.5f, rgba, 1.0f});
+                } else {
+                    s.hud_dots.push_back({x, y, rgba});
+                }
+            } else {
+                out->lines.push_back(
+                    {float(x) + 0.5f, float(y) + 0.5f, float(x) + 0.5f, float(y) + 0.5f, rgba});
+            }
+            s.machine.resume_at(pixel_off_ok_ret);
+        });
+        s.machine.watch(program + tick_2px, [&s] {
+            const Memory mem(s.machine.memory());
+            Overlay *out = s.target_overlay(mem);
+            if (!out)
+                return;
+            const int x = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
+            const int y = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
+            const int bottom = mem.s16(view_left + 12);
+            if (x < 0 || x >= mem.s16(view_left + 4) || y < 0 || y > bottom)
+                return;
+            const auto rgba = s.dac_rgba(mem.u8(color_in_use));
+            if (out == &s.hud) {
+                out->width = s.machine.vga().width();
+                out->height = s.machine.vga().height();
+                s.hud_dots.push_back({x, y, rgba});
+                if (y + 1 < bottom)
+                    s.hud_dots.push_back({x, y + 1, rgba});
+            } else {
+                const float y1 = y + 1 < bottom ? float(y) + 1.5f : float(y) + 0.5f;
+                out->lines.push_back({float(x) + 0.5f, float(y) + 0.5f, float(x) + 0.5f, y1, rgba});
+            }
+            s.machine.resume_at(tick_2px_ret);
+        });
+        s.machine.watch(program + dot_2px, [&s] {
+            const Memory mem(s.machine.memory());
+            Overlay *out = s.target_overlay(mem);
+            if (!out)
+                return;
+            const int x = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
+            const int y = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
+            if (x < 0 || x > mem.s16(view_left + 4) || y < 0 || y > mem.s16(view_left + 12))
+                return;
+            const auto rgba = s.dac_rgba(mem.u8(color_in_use));
+            if (out == &s.hud) {
+                const int vw = s.machine.vga().width(), vh = s.machine.vga().height();
+                out->width = vw;
+                out->height = vh;
+                const std::uint32_t from = s.call_of_routine(mem);
+                if (from == 0x19e67 || from == 0x19eca || from == 0x19f3f) {
+                    // Airspeed / altitude tape major tick -> crisp longer horizontal dash.
+                    const float len = 2.0f * (float(vw) / 320.0f);
+                    out->lines.push_back({float(x) + 0.5f, float(y) + 0.5f, float(x) + 0.5f + len,
+                                          float(y) + 0.5f, rgba, 1.0f});
+                } else {
+                    s.hud_dots.push_back({x, y, rgba});
+                    s.hud_dots.push_back({x + 1, y, rgba});
+                }
+            } else {
+                out->lines.push_back(
+                    {float(x) + 0.5f, float(y) + 0.5f, float(x) + 1.5f, float(y) + 0.5f, rgba});
+            }
+            s.machine.resume_at(dot_2px_ret);
+        });
+        const auto record_line = [&s] {
+            const Memory mem(s.machine.memory());
+            Overlay *out = s.target_overlay(mem);
+            if (!out)
+                return;
+            const int x0 = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
+            const int y0 = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
+            const int x1 = std::int16_t(s.machine.wide_register(UC_X86_REG_ECX) & 0xffff);
+            const int y1 = std::int16_t(s.machine.wide_register(UC_X86_REG_EDX) & 0xffff);
+            const std::uint8_t color = std::uint8_t(
+                mem.u8(color_in_use) + mem.u8(line_color_add1) + mem.u8(line_color_add2));
+            if (out == &s.hud) {
+                out->width = s.machine.vga().width();
+                out->height = s.machine.vga().height();
+            }
+            out->lines.push_back(
+                {float(x0) + 0.5f, float(y0) + 0.5f, float(x1) + 0.5f, float(y1) + 0.5f,
+                 s.dac_rgba(color)});
+            s.machine.resume_at(line_2d_ret);
+        };
+        s.machine.watch(program + line_2d_a, record_line);
+        s.machine.watch(program + line_2d, record_line);
+        s.machine.watch(program + draw_text, [&s] {
+            const Memory mem(s.machine.memory());
+            if (!s.hud_active(mem) && !s.mfd_active(mem))
+                return;
+            s.add_overlay_text();
+            s.machine.resume_at(draw_text_ret);
+        });
         s.machine.watch(program + draw_stars, [&s] { s.starry = true; });
         const auto calls = [&s](std::uint32_t routine, std::span<const std::uint32_t> from,
                                 auto add) {
@@ -1055,8 +1741,11 @@ void Capture::update() {
                 s.clear_world();
         });
         s.machine.watch(program + frame_done, [&s] {
+            s.in_flare = false;
+            s.hud.clear();
+            s.hud_dots.clear();
             if (s.building)
-                s.complete = std::move(s.building);
+                s.pending = std::move(s.building);
             s.building.reset();
         });
         s.watching = true;
@@ -1064,7 +1753,18 @@ void Capture::update() {
         s.machine.clear_watches();
         s.watching = false;
         s.drawing_world = false;
+        s.in_flare = false;
+        s.in_hud = false;
+        s.in_mfd = false;
+        s.mfd_texture = 0;
+        s.mfd_dirty = false;
+        s.mfd_overlay.clear();
+        s.mfd_snapshot.reset();
+        s.flares.clear();
+        s.hud.clear();
+        s.hud_dots.clear();
         s.building.reset();
+        s.pending.reset();
         s.complete.reset();
     }
     // Menus and maps have no pixel of the world.

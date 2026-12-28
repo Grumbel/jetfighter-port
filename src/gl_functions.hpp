@@ -32,6 +32,7 @@ inline constexpr unsigned GL_CULL_FACE = 0xb44, GL_CW = 0x900, GL_REPEAT = 0x290
 inline constexpr unsigned GL_LINEAR = 0x2601, GL_LINEAR_MIPMAP_LINEAR = 0x2703;
 inline constexpr unsigned GL_TEXTURE_MAX_ANISOTROPY = 0x84fe, GL_FRONT_AND_BACK = 0x408;
 inline constexpr unsigned GL_LINE = 0x1b01, GL_FILL = 0x1b02;
+inline constexpr unsigned GL_FRAMEBUFFER = 0x8d40, GL_COLOR_ATTACHMENT0 = 0x8ce0;
 
 struct GlFunctions {
 #define JF2_GL_FUNCTIONS(F)                                                                        \
@@ -90,7 +91,11 @@ struct GlFunctions {
     F(void, GenVertexArrays, int, unsigned *)                                                      \
     F(void, DeleteVertexArrays, int, const unsigned *)                                             \
     F(void, BindVertexArray, unsigned)                                                             \
-    F(void, PolygonMode, unsigned, unsigned)
+    F(void, PolygonMode, unsigned, unsigned)                                                       \
+    F(void, GenFramebuffers, int, unsigned *)                                                      \
+    F(void, DeleteFramebuffers, int, const unsigned *)                                             \
+    F(void, BindFramebuffer, unsigned, unsigned)                                                   \
+    F(void, FramebufferTexture2D, unsigned, unsigned, unsigned, unsigned, int)
 #define JF2_GL_DECLARE(result, name, ...) result (*name)(__VA_ARGS__) = nullptr;
     JF2_GL_FUNCTIONS(JF2_GL_DECLARE)
     JF2_GL_CORE_FUNCTIONS(JF2_GL_DECLARE)

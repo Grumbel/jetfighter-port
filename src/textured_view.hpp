@@ -70,6 +70,39 @@ struct Air {
     std::array<float, 3> kept{1, 1, 1}, added{};
 };
 
+// Native 2D overlay drawn over a view of JetFighter III (HUD, lens flare,
+// target markers, and in-flight status text), in coordinates of the original's
+// video mode (width x height).
+struct Overlay {
+    struct Polygon {
+        std::vector<std::array<float, 2>> corners;
+        std::array<std::uint8_t, 4> color{};
+    };
+    struct Rect {
+        float x = 0, y = 0, w = 1, h = 1;
+        std::array<std::uint8_t, 4> color{};
+    };
+    struct Line {
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        std::array<std::uint8_t, 4> color{};
+        float weight = 1.0f;
+    };
+    int width = 320, height = 200;
+    std::vector<Polygon> polygons; // blended first (e.g. lens flare)
+    std::vector<Polygon> shapes;   // filled HUD vector polygons (triangles, chevrons)
+    std::vector<Rect> rects;       // opaque backgrounds and fallback glyphs
+    std::vector<Line> lines;       // crisp anti-aliased vector strokes
+    void clear() {
+        polygons.clear();
+        shapes.clear();
+        rects.clear();
+        lines.clear();
+    }
+    bool empty() const {
+        return polygons.empty() && shapes.empty() && rects.empty() && lines.empty();
+    }
+};
+
 // Draws textured lists with OpenGL 3.3 core. Like GlView, it can draw one list
 // to several targets.
 class TexturedView {
@@ -83,6 +116,10 @@ class TexturedView {
     using Source = std::function<TextureImage(std::uint32_t texture)>;
     void textures(Source source);                                   // forgets the old ones
     void replace(std::uint32_t texture, const TextureImage &image); // one that changes
+    // Composites a base texture with a native vector/text overlay into a
+    // supersampled (scale x) mipmapped OpenGL texture (e.g. for cockpit MFDs).
+    void composite(std::uint32_t texture, const TextureImage &base, const Overlay &overlay,
+                   int scale = 4);
     // pieces have places of their own. One that was here before is not sent again.
     using Pieces = std::vector<std::shared_ptr<const TexturedList>>;
     void upload(const TexturedList &list, const Pieces &pieces = {});
@@ -92,6 +129,13 @@ class TexturedView {
     };
     void draw(int x, int y, int width, int height, const Mat4 &projection, const Mat4 &view,
               const Air &air, const Options &options, std::span<const Mat4> places = {});
+    // Draws a 2D overlay mapped onto the unit quad (-1..1, -1..1) transformed by place.
+    // Pass flares_only=true to draw translucent polygons under other overlays, or false
+    // to draw the crisp HUD/text rects and lines.
+    void draw_overlay(int x, int y, int width, int height, const Overlay &overlay,
+                      bool flares, bool hud,
+                      const Mat4 &place = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                      float min_half_px = 0.0f);
 
   private:
     struct Impl;
