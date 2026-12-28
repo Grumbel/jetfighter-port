@@ -125,7 +125,7 @@ percent of the time, since otherwise the sound would stop again and again.
 | --- | --- |
 | 000 | digiOn, digiBoard, digiPort, digiIRQ, digiDMA |
 | 020 | midiOn, midiBoard, midiPort, midiIRQ, midiDMA |
-| 040 | musicVolume, chatterVolume, effectsVolume, up to 7FFFh |
+| 040 | musicVolume, chatterVolume, effectsVolume (JF3X.EXE treats these as 0 = FULL .. 4 = OFF, and its sound menu only updates the low byte) |
 | 080 | joySim, joyFront, joyType, joyExtra0 to joyExtra7; joyExtra5 (0A0) switches the stick on, 0A4 the throttle, 0A8 the rudder |
 | 0AC | 16 bytes: a command for each combination of the four buttons. If 0AF is 0, button 1 fires and button 2 lets the stick look around instead |
 | 0BC | X axis: minimum, middle, maximum, dead zone, two scales (7F00h / half of the range), sensitivity |

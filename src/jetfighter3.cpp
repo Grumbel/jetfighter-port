@@ -68,10 +68,11 @@ std::vector<std::uint8_t> third_game_settings() {
         {0x020, 0x1},
         {0x024, 0xa009},
         {0x028, 0x388},
-        // musicVolume, chatterVolume, effectsVolume
-        {0x040, 0x7fff},
-        {0x044, 0x7fff},
-        {0x048, 0x7fff},
+        // musicVolume, chatterVolume, effectsVolume (JF3X.EXE reads these as
+        // 0 = FULL .. 4 = OFF, and its sound menu only writes the low byte)
+        {0x040, 0x0},
+        {0x044, 0x0},
+        {0x048, 0x0},
         {0x054, 0x1},
         {0x2ec, 0x1},
         {0x2f0, 0xf89e7f1c},
