@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 {
-  description = "JetFighter II port and reverse engineering tools";
+  description = "JetFighter I, II and III port and reverse engineering tools";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -20,7 +20,7 @@
           # blast.c is Mark Adler's PKWARE DCL decompressor (its own
           # license, kept in the source). The archive itself stays outside
           # the Nix store; the script reads it at runtime.
-          extractShr = pkgs.stdenv.mkDerivation {
+          jf2ExtractShr = pkgs.stdenv.mkDerivation {
             pname = "jf2-extract-shr";
             version = "1";
             src = ./tools/shr;
@@ -35,30 +35,59 @@
               install -Dm755 jf2-extract-shr "$out/bin/jf2-extract-shr"
               runHook postInstall
             '';
+            meta = {
+              description = "Extract files from JetFighter II v1.05wp _f2.shr archives";
+              mainProgram = "jf2-extract-shr";
+            };
+          };
+          # Game files stay outside the Nix store.
+          jf1Dosbox = pkgs.writeShellApplication {
+            name = "jf1-dosbox";
+            runtimeInputs = [
+              pkgs.dosbox-x
+              pkgs.coreutils
+              pkgs.findutils
+            ];
+            text = builtins.readFile ./tools/jf1-dosbox.sh;
+            meta.description = "Run JetFighter I in DOSBox-X";
           };
           # Disk images and the v1.05wp archive stay outside the Nix store.
-          jetfighter = pkgs.writeShellApplication {
-            name = "jetfighter";
+          jf2Dosbox = pkgs.writeShellApplication {
+            name = "jf2-dosbox";
             runtimeInputs = [
               pkgs.dosbox-x
               pkgs._7zz
               pkgs.mtools
               pkgs.coreutils
-              extractShr
+              jf2ExtractShr
             ];
             text = ''
-              export JETFIGHTER_PROG=jetfighter
+              export JETFIGHTER_PROG=jf2-dosbox
               exec ${pkgs.bash}/bin/bash ${self}/tools/jetfighter.sh "$@"
             '';
+            meta.description = "Unpack JetFighter II and run it in DOSBox-X";
+          };
+          # CD images and game files stay outside the Nix store.
+          jf3Dosbox = pkgs.writeShellApplication {
+            name = "jf3-dosbox";
+            runtimeInputs = [
+              pkgs.dosbox-x
+              pkgs.coreutils
+              pkgs.findutils
+            ];
+            text = builtins.readFile ./tools/jf3-dosbox.sh;
+            meta.description = "Run JetFighter III in DOSBox-X";
           };
           unpackJetfighter3 = pkgs.writeShellApplication {
             name = "unpack-jetfighter3";
             runtimeInputs = [ pkgs._7zz pkgs.bchunk pkgs.coreutils pkgs.findutils ];
             text = builtins.readFile ./tools/unpack-jetfighter3.sh;
+            meta.description = "Unpack a JetFighter III CD image";
           };
-          # The original program files on Unicorn, with SDL3 in place of DOS
+          # Runs the original JetFighter I, II and III program files on Unicorn
+          # (with DPMI for JetFighter III), with SDL3 and OpenGL in place of DOS
           # and the PC hardware. Game files are a runtime argument.
-          port = pkgs.stdenv.mkDerivation {
+          jetfighterPort = pkgs.stdenv.mkDerivation {
             pname = "jetfighter-port";
             version = "0.1.0";
             src = pkgs.lib.fileset.toSource {
@@ -79,61 +108,122 @@
                 "$out/bin/jetfighter-port"
             '';
             doCheck = true;
-            meta.mainProgram = "jetfighter-port";
+            meta = {
+              description = "Linux port of JetFighter I, II and III";
+              mainProgram = "jetfighter-port";
+            };
           };
         in {
-          default = jetfighter;
-          inherit jetfighter extractShr port;
+          default = jetfighterPort;
+          jetfighter-port = jetfighterPort;
+          jf1-dosbox = jf1Dosbox;
+          jf2-dosbox = jf2Dosbox;
+          jf2-extract-shr = jf2ExtractShr;
+          jf3-dosbox = jf3Dosbox;
           unpack-jetfighter3 = unpackJetfighter3;
         });
 
       apps = eachSystem (system: {
         default = {
           type = "app";
-          program = "${self.packages.${system}.jetfighter}/bin/jetfighter";
+          program = "${self.packages.${system}.jetfighter-port}/bin/jetfighter-port";
+          meta.description = "Run JetFighter I, II or III";
+        };
+        jetfighter-port = {
+          type = "app";
+          program = "${self.packages.${system}.jetfighter-port}/bin/jetfighter-port";
+          meta.description = "Run JetFighter I, II or III";
+        };
+        jetfighter-viewer = {
+          type = "app";
+          program = "${self.packages.${system}.jetfighter-port}/bin/jetfighter-viewer";
+          meta.description = "Show the 3D models and terrain of JetFighter II or III";
+        };
+        jf1-dosbox = {
+          type = "app";
+          program = "${self.packages.${system}.jf1-dosbox}/bin/jf1-dosbox";
+          meta.description = "Run JetFighter I in DOSBox-X";
+        };
+        jf2-dosbox = {
+          type = "app";
+          program = "${self.packages.${system}.jf2-dosbox}/bin/jf2-dosbox";
           meta.description = "Unpack JetFighter II and run it in DOSBox-X";
         };
-        jetfighter = {
+        jf3-dosbox = {
           type = "app";
-          program = "${self.packages.${system}.jetfighter}/bin/jetfighter";
-          meta.description = "Unpack JetFighter II and run it in DOSBox-X";
+          program = "${self.packages.${system}.jf3-dosbox}/bin/jf3-dosbox";
+          meta.description = "Run JetFighter III in DOSBox-X";
         };
-        viewer = {
+        unpack-jetfighter3 = {
           type = "app";
-          program = "${self.packages.${system}.port}/bin/jetfighter-viewer";
-          meta.description = "Show the 3D models of an unpacked JetFighter II";
+          program = "${self.packages.${system}.unpack-jetfighter3}/bin/unpack-jetfighter3";
+          meta.description = "Unpack a JetFighter III CD image";
         };
       });
 
       checks = eachSystem (system:
         let
           pkgs = import nixpkgs { inherit system; };
-          launcher = self.packages.${system}.jetfighter;
-          extractShr = self.packages.${system}.extractShr;
+          jf1Launcher = self.packages.${system}.jf1-dosbox;
+          launcher = self.packages.${system}.jf2-dosbox;
+          jf3Launcher = self.packages.${system}.jf3-dosbox;
+          extractShr = self.packages.${system}.jf2-extract-shr;
         in {
-          jetfighter = launcher;
-          # Building the port also runs its machine and model tests.
-          port = self.packages.${system}.port;
-          help = pkgs.runCommand "jetfighter-help" {
+          jf1-dosbox = jf1Launcher;
+          jf2-dosbox = launcher;
+          jf3-dosbox = jf3Launcher;
+          # Building the port also runs its machine, model, JetFighter III, motion and VR tests.
+          jetfighter-port = self.packages.${system}.jetfighter-port;
+          jf1-help = pkgs.runCommand "jf1-dosbox-help" {
+            nativeBuildInputs = [ jf1Launcher ];
+          } ''
+            jf1-dosbox --help > "$out"
+            grep -q 'Run JetFighter I in DOSBox-X' "$out"
+          '';
+          jf1-missing-dir = pkgs.runCommand "jf1-dosbox-missing-dir" {
+            nativeBuildInputs = [ jf1Launcher ];
+          } ''
+            if jf1-dosbox --dir /no/such/jetfighter1; then
+              echo 'expected a missing game directory to fail' >&2
+              exit 1
+            fi
+            touch "$out"
+          '';
+          jf3-help = pkgs.runCommand "jf3-dosbox-help" {
+            nativeBuildInputs = [ jf3Launcher ];
+          } ''
+            jf3-dosbox --help > "$out"
+            grep -q 'Run JetFighter III in DOSBox-X' "$out"
+          '';
+          jf3-missing-cd = pkgs.runCommand "jf3-dosbox-missing-cd" {
+            nativeBuildInputs = [ jf3Launcher ];
+          } ''
+            if jf3-dosbox --cd /no/such/jf3.iso; then
+              echo 'expected a missing CD image to fail' >&2
+              exit 1
+            fi
+            touch "$out"
+          '';
+          help = pkgs.runCommand "jf2-dosbox-help" {
             nativeBuildInputs = [ launcher ];
           } ''
-            jetfighter --help > "$out"
+            jf2-dosbox --help > "$out"
             grep -q 'Run JetFighter II in DOSBox-X' "$out"
             grep -q 'v1.05wp' "$out"
           '';
-          missing-disks = pkgs.runCommand "jetfighter-missing-disks" {
+          missing-disks = pkgs.runCommand "jf2-dosbox-missing-disks" {
             nativeBuildInputs = [ launcher ];
           } ''
-            if jetfighter --disks /no/such/jetfighter-disks; then
+            if jf2-dosbox --disks /no/such/jetfighter-disks; then
               echo 'expected a missing disk directory to fail' >&2
               exit 1
             fi
             touch "$out"
           '';
-          missing-shr = pkgs.runCommand "jetfighter-missing-shr" {
+          missing-shr = pkgs.runCommand "jf2-dosbox-missing-shr" {
             nativeBuildInputs = [ launcher ];
           } ''
-            if jetfighter --source v105 --shr /no/such/jf2.shr; then
+            if jf2-dosbox --source v105 --shr /no/such/jf2.shr; then
               echo 'expected a missing SHR archive to fail' >&2
               exit 1
             fi
@@ -154,36 +244,40 @@
         let pkgs = import nixpkgs { inherit system; };
         in {
           default = pkgs.mkShell {
-            inputsFrom = [ self.packages.${system}.port ];
+            inputsFrom = [ self.packages.${system}.jetfighter-port ];
             packages = [
               pkgs.nasm
               pkgs.dosbox-x
               pkgs._7zz
               pkgs.mtools
               pkgs.python3
-              self.packages.${system}.extractShr
-              self.packages.${system}.jetfighter
+              self.packages.${system}.jf1-dosbox
+              self.packages.${system}.jf2-extract-shr
+              self.packages.${system}.jf2-dosbox
+              self.packages.${system}.jf3-dosbox
+              self.packages.${system}.unpack-jetfighter3
             ];
             shellHook = ''
-              # For --vr with SteamVR, see postFixup of the port.
+              # For --vr with SteamVR, see postFixup of jetfighter-port.
               export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath vrLibraries.${system}}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
               case $- in
                 *i*)
                   printf '%s\n' \
-                    'JetFighter II' \
-                    '=============' \
+                    'JetFighter I, II and III' \
+                    '========================' \
                     '  cmake -S . -B build && cmake --build build && ctest --test-dir build' \
-                    '  build/jetfighter-port local/jf2-105' \
-                    '  build/jetfighter-viewer local/jf2-105' \
-                    '  jetfighter                       v1.05wp in DOSBox-X when _f2.shr is present' \
-                    '  jetfighter --instant             VGA, then Instant Flight' \
-                    '  jetfighter --source floppy       1991 disk images' \
-                    '  jetfighter --install-only        Unpack without starting DOSBox-X' \
-                    '  jetfighter --help' \
-                    'v1.05wp is ../JetFighter-II-Advanced-Tactical-Fighter_DOS_EN/jetfighter-ii/_f2.shr' \
-                    'and installs into ./local/jf2-105.' \
-                    'Floppy images default to ../002753_jet_fighter_2 and install into ./local/jf2.' \
-                    'Neither directory is committed. See docs/findings.md.'
+                    '  build/jetfighter-port <game-dir>     (local/jf2-105, ../jetfighter, local/jf3-cd)' \
+                    '  build/jetfighter-viewer <game-dir>   (local/jf2-105, local/jf3-cd)' \
+                    '  jf1-dosbox                           JetFighter I in DOSBox-X' \
+                    '  jf2-dosbox                           JetFighter II v1.05wp in DOSBox-X' \
+                    '  jf2-dosbox --install-only            Unpack JetFighter II without DOSBox-X' \
+                    '  jf2-dosbox --source floppy           JetFighter II 1991 disk images' \
+                    '  jf3-dosbox                           JetFighter III in DOSBox-X' \
+                    '  unpack-jetfighter3 IMAGE DIR         Unpack a JetFighter III CD image' \
+                    '  jf1-dosbox --help | jf2-dosbox --help | jf3-dosbox --help' \
+                    'v1.05wp defaults to ../JetFighter-II-Advanced-Tactical-Fighter_DOS_EN/jetfighter-ii/_f2.shr' \
+                    'and installs into ./local/jf2-105. Floppy images default to ../002753_jet_fighter_2' \
+                    'and install into ./local/jf2. Neither is committed. See README.md and docs/.'
                   ;;
               esac
             '';

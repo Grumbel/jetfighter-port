@@ -35,8 +35,8 @@ The port takes an unpacked game directory. `JF2.EXE` starts JetFighter II,
 JetFighter III. Unpack v1.05wp once, then start:
 
 ```sh
-nix run . -- --install-only
-nix run .#port -- local/jf2-105
+nix run .#jf2-dosbox -- --install-only
+nix run . -- local/jf2-105
 ```
 
 | Option | Effect |
@@ -60,7 +60,7 @@ nix run .#port -- local/jf2-105
 For example, a night landing with the native view:
 
 ```sh
-nix run .#port -- --native --approach oakland --flight-time 23:00 local/jf2-105
+nix run . -- --native --approach oakland --flight-time 23:00 local/jf2-105
 ```
 
 These options skip title, menus and briefing. Leaving the flight leads to the
@@ -77,7 +77,7 @@ A directory that has `JF.EXE` and no `JF2.EXE` starts JetFighter I.
 `--program` overrides that.
 
 ```sh
-nix run .#port -- --native ../jetfighter
+nix run . -- --native ../jetfighter
 ```
 
 The startup screens are `ELOGO6.PCC`, `EVEL2.PCC` and `SBOR.PCX`. When
@@ -100,7 +100,7 @@ start:
 
 ```sh
 nix run .#unpack-jetfighter3 -- JETFIGHTER3.img local/jf3-cd
-nix run .#port -- local/jf3-cd
+nix run . -- local/jf3-cd
 ```
 
 There is nothing to install: the directory is both the CD and the original of
@@ -109,7 +109,7 @@ directory. The port writes a `JF3.CFG` for a Sound Blaster 16 and a calibrated
 joystick. The game's own editor changes everything in it:
 
 ```sh
-nix run .#port -- --program 'DRIVERS\JF3CFG.EXE' local/jf3-cd
+nix run . -- --program 'DRIVERS\JF3CFG.EXE' local/jf3-cd
 ```
 
 `--cd DIR` takes the movies and the terrain from another directory than the
@@ -207,9 +207,9 @@ recenters. See [docs/vr.md](docs/vr.md).
 OpenGL code the native view uses in a flight.
 
 ```sh
-nix run .#viewer -- local/jf2-105
-nix run .#viewer -- --tile ORAA local/jf2-105
-nix run .#viewer -- --list local/jf2-105
+nix run .#jetfighter-viewer -- local/jf2-105
+nix run .#jetfighter-viewer -- --tile ORAA local/jf2-105
+nix run .#jetfighter-viewer -- --list local/jf2-105
 ```
 
 Left and Right change the model, `T` the map tile, Up and Down the level of
@@ -223,8 +223,8 @@ With the CD of JetFighter III in place of the game it shows that game's textured
 models and terrain:
 
 ```sh
-nix run .#viewer -- local/jf3-cd
-nix run .#viewer -- --tile 578,111 local/jf3-cd
+nix run .#jetfighter-viewer -- local/jf3-cd
+nix run .#jetfighter-viewer -- --tile 578,111 local/jf3-cd
 ```
 
 `T` changes between model and terrain, the arrow keys go to the next tile, `G` moves all
@@ -252,7 +252,7 @@ From this directory, with the v1.05wp tree at
 (`_f2.shr` plus `install.cfg`):
 
 ```sh
-nix run
+nix run .#jf2-dosbox
 ```
 
 The first launch extracts `_f2.shr` into `local/jf2-105/` and starts
@@ -261,14 +261,27 @@ menu, **8** is Instant Flight. `--instant` types that key about 16
 seconds after launch, which matches the default speed of 12000 cycles.
 
 ```sh
-nix run . -- --instant
-nix run . -- --video ask
-nix run . -- --cycles 8000
-nix run . -- --shr /path/to/jetfighter-ii
+nix run .#jf2-dosbox -- --instant
+nix run .#jf2-dosbox -- --video ask
+nix run .#jf2-dosbox -- --cycles 8000
+nix run .#jf2-dosbox -- --shr /path/to/jetfighter-ii
 ```
 
-`nix develop` provides the same `jetfighter` command plus DOSBox-X, 7zz,
-mtools, the SHR extractor and Python.
+`nix develop` provides the same `jf2-dosbox` command plus `jf1-dosbox`,
+`jf3-dosbox`, DOSBox-X, 7zz, mtools, the SHR extractor, `unpack-jetfighter3`
+and Python.
+
+```sh
+nix run .#jf1-dosbox -- ../jetfighter
+nix run .#jf3-dosbox -- local/jf3.iso
+```
+
+`jf1-dosbox` defaults to `../jetfighter` and enables `386_prefetch` for
+`EDATA.EXE`; when the intro screens are absent it passes `B` to `JF.EXE`.
+`jf3-dosbox` defaults to the first found of `local/jf3.iso`,
+`../JETFIGHTER3/JETFIGHTER3.cue` and `local/jf3-cd`, installs into
+`local/jf3-dosbox` (mounted as `C:\`) on first run if `C:\JF3\JF3.CFG` is
+missing, and runs `C:\JF3\JF3.EXE` afterwards.
 
 `local/` holds the unpacked game, `ROSTER.DAT` and anything the game
 writes. It is gitignored. `--install-only` unpacks without starting
@@ -278,7 +291,7 @@ DOSBox-X. v1.05wp goes to `local/jf2-105`. The floppy unpack goes to
 ## Floppy disks
 
 ```sh
-nix run . -- --source floppy
+nix run .#jf2-dosbox -- --source floppy
 ```
 
 Default disk directory: `../002753_jet_fighter_2/` (`disk1.img` and
