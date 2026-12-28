@@ -3,29 +3,36 @@ SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-# JetFighter II
+# JetFighter
 
-Linux port of Velocity's *JetFighter II: Advanced Tactical Fighter*, in
-its first stage: `jetfighter-port` runs the original program files on an
-emulated CPU (Unicorn), with DOS, the BIOS and the PC hardware replaced
-by host code and SDL3. No part of the running game is native code yet; the
-[model viewer](#model-viewer) is a first step.
+Linux port of Velocity's *JetFighter: The Adventure* (1992) and *JetFighter
+II: Advanced Tactical Fighter*, and of Mission Studios' *JetFighter III*
+(1996). `jetfighter-port` runs the original program files on an emulated CPU
+(Unicorn). DOS, the BIOS and the PC hardware are host code and SDL3.
+JetFighter III's programs run in 32-bit protected mode, so the port is a DPMI
+host as well.
 
-The Nix flake also unpacks a local copy of the game and can run it in
+A flight can be drawn again with OpenGL, at the window's resolution or on a
+headset, with the original's instruments on top. The
+[model viewer](#model-viewer) shows the models and the terrain on their own.
+
+The Nix flake also unpacks a local copy of JetFighter II and can run it in
 DOSBox-X for comparison. The game files are not part of this repository
 and are never copied into the Nix store.
 
-Three distributions are supported. The 1996 hard-disk package **v 1.05wp**
-is the JetFighter II that reaches the cockpit, and the one whose flight
-the OpenGL view rebuilds. The 1991 floppy set reaches the menus, and
-Instant Flight on those disks returns to the main menu. *JetFighter: The
-Adventure* (1992, `JF.EXE`) runs from its own directory: the same window,
-sound and input, and the OpenGL view rebuilds its flights as well. The notes
-are in [docs/findings.md](docs/findings.md).
+JetFighter II comes as two distributions. The 1996 hard-disk package
+**v 1.05wp** reaches the cockpit. The 1991 floppy set reaches the menus, and
+Instant Flight on those disks returns to the main menu. JetFighter I and
+JetFighter III run from their own directories. The OpenGL view rebuilds the
+flights of v1.05wp, of JetFighter I and of JetFighter III. The notes are in
+[docs/findings.md](docs/findings.md), [docs/jetfighter1.md](docs/jetfighter1.md)
+and [docs/jetfighter3.md](docs/jetfighter3.md).
 
 ## Run the port
 
-The port takes an unpacked v1.05wp directory. Unpack it once, then start:
+The port takes an unpacked game directory. `JF2.EXE` starts JetFighter II,
+`JF.EXE` without a `JF2.EXE` starts JetFighter I, and `JF3.EXE` starts
+JetFighter III. Unpack v1.05wp once, then start:
 
 ```sh
 nix run . -- --install-only
@@ -60,6 +67,10 @@ These options skip title, menus and briefing. Leaving the flight leads to the
 main menu as usual. The original menu does not offer the F-16 for missions that
 start on the carrier; `--mission` does not check that.
 
+The game directory is only read. Files the game writes, such as `ROSTER.DAT`
+or JetFighter III's pilots, go to `$XDG_STATE_HOME/jetfighter-port` (by default
+`~/.local/state/jetfighter-port`) and take precedence over the originals.
+
 ### JetFighter I
 
 A directory that has `JF.EXE` and no `JF2.EXE` starts JetFighter I.
@@ -78,10 +89,6 @@ which is the game's own way past those screens.
 (default), F-16 and F/A-18. There is no Instant Flight, and the missions follow the
 pilot's progress, so `--instant`, `--mission` and `--weapons` do not apply.
 [docs/jetfighter1.md](docs/jetfighter1.md) describes the differences inside.
-
-The game directory is only read. Files the game writes, such as
-`ROSTER.DAT`, go to `$XDG_STATE_HOME/jetfighter-port` (by default
-`~/.local/state/jetfighter-port`) and take precedence over the originals.
 
 All keys are listed in [docs/keys.md](docs/keys.md). In short: the numeric
 keypad steers, `1` to `0` set the throttle, `Esc` opens the in-flight menu.
@@ -106,13 +113,15 @@ nix run .#port -- --program 'DRIVERS\JF3CFG.EXE' local/jf3-cd
 ```
 
 `--cd DIR` takes the movies and the terrain from another directory than the
-programs. The default for `--cycles` is 100000. Flights begin in 320x200;
-Shift+F9 to Shift+F12 change that in the cockpit, and 640x480 asks for a higher
-number of cycles than most computers can emulate. The port then lowers the speed, so that
-the sound stays whole and only the number of pictures suffers; `--native` shows the way
-between those as smoothly as the display can. The options that lead straight
-into a flight are for the first two games; `--native`, `--stereo` and `--vr` work. How the game works is in
-[docs/jetfighter3.md](docs/jetfighter3.md).
+programs. The default for `--cycles` is 100000. Flights begin in 320x200.
+Shift+F9 to Shift+F12 change that in the cockpit, through 640x350 and 640x400
+up to 640x480, which asks for more cycles than most computers can emulate.
+The port then lowers the speed, so the sound stays whole and only the number
+of pictures suffers. With `--native`, filling the game's polygons returns
+at once, and a thread of its own draws the way from one picture to the next
+at the rate of the display. The options that lead straight into a flight
+are for the first two games; `--native`, `--stereo` and `--vr` work. How the
+game works is in [docs/jetfighter3.md](docs/jetfighter3.md).
 
 ### Gamepad and joystick
 
@@ -142,11 +151,15 @@ joystick calibrated and on. Delete it to get that back after a change in the gam
 
 ### Sound
 
-PC speaker and AdLib are emulated, Sound Blaster is not. The port selects
-AdLib. It does so by writing a changed copy of `ROSTER.DAT` to the state
-directory, as long as the one there is missing or still the original. To
-use the PC speaker, choose it in Setup / Options, 1-USER PREFERENCES, key
-`2`, or in flight with `Esc`, `O`, and leave through EXIT TO DOS.
+JetFighter I and II use the PC speaker and AdLib, both emulated. JetFighter II
+comes set to the PC speaker. The port selects AdLib by writing a changed copy
+of `ROSTER.DAT` to the state directory, as long as the one there is missing or
+still the original. To use the PC speaker, choose it in Setup / Options,
+1-USER PREFERENCES, key `2`, or in flight with `Esc`, `O`, and leave through
+EXIT TO DOS.
+
+JetFighter III uses a Sound Blaster 16 for sampled sound and an OPL3 for its
+music. The port emulates both, and the `JF3.CFG` it writes selects them.
 
 For scripted runs without a display, `--headless --run-ms MS` takes timed
 `--key`, `--pad`, `--stick`, `--screenshot`, `--wav`, `--dump` and `--trace`
@@ -159,9 +172,11 @@ ctest --test-dir build
 
 `src/flight_setup.cpp` starts flights without the menu,
 `src/machine.cpp` is the CPU, ports and interrupts, `src/bios.cpp` and
-`src/dos.cpp` the services, `src/prefetch.cpp` the 1991 decryptor,
-`src/vga.cpp` the display, `src/gamepad.cpp` the gamepad layout,
-`src/sdl_host.cpp` the window, sound and input.
+`src/dos.cpp` the services, `src/dpmi.cpp` the protected mode of
+JetFighter III, `src/prefetch.cpp` the 1991 decryptor, `src/vga.cpp` the
+display, `src/soundblaster.cpp` the sampled sound of JetFighter III,
+`src/gamepad.cpp` the gamepad layout, `src/sdl_host.cpp` the window, sound
+and input, `src/vr_headset.cpp` the headset.
 
 ## Native 3D view
 
@@ -170,14 +185,16 @@ ctest --test-dir build
 fills the window, whatever its shape, and follows when it is resized: a wide
 window shows more to the sides, a high one more sky. The instruments keep their
 4:3 shape in the middle. So do menus and the map, which stay pictures.
-Unlike in the original, water fades into the haze like the land does.
-`--gles` uses OpenGL ES 2.0, `--stereo` draws both eyes side by side. The
-rebuilt worlds are those of v1.05wp in VGA and of JetFighter I. Other builds show
-their own picture in that window.
+Unlike in the original, water fades into the haze like the land does. In
+v1.05wp a night flight is dark, with lit windows, and aircraft and buildings
+cast shadows. `--gles` uses OpenGL ES 2.0 for JetFighter I and II.
+JetFighter III needs OpenGL 3.3. `--stereo` draws both eyes side by side. The
+rebuilt worlds are those of v1.05wp in VGA and of JetFighter I. Other builds
+of those two show their own picture in that window.
 
-It works for JetFighter III, too, in all of its video modes: terrain, airports, models, cockpit,
-clouds, stars and explosions are drawn with textures from the CD, and the displays of the cockpit
-come from the running game.
+It works for JetFighter III, too, in all of its video modes: terrain, airports,
+shadows, models, cockpit, clouds, stars and explosions are drawn with textures
+from the CD, and the displays of the cockpit come from the running game.
 
 `--vr` shows the same on a headset through OpenXR (SteamVR, Monado, WiVRn), with
 the panel in front of the seat and the head free to look around. JetFighter III's
@@ -186,8 +203,8 @@ recenters. See [docs/vr.md](docs/vr.md).
 
 ## Model viewer
 
-`jetfighter-viewer` shows the 3D models and map tiles of v1.05wp with native
-code and OpenGL. It is the start of a new renderer for the port.
+`jetfighter-viewer` shows the 3D models and map tiles of v1.05wp with the
+OpenGL code the native view uses in a flight.
 
 ```sh
 nix run .#viewer -- local/jf2-105
@@ -218,7 +235,9 @@ The formats of the earlier games are described in
 [docs/model_format.md](docs/model_format.md), the drawing of HUD and panel in [docs/cockpit.md](docs/cockpit.md).
 `src/world_state.cpp` reads the world of a running flight,
 `src/model_data.cpp` reads the files, `src/model_draw.cpp` turns a model into
-polygons and lines, `src/gl_view.cpp` draws them. With
+polygons and lines, `src/gl_view.cpp` draws them. `src/third_scene.cpp` reads
+a flight of JetFighter III, `src/textured_view.cpp` draws it, and
+`src/third_motion.cpp` moves between its pictures. With
 `cmake -DJF2_GAME_DIR=$PWD/local/jf2-105`, `ctest` also compares every model
 with what the original code draws.
 It also makes eight flights, two of them in the dark, and checks that the native view holds
