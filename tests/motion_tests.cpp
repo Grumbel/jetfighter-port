@@ -132,12 +132,36 @@ void times() {
     const auto c = line.at(15, gone);
     CHECK(c.last && c.part == 1 && c.from == c.to);
 }
+
+// A menu, where a display with 60 pictures per second gets each of the machine's 70
+// frames when it comes, must not leave a pause for afterwards.
+void pace() {
+    using namespace std::chrono_literals;
+    using Time = std::chrono::steady_clock::time_point;
+    constexpr auto period = 16667us, frame = 14268us;
+    Time now{}, next{};
+    for (int i = 0; i < 5000; ++i) {
+        now += frame;
+        next = next_picture(next, now, period);
+        CHECK(next >= now && next <= now + period);
+    }
+    // While something moves, a little lateness does not change the rate.
+    const Time begin = next;
+    for (int i = 1; i <= 100; ++i) {
+        next = next_picture(next, next + 300us, period);
+        CHECK(next == begin + i * period);
+    }
+    // But what was missed is not made up for.
+    now = next + 1s;
+    CHECK(next_picture(next, now, period) == now);
+}
 } // namespace
 } // namespace jf2::third
 
 int main() {
     jf2::third::moments();
     jf2::third::times();
+    jf2::third::pace();
     if (jf2::third::failures)
         std::printf("%d failures\n", jf2::third::failures);
     return jf2::third::failures ? 1 : 0;

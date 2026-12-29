@@ -395,9 +395,9 @@ struct GlPresenter::Impl {
                     }
                     w = width;
                     h = height;
-                    next = std::max(next + std::chrono::duration_cast<Clock::duration>(
-                                               std::chrono::duration<double>(1 / refresh)),
-                                    Clock::now());
+                    next = third::next_picture(next, Clock::now(),
+                                               std::chrono::duration_cast<Clock::duration>(
+                                                   std::chrono::duration<double>(1 / refresh)));
                 }
                 const auto start = Clock::now();
                 if (scenes.empty()) {

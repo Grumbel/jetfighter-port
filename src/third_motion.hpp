@@ -3,7 +3,9 @@
 
 #pragma once
 #include "third_scene.hpp"
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <deque>
 #include <vector>
@@ -42,5 +44,15 @@ class Timeline {
     double delay_ = 0, shown_ = 0;
     bool running_ = false;
 };
+
+// When to draw the picture after the one that begins now and was due at a time. Those
+// that come late are not made up for. One that comes early, because the machine had
+// something new while nothing moved, does not put off the next by more than a period:
+// the machine has more frames than many displays, and that would add up in a menu.
+inline std::chrono::steady_clock::time_point
+next_picture(std::chrono::steady_clock::time_point due, std::chrono::steady_clock::time_point now,
+             std::chrono::steady_clock::duration period) {
+    return std::clamp(due + period, now, now + period);
+}
 
 } // namespace jf2::third
