@@ -111,6 +111,12 @@ Drive::Drive(fs::path game, fs::path state, std::string home, std::vector<Cd> cd
     home_ = "C:\\" + home;
 }
 
+void Drive::insert(std::string_view label) {
+    const auto cd = std::ranges::find(cds_, label, &Cd::label);
+    if (cd != cds_.end())
+        std::iter_swap(cds_.begin(), cd);
+}
+
 unsigned Drive::drive_of(std::string_view path) const {
     if (path.size() < 2 || path[1] != ':')
         return current_;

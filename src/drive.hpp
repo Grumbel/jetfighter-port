@@ -33,7 +33,8 @@ struct DirEntry {
 //
 // JetFighter I and II see drive C: as one flat directory. JetFighter III has
 // directories: the game is in C:\JF3, and its CD is drive D:. Full Burn is in
-// C:\JFFB and has four CDs. Each gets a drive, so that none has to be changed.
+// C:\JFFB and has four CDs. Each gets a drive, but the label is only looked for in
+// D:, so the CDs trade places.
 class Drive {
   public:
     Drive(std::filesystem::path game, std::filesystem::path state);
@@ -61,6 +62,8 @@ class Drive {
     bool is_cd(unsigned drive) const { return drive > 2 && drive - 3 < cds_.size(); }
     unsigned cd_count() const { return unsigned(cds_.size()); }
     const std::string &label(unsigned drive) const { return cds_.at(drive - 3).label; }
+    // Puts the CD with this label into drive D:, and the one there into its drive.
+    void insert(std::string_view label);
     // The drive that a path means.
     unsigned drive_of(std::string_view dos_path) const;
     // The current directory without drive and leading backslash.

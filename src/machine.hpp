@@ -293,6 +293,9 @@ class Machine {
         uc_engine *uc;
         uc_hook hook;
     };
+    std::unique_ptr<Watch> add_watch(std::uint32_t address, std::function<void()> callback);
+    void change_cds();
+    std::unique_ptr<Watch> cd_check_; // stays when the others are cleared
     std::vector<std::unique_ptr<Watch>> watches_;
     uc_engine *uc_ = nullptr; // real mode
     std::uint8_t *memory_ = nullptr;
@@ -306,7 +309,7 @@ class Machine {
     std::vector<std::int16_t> digital_; // its output that is not mixed yet
     void deliver_mouse_events();
     MouseState mouse_;
-    std::uint64_t mouse_asked_ = 0;             // in cycles
+    std::uint64_t mouse_asked_ = 0; // in cycles
     // Where the menus of the third game or of Full Burn keep the cursor, by linear
     // addresses, which are 0 if not found.
     struct GuestCursor {

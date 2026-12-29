@@ -31,9 +31,9 @@ enum Trap : unsigned {
     irq_return, // where interrupt handlers in protected mode return to
     fault_return,
     callback_return,
-    ring3,          // reached once, when the CPU is set up
-    save_state,     // nothing to save: a far return
-    first_callback, // real mode calls these
+    ring3,                         // reached once, when the CPU is set up
+    save_state,                    // nothing to save: a far return
+    first_callback,                // real mode calls these
     set_window = Vga::svga_number, // the function that VESA mode information names
     bad_selector,                  // loads a selector that is not there
 };
@@ -50,10 +50,10 @@ constexpr unsigned reflect_cycles = 2000;
 constexpr std::uint32_t real_stack = 0xf000, real_stack_size = 0x800; // tops, going down
 
 constexpr std::array<int, 16> register_ids{
-    UC_X86_REG_EDI, UC_X86_REG_ESI, UC_X86_REG_EBP,    UC_X86_REG_EBX,
-    UC_X86_REG_EDX, UC_X86_REG_ECX, UC_X86_REG_EAX,    UC_X86_REG_ESP,
+    UC_X86_REG_EDI, UC_X86_REG_ESI,    UC_X86_REG_EBP, UC_X86_REG_EBX,
+    UC_X86_REG_EDX, UC_X86_REG_ECX,    UC_X86_REG_EAX, UC_X86_REG_ESP,
     UC_X86_REG_EIP, UC_X86_REG_EFLAGS, UC_X86_REG_SS,  UC_X86_REG_CS,
-    UC_X86_REG_DS,  UC_X86_REG_ES,  UC_X86_REG_FS,     UC_X86_REG_GS};
+    UC_X86_REG_DS,  UC_X86_REG_ES,     UC_X86_REG_FS,  UC_X86_REG_GS};
 
 struct DpmiError {
     std::uint16_t code;
@@ -68,12 +68,8 @@ std::uint32_t Machine::wide_reg(int id) const {
     check(uc_reg_read(dpmi_->uc, id, &value));
     return value;
 }
-void Machine::wide_reg(int id, std::uint32_t value) {
-    check(uc_reg_write(dpmi_->uc, id, &value));
-}
-void Machine::wide_half(int id, std::uint16_t value) {
-    check(uc_reg_write(dpmi_->uc, id, &value));
-}
+void Machine::wide_reg(int id, std::uint32_t value) { check(uc_reg_write(dpmi_->uc, id, &value)); }
+void Machine::wide_half(int id, std::uint16_t value) { check(uc_reg_write(dpmi_->uc, id, &value)); }
 
 Registers Machine::registers(bool of_protected) const {
     Registers r;
@@ -154,7 +150,8 @@ static std::uint64_t with_limit(std::uint64_t descriptor, std::uint32_t limit) {
 std::uint16_t Machine::new_selectors(unsigned count) {
     auto &used = dpmi_->selectors;
     for (unsigned first = first_selector; first + count <= used.size(); ++first) {
-        if (std::any_of(used.begin() + first, used.begin() + first + count, [](bool b) { return b; }))
+        if (std::any_of(used.begin() + first, used.begin() + first + count,
+                        [](bool b) { return b; }))
             continue;
         for (unsigned i = 0; i < count; ++i) {
             used[first + i] = true;
@@ -168,8 +165,8 @@ std::uint16_t Machine::new_selectors(unsigned count) {
 std::uint16_t Machine::new_segment(std::uint32_t base, std::uint32_t limit, std::uint8_t rights,
                                    bool wide) {
     const auto selector = new_selectors(1);
-    descriptor(selector, with_limit((std::uint64_t(rights) << 40) | (std::uint64_t(wide) << 54),
-                                    limit));
+    descriptor(selector,
+               with_limit((std::uint64_t(rights) << 40) | (std::uint64_t(wide) << 54), limit));
     segment_base(selector, base);
     return selector;
 }
@@ -199,8 +196,7 @@ void Machine::create_protected_cpu() {
     uc_engine *const uc = dpmi_->uc;
     check(uc_mem_map_ptr(uc, 0, 0xa0000, UC_PROT_ALL, memory_));
     map_graphics(uc);
-    check(uc_mem_map_ptr(uc, 0xb0000, Dpmi::memory_end - 0xb0000, UC_PROT_ALL,
-                         memory_ + 0xb0000));
+    check(uc_mem_map_ptr(uc, 0xb0000, Dpmi::memory_end - 0xb0000, UC_PROT_ALL, memory_ + 0xb0000));
     check(uc_mem_map_ptr(uc, Dpmi::frame_buffer, Vga::svga_memory_size, UC_PROT_ALL,
                          vga_.svga_memory().data()));
     add_hooks(uc, true);
@@ -209,8 +205,8 @@ void Machine::create_protected_cpu() {
     const uc_x86_mmr table{0, Dpmi::ldt, Dpmi::ldt_size - 1, 0x8200};
     check(uc_reg_write(uc, UC_X86_REG_LDTR, &table));
     // DOS/4GW reads the data of the BIOS through selector 40h, as under Windows.
-    const std::uint64_t bios_data = with_limit(std::uint64_t(data_rights | 1) << 40, 0xffff) |
-                                    (std::uint64_t(0x400) << 16);
+    const std::uint64_t bios_data =
+        with_limit(std::uint64_t(data_rights | 1) << 40, 0xffff) | (std::uint64_t(0x400) << 16);
     std::memcpy(memory_ + Dpmi::gdt + 0x40, &bios_data, 8);
     const uc_x86_mmr global{0, Dpmi::gdt, 0x47, 0};
     check(uc_reg_write(uc, UC_X86_REG_GDTR, &global));
@@ -229,12 +225,12 @@ void Machine::create_protected_cpu() {
                                 stack_selector};
     check(uc_mem_write(uc, esp, frame, sizeof frame));
     wide_reg(UC_X86_REG_ESP, esp);
-    const auto status =
-        uc_emu_start(uc, rom * 16u + handlers + 2, 0xffffffff, 0, 0); // an IRET
+    const auto status = uc_emu_start(uc, rom * 16u + handlers + 2, 0xffffffff, 0, 0); // an IRET
     if (!failure_.empty())
         throw std::runtime_error(failure_);
     check(status);
     find_pending_exception();
+    change_cds();
 }
 
 // Unicorn hands exceptions to a hook and never notes that they were delivered, so
@@ -292,8 +288,7 @@ void Machine::enter_protected() {
     d.frames.clear();
     d.stacks_used = 0;
     d.hooked.fill(false);
-    std::memset(memory_ + Dpmi::ldt + first_selector * 8, 0,
-                Dpmi::ldt_size - first_selector * 8);
+    std::memset(memory_ + Dpmi::ldt + first_selector * 8, 0, Dpmi::ldt_size - first_selector * 8);
     for (unsigned n = 0; n < 256; ++n)
         d.interrupts[n] = {rom_selector, handlers + n * handler_size};
     for (unsigned n = 0; n < 32; ++n)
@@ -309,8 +304,8 @@ void Machine::enter_protected() {
     r.cs = new_segment(cs * 16u, 0xffff, code_rights, false);
     r.ds = new_segment(old_ds * 16u, 0xffff, data_rights, false);
     // The size of the stack segment follows the kind of program.
-    r.ss = old_ss == old_ds && !d.wide ? r.ds
-                                       : new_segment(old_ss * 16u, 0xffff, data_rights, d.wide);
+    r.ss =
+        old_ss == old_ds && !d.wide ? r.ds : new_segment(old_ss * 16u, 0xffff, data_rights, d.wide);
     r.es = new_segment(psp_ * 16u, 0xff, data_rights, false);
     r.fs = r.gs = 0;
     r.eflags = (r.eflags & 0xffff & ~(nested_flag | 1)) | 0x3002;
@@ -399,11 +394,11 @@ bool Machine::serve_directly(const Registers &r, std::uint16_t offset) {
     const unsigned number = unsigned(offset - stubs) / stub_size, ah = (r.eax >> 8) & 0xff;
     if (offset < stubs || number > 0xff || offset != stubs + number * stub_size)
         return false;
-    const bool simple =
-        number == 0x10 || number == 0x11 || number == 0x12 || number == 0x15 || number == 0x1a ||
-        number == 0x2f || number == 0x33 || (number == 0x16 && (ah & 0xf) == 1) ||
-        (number == 0x21 && ah > 0x0c && ah != 0x31 && ah != 0x4b && ah != 0x4c &&
-         !(ah == 0x3f && !(r.ebx & 0xffff))); // standard input
+    const bool simple = number == 0x10 || number == 0x11 || number == 0x12 || number == 0x15 ||
+                        number == 0x1a || number == 0x2f || number == 0x33 ||
+                        (number == 0x16 && (ah & 0xf) == 1) ||
+                        (number == 0x21 && ah > 0x0c && ah != 0x31 && ah != 0x4b && ah != 0x4c &&
+                         !(ah == 0x3f && !(r.ebx & 0xffff))); // standard input
     if (!simple)
         return false;
     Registers now = r;
@@ -569,15 +564,9 @@ void Machine::real_callback(unsigned index) {
     const std::uint32_t values[]{r.edi, r.esi, r.ebp, 0, r.ebx, r.edx, r.ecx, r.eax};
     for (unsigned i = 0; i < 8; ++i)
         wide_poke(at + i * 4, 4, values[i]);
-    const std::uint16_t halves[]{std::uint16_t(r.eflags),
-                                 r.es,
-                                 r.ds,
-                                 r.fs,
-                                 r.gs,
-                                 std::uint16_t(r.eip),
-                                 r.cs,
-                                 std::uint16_t(r.esp),
-                                 r.ss};
+    const std::uint16_t halves[]{
+        std::uint16_t(r.eflags), r.es, r.ds, r.fs, r.gs, std::uint16_t(r.eip), r.cs,
+        std::uint16_t(r.esp),    r.ss};
     for (unsigned i = 0; i < 9; ++i)
         wide_poke(at + 0x20 + i * 2, 2, halves[i]);
     d.frames.push_back({Frame::callback, r, registers(true), at, false});
@@ -900,8 +889,8 @@ void Machine::dpmi_service(std::uint16_t function, bool on_stack) {
             set(UC_X86_REG_BX, largest);
             throw DpmiError{8};
         }
-        const auto selector = new_segment(segment * 16u, std::max(1u, bx * 16u) - 1, data_rights,
-                                          false);
+        const auto selector =
+            new_segment(segment * 16u, std::max(1u, bx * 16u) - 1, data_rights, false);
         d.dos_blocks[selector] = segment;
         set(UC_X86_REG_AX, segment);
         set(UC_X86_REG_DX, selector);
@@ -981,8 +970,8 @@ void Machine::dpmi_service(std::uint16_t function, bool on_stack) {
             throw DpmiError{0x8015};
         *found = {true, {r.ds, d.wide ? r.esi : r.esi & 0xffff}, {r.es, edi}};
         set(UC_X86_REG_CX, rom);
-        set(UC_X86_REG_DX, std::uint16_t(traps + (first_callback + (found - d.callbacks.begin())) *
-                                                     trap_size));
+        set(UC_X86_REG_DX,
+            std::uint16_t(traps + (first_callback + (found - d.callbacks.begin())) * trap_size));
         break;
     }
     case 0x0304: {
@@ -1023,9 +1012,8 @@ void Machine::dpmi_service(std::uint16_t function, bool on_stack) {
         }
         gap(Dpmi::memory_end);
         const std::uint32_t pages = total / 4096, all = Dpmi::heap_size / 4096;
-        const std::uint32_t values[]{largest, largest / 4096, largest / 4096, all,
-                                     pages,   pages,          all,            pages,
-                                     0};
+        const std::uint32_t values[]{
+            largest, largest / 4096, largest / 4096, all, pages, pages, all, pages, 0};
         const auto to = segment_base(r.es) + edi;
         for (unsigned i = 0; i < 12; ++i)
             wide_poke(to + i * 4, 4, i < 9 ? values[i] : 0xffffffff);
@@ -1073,9 +1061,8 @@ void Machine::dpmi_service(std::uint16_t function, bool on_stack) {
         set(UC_X86_REG_CX, 4096);
         break;
     case 0x0800:
-        if (pair_bx_cx >= 0x100000 &&
-            (pair_bx_cx < Dpmi::frame_buffer ||
-             pair_bx_cx >= Dpmi::frame_buffer + Vga::svga_memory_size))
+        if (pair_bx_cx >= 0x100000 && (pair_bx_cx < Dpmi::frame_buffer ||
+                                       pair_bx_cx >= Dpmi::frame_buffer + Vga::svga_memory_size))
             throw DpmiError{0x8021};
         break; // at the address it has
     case 0x0801:
@@ -1084,11 +1071,10 @@ void Machine::dpmi_service(std::uint16_t function, bool on_stack) {
     case 0x0901:
     case 0x0902: {
         const auto flags = wide_reg(UC_X86_REG_EFLAGS);
-        check(uc_reg_write(d.uc, UC_X86_REG_AL,
-                           (flags & interrupt_flag) ? "\1" : "\0"));
+        check(uc_reg_write(d.uc, UC_X86_REG_AL, (flags & interrupt_flag) ? "\1" : "\0"));
         if (function != 0x0902)
-            wide_reg(UC_X86_REG_EFLAGS, function & 1 ? flags | interrupt_flag
-                                                     : flags & ~interrupt_flag);
+            wide_reg(UC_X86_REG_EFLAGS,
+                     function & 1 ? flags | interrupt_flag : flags & ~interrupt_flag);
         if (function != 0x0902 && on_stack)
             protected_flag(interrupt_flag, function & 1, true);
         break;

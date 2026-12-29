@@ -243,16 +243,47 @@ void Machine::install_rom() {
     }
     // The mouse's interrupt calls a program's handler with the registers that
     // deliver_mouse_events() leaves behind this code.
-    constexpr std::uint8_t mouse[]{
-        0x60, 0x1e, 0x06,                         // PUSHA; PUSH DS; PUSH ES
-        0x2e, 0xa1, mouse_values, mouse_code >> 8,           // MOV AX, CS:[events]
-        0x2e, 0x8b, 0x1e, mouse_values + 2, mouse_code >> 8,  // MOV BX, CS:[buttons]
-        0x2e, 0x8b, 0x0e, mouse_values + 4, mouse_code >> 8,  // MOV CX, CS:[x]
-        0x2e, 0x8b, 0x16, mouse_values + 6, mouse_code >> 8,  // MOV DX, CS:[y]
-        0x2e, 0x8b, 0x36, mouse_values + 8, mouse_code >> 8,  // MOV SI, CS:[motion x]
-        0x2e, 0x8b, 0x3e, mouse_values + 10, mouse_code >> 8, // MOV DI, CS:[motion y]
-        0x2e, 0xff, 0x1e, mouse_values + 12, mouse_code >> 8, // CALL FAR CS:[handler]
-        0x07, 0x1f, 0x61, 0xcf};                  // POP ES; POP DS; POPA; IRET
+    constexpr std::uint8_t mouse[]{0x60,
+                                   0x1e,
+                                   0x06, // PUSHA; PUSH DS; PUSH ES
+                                   0x2e,
+                                   0xa1,
+                                   mouse_values,
+                                   mouse_code >> 8, // MOV AX, CS:[events]
+                                   0x2e,
+                                   0x8b,
+                                   0x1e,
+                                   mouse_values + 2,
+                                   mouse_code >> 8, // MOV BX, CS:[buttons]
+                                   0x2e,
+                                   0x8b,
+                                   0x0e,
+                                   mouse_values + 4,
+                                   mouse_code >> 8, // MOV CX, CS:[x]
+                                   0x2e,
+                                   0x8b,
+                                   0x16,
+                                   mouse_values + 6,
+                                   mouse_code >> 8, // MOV DX, CS:[y]
+                                   0x2e,
+                                   0x8b,
+                                   0x36,
+                                   mouse_values + 8,
+                                   mouse_code >> 8, // MOV SI, CS:[motion x]
+                                   0x2e,
+                                   0x8b,
+                                   0x3e,
+                                   mouse_values + 10,
+                                   mouse_code >> 8, // MOV DI, CS:[motion y]
+                                   0x2e,
+                                   0xff,
+                                   0x1e,
+                                   mouse_values + 12,
+                                   mouse_code >> 8, // CALL FAR CS:[handler]
+                                   0x07,
+                                   0x1f,
+                                   0x61,
+                                   0xcf}; // POP ES; POP DS; POPA; IRET
     static_assert(sizeof mouse <= mouse_values);
     write(linear(rom, mouse_code), mouse);
     poke16(0x74 * 4, mouse_code);
@@ -392,14 +423,10 @@ void Machine::poll_interrupts() {
 
 void Machine::deliver_mouse_events() {
     aim_motion();
-    const std::uint16_t values[]{mouse_.events,
-                                 std::uint16_t(mouse_.buttons),
-                                 std::uint16_t(mouse_.x),
-                                 std::uint16_t(mouse_.y),
-                                 std::uint16_t(mouse_.motion_x),
-                                 std::uint16_t(mouse_.motion_y),
-                                 mouse_.handler_offset,
-                                 mouse_.handler_segment};
+    const std::uint16_t values[]{
+        mouse_.events,           std::uint16_t(mouse_.buttons),  std::uint16_t(mouse_.x),
+        std::uint16_t(mouse_.y), std::uint16_t(mouse_.motion_x), std::uint16_t(mouse_.motion_y),
+        mouse_.handler_offset,   mouse_.handler_segment};
     for (unsigned i = 0; i < std::size(values); ++i)
         poke16(linear(rom, mouse_code + mouse_values + 2 * i), values[i]);
     mouse_.events = 0;
@@ -767,8 +794,14 @@ Screen Machine::screen() const {
 }
 
 void Machine::watch(std::uint32_t address, std::function<void()> callback) {
+    watches_.push_back(add_watch(address, std::move(callback)));
+}
+
+std::unique_ptr<Machine::Watch> Machine::add_watch(std::uint32_t address,
+                                                   std::function<void()> callback) {
     uc_engine *const uc = dpmi_ && address >= Dpmi::heap ? dpmi_->uc : uc_;
-    auto &w = *watches_.emplace_back(new Watch{this, std::move(callback), uc, 0});
+    std::unique_ptr<Watch> added(new Watch{this, std::move(callback), uc, 0});
+    Watch &w = *added;
     check(uc_hook_add(
         uc, &w.hook, UC_HOOK_CODE,
         reinterpret_cast<void *>(+[](uc_engine *, std::uint64_t, std::uint32_t, void *watch) {
@@ -779,6 +812,30 @@ void Machine::watch(std::uint32_t address, std::function<void()> callback) {
         &w, address, address));
     // Code that was already translated does not know about the watch.
     check(uc_ctl_flush_tb(uc));
+    return added;
+}
+
+// Full Burn's menus have a campaign on two CDs each. They want one by its label in the
+// first CD drive and ask the player for it, so it gets there just before they look.
+void Machine::change_cds() {
+    constexpr std::uint32_t looks = 0x10bd44a;
+    if (drive_.cd_count() < 2)
+        return;
+    cd_check_ = add_watch(looks, [this] {
+        // lea edx,[ebp-198h]; mov eax,offset drive; call label_of; lea edx,[ebp-134h]
+        constexpr std::uint8_t begins[]{0x8d, 0x95, 0x68, 0xfe, 0xff, 0xff, 0xb8},
+            ends[]{0x8d, 0x95, 0xcc, 0xfe, 0xff, 0xff};
+        const auto memory = this->memory();
+        if (!std::ranges::equal(memory.subspan(looks, std::size(begins)), begins) ||
+            !std::ranges::equal(memory.subspan(looks + 16, std::size(ends)), ends))
+            return;
+        const std::uint32_t wanted = wide_register(UC_X86_REG_EBP) - 0x134;
+        std::string label;
+        while (wanted + label.size() < memory.size() && label.size() < 11 &&
+               memory[wanted + label.size()])
+            label += char(memory[wanted + label.size()]);
+        drive_.insert(label);
+    });
 }
 
 void Machine::clear_watches() {
