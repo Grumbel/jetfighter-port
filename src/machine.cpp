@@ -389,6 +389,10 @@ bool Machine::block_interrupt_shadow() const {
            (tail[0] == 0x8e && (tail[1] & 0xf8) == 0x90);
 }
 
+bool Machine::interrupts_enabled() const {
+    return (in_protected() ? wide_reg(UC_X86_REG_EFLAGS) : reg(UC_X86_REG_FLAGS)) & flag_interrupt;
+}
+
 void Machine::poll_interrupts() {
     if (!keyboard_full_ && !scancodes_.empty() && clock_ >= keyboard_next_) {
         keyboard_data_ = scancodes_.front();
@@ -397,7 +401,7 @@ void Machine::poll_interrupts() {
         // One byte per millisecond, about what a keyboard sends.
         keyboard_next_ = clock_ + Pit::frequency / 1000;
     }
-    if (!((in_protected() ? wide_reg(UC_X86_REG_EFLAGS) : reg(UC_X86_REG_FLAGS)) & flag_interrupt))
+    if (!interrupts_enabled())
         return;
     auto deliver = [this](unsigned vector) {
         if (!protected_irq(vector))
@@ -438,15 +442,18 @@ void Machine::run_until(std::uint64_t target_us) {
     while (!exited_ && clock_ < target) {
         poll_interrupts();
         // Stop at the next timer edge. While an interrupt waits for the
-        // guest to become ready, look again every 20 us.
+        // guest to become ready, look again every 20 us. A loop of BIOS calls through
+        // a DOS extender takes about that long for each and enables interrupts only
+        // in between, so there look again at once.
+        const std::uint64_t again = dpmi_ && dpmi_->client && !interrupts_enabled() ? 1 : 24;
         std::uint64_t ticks = std::min(target - clock_, pit_.until_irq());
         if (blaster_) {
             ticks = std::min(ticks, blaster_->until_irq());
             if (blaster_->pending() && !(pic_mask_ >> SoundBlaster::irq & 1))
-                ticks = std::min<std::uint64_t>(ticks, 24);
+                ticks = std::min(ticks, again);
         }
         if (pit_.pending() || keyboard_full_ || !scancodes_.empty() || mouse_.events)
-            ticks = std::min<std::uint64_t>(ticks, 24);
+            ticks = std::min(ticks, again);
         ticks = std::max<std::uint64_t>(ticks, 1);
         budget_ = std::max<std::uint64_t>(1, (ticks * rate + Pit::frequency - 1) / Pit::frequency);
         stop_requested_ = idle_ = false;

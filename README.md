@@ -139,8 +139,6 @@ American training missions and the first third of that campaign.
 
 What is said about JetFighter III above and below is true for Full Burn as well. Its
 state directory is `full-burn` in that of the others, unless `--state-dir` names one.
-If you choose the next mission right after a debriefing, clicking ACCEPT in the weapons
-screen does nothing: press `Enter` instead, or go back to the main menu first.
 
 ### Gamepad and joystick
 

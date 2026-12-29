@@ -169,6 +169,7 @@ class Machine {
     bool on_invalid();
     bool block_interrupt_shadow() const;
     void poll_interrupts();
+    bool interrupts_enabled() const;
     void log_once(const std::string &message);
     void fail(const std::string &message);
     template <class F> void guarded(F &&function);

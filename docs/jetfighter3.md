@@ -229,6 +229,6 @@ addresses, where JetFighter III's count from the start of the program.
 * **Displays.** Each display of the cockpit is a texture of its own, and the table of rows at
   `133A108` points into that while it is drawn. That is how the native view knows
   which one a text belongs to; JetFighter III draws them in the same way.
-* **Mouse.** After a debriefing, choosing the next mission from the list there leads to a
-  weapons screen where a click on ACCEPT is lost, and all later ones. `Enter` works. The way
-  through the main menu does not have this. It has not been compared with DOSBox.
+* **Mouse.** The menus look at the buttons 20 times a second, from the timer interrupt, and
+  miss a click that is over before that. They wait in a loop of BIOS calls, during which
+  DOS/4GW disables interrupts, so `Machine::run_until` looks for the gaps in between.
