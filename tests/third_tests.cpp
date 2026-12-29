@@ -4,6 +4,7 @@
 // The decoders for JetFighter III's files, with small files made here.
 
 #include "hud_font.hpp"
+#include "hud_ladder.hpp"
 #include "third_data.hpp"
 #include "third_paint.hpp"
 #include <cmath>
@@ -258,12 +259,49 @@ void hud_font() {
         CHECK(l.y0 >= 19.9f && l.y0 <= 29.1f && l.y1 >= 19.9f && l.y1 <= 29.1f);
     }
 }
+void hud_ladder() {
+    HudLadder ladder;
+    ladder.zoom = 160;
+    ladder.middle = {160.5, 100.5};
+    ladder.low = {97, 61};
+    ladder.high = {224, 144};
+    std::size_t most = 0;
+    for (int roll = 0; roll < 360; roll += 7) {
+        const double angle = roll * std::numbers::pi / 180;
+        ladder.view = HudLadder::matrix(0.05, angle, {178, 152, 128});
+        for (int degrees = -20; degrees <= 20; degrees += 5) {
+            const auto left = ladder.project(-1664, degrees), right = ladder.project(1664, degrees);
+            CHECK(left && right);
+            const double x = (*right)[0] - (*left)[0], y = (*right)[1] - (*left)[1],
+                         size = std::hypot(x, y);
+            const auto lines = ladder.rung(degrees);
+            std::size_t along = 0;
+            for (const auto &[from, to] : lines) {
+                for (const auto &p : {from, to})
+                    for (std::size_t i = 0; i < 2; ++i)
+                        CHECK(p[i] > ladder.low[i] - 1e-6 && p[i] < ladder.high[i] + 1e-6);
+                // All dashes are on the line through the rung, cut off or not.
+                const auto away = [&](const HudLadder::Point &p) {
+                    return std::abs((p[0] - (*left)[0]) * y - (p[1] - (*left)[1]) * x) / size;
+                };
+                along += away(from) < 1e-6 && away(to) < 1e-6;
+            }
+            CHECK(lines.size() <= along + 2); // the others are the hooks
+            most = std::max(most, along);
+        }
+    }
+    CHECK(most == 8);
+    // It moves along the horizon only.
+    const auto moved = HudLadder::sideways({10, 5}, {0, 152});
+    CHECK(moved[0] == 10 && moved[1] == 0);
+}
 int run() {
     paths();
     textures();
     models();
     terrain();
     hud_font();
+    hud_ladder();
     if (failures)
         std::printf("%d failures\n", failures);
     return failures ? 1 : 0;

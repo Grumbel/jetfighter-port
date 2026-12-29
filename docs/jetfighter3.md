@@ -108,6 +108,10 @@ and reticles/arcs (1AE9A), drawing them natively with OpenGL (`TexturedView::dra
 and skipping their pixel writes in the software buffer. HUD and MFD text uses a crisp
 MIL-STD-1787 vector stroke font (`src/hud_font.hpp`) rendered together with lines and
 ticks via an analytical capsule-SDF anti-aliased stroke shader in true output-pixel space.
+The pitch ladder (19319) is computed anew (`src/hud_ladder.hpp`): the original turns it
+with a matrix of small whole numbers (1C576E, up to 178) and rounds the ends of each
+dash to pixels, so that the dashes of a rung (195B3) do not line up. The angles of the
+eye at 1C58EA are exact.
 For the cockpit's live MFD texture (23C4D), it captures
 its text, lines, pixels, fill clears (1E078) and radar circles (29769 as 64-segment
 rings), and composites them into a 4x supersampled (up to 2048x2048) mipmapped OpenGL

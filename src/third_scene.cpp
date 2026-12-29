@@ -3,6 +3,7 @@
 
 #include "third_scene.hpp"
 #include "hud_font.hpp"
+#include "hud_ladder.hpp"
 #include "jetfighter3.hpp"
 #include "machine.hpp"
 #include <algorithm>
@@ -36,7 +37,15 @@ constexpr std::uint32_t mfd_clip = 0x918a4; // left, top, right, bottom (4 dword
 // 2D overlay drawing routines and their return addresses.
 constexpr std::uint32_t hud_sprite = 0x192e7, hud_sprite_ret = 0x19317;
 constexpr std::uint32_t hud_circle = 0x1ae9a, hud_circle_ret = 0x1af74;
-constexpr std::uint32_t hud_circle_cx = 0x8803e, hud_circle_cy = 0x88040, hud_circle_steps = 0x8804a;
+constexpr std::uint32_t hud_circle_cx = 0x8803e, hud_circle_cy = 0x88040,
+                        hud_circle_steps = 0x8804a;
+// The pitch ladder: a rung, with its degrees in BX, and the call that draws its number.
+constexpr std::uint32_t ladder_rung = 0x195b3, ladder_rung_ret = 0x19694;
+constexpr std::uint32_t ladder_number = 0x19750, ladder_number_end = 0x19755;
+constexpr std::uint32_t ladder_matrix = 0x1c576e, ladder_matrix_scales = 0x1c7a14; // z: 1c58b8
+constexpr std::uint32_t ladder_point = 0x8807c, velocity_mark = 0x8805e;
+constexpr std::uint32_t eye_angles = 0x1c58ea, eye_scale_ahead = 0x1c58b8; // pitch, heading, roll
+constexpr std::uint32_t line_window = 0xf636c; // right, left, bottom, top
 constexpr std::uint32_t pixel_raw = 0x6cb76, pixel_raw_ret = 0x6cba0;
 // Hook pixel_off after its off_x/off_y additions and clip checks so AX/BX stay
 // updated for callers (e.g. heading lubber line, vertical alignment markers).
@@ -160,6 +169,7 @@ struct Capture::Impl {
         std::array<std::uint8_t, 4> color;
     };
     std::vector<PixelDot> hud_dots;
+    std::array<float, 2> text_shift{}; // what the original has rounded off its place
     mutable bool visible = false;
     std::uint64_t number = 0;
     std::vector<std::string> problems;
@@ -1078,8 +1088,7 @@ struct Capture::Impl {
         const double step = amount * double(Air::steps - 1) / 255.0;
         const std::size_t low = std::min(std::size_t(step), std::size_t(Air::steps - 2));
         const double alpha = std::clamp(
-            blend.first[low] + (blend.first[low + 1] - blend.first[low]) * (step - low), 0.0,
-            1.0);
+            blend.first[low] + (blend.first[low + 1] - blend.first[low]) * (step - low), 0.0, 1.0);
         poly.color = {std::uint8_t(std::clamp(blend.second[0], 0.0, 255.0)),
                       std::uint8_t(std::clamp(blend.second[1], 0.0, 255.0)),
                       std::uint8_t(std::clamp(blend.second[2], 0.0, 255.0)),
@@ -1198,8 +1207,9 @@ struct Capture::Impl {
                 erase_rect(*out, float(gx), float(gy), float(gx + gw), float(gy + gh));
             if (!transp)
                 out->rects.push_back({float(gx), float(gy), float(gw), float(gh), bg});
-            if (emit_hud_glyph(*out, char(ch), float(gx) + pad_x, float(gy) + pad_y, glyph_w,
-                               glyph_h, fg, stroke_weight))
+            if (emit_hud_glyph(*out, char(ch), float(gx) + pad_x + text_shift[0],
+                               float(gy) + pad_y + text_shift[1], glyph_w, glyph_h, fg,
+                               stroke_weight))
                 continue;
             // Fallback for any symbol outside the stroke font: use JF3's 8x12
             // high-resolution font table scaled cleanly into the cell.
@@ -1399,6 +1409,68 @@ struct Capture::Impl {
         return true;
     }
 
+    // The pitch ladder as the simulator (19319) would have it with exact numbers.
+    HudLadder ladder(const Memory &memory) const {
+        constexpr double turn = 2 * std::numbers::pi / 0x7080;
+        const std::array<double, 3> scales{double(memory.s16(ladder_matrix_scales)),
+                                           double(memory.s16(ladder_matrix_scales + 2)),
+                                           double(memory.s16(eye_scale_ahead))};
+        HudLadder l;
+        l.view = HudLadder::matrix(memory.u16(eye_angles) * turn, memory.u16(eye_angles + 4) * turn,
+                                   scales);
+        // The one in use has whole numbers. Go with it should it be from other angles.
+        std::array<std::array<double, 3>, 3> used{};
+        bool same = true;
+        for (std::uint32_t i = 0; i < 9; ++i) {
+            used[i / 3][i % 3] = memory.s16(ladder_matrix + 2 * i);
+            same = same && std::abs(used[i / 3][i % 3] - l.view[i / 3][i % 3]) < 3;
+        }
+        if (!same)
+            l.view = used;
+        const int half = memory.s16(0x1c74e8);
+        l.zoom = memory.u16(0x1c74e0) / 2.0;
+        l.middle = {half + memory.s16(0x1c74f8) + 0.5,
+                    memory.s16(0x1c74e4) - half + memory.s16(0x1c7500) + 0.5};
+        const double roll = memory.u16(memory.u32(own_object) + 0x44) * turn;
+        l.offset = HudLadder::sideways({memory.s16(velocity_mark) + 0.5 - l.middle[0],
+                                        memory.s16(velocity_mark + 2) + 0.5 - l.middle[1]},
+                                       {std::sin(roll) * scales[0], std::cos(roll) * scales[1]});
+        l.low = {double(memory.s16(line_window + 2)), double(memory.s16(line_window + 6))};
+        l.high = {memory.s16(line_window) + 1.0, memory.s16(line_window + 4) + 1.0};
+        return l;
+    }
+
+    bool add_ladder_rung() {
+        const Memory memory(machine.memory());
+        if (!hud_active(memory))
+            return false;
+        hud.width = machine.vga().width();
+        hud.height = machine.vga().height();
+        const auto color = dac_rgba(std::uint8_t(
+            memory.u8(color_in_use) + memory.u8(line_color_add1) + memory.u8(line_color_add2)));
+        const int degrees = std::int16_t(machine.wide_register(UC_X86_REG_EBX) & 0xffff);
+        for (const auto &[from, to] : ladder(memory).rung(degrees))
+            hud.lines.push_back(
+                {float(from[0]), float(from[1]), float(to[0]), float(to[1]), color});
+        return true;
+    }
+
+    // Keeps the number of a rung at the same distance from that.
+    void shift_ladder_number() {
+        const Memory memory(machine.memory());
+        text_shift = {};
+        if (!hud_active(memory))
+            return;
+        const auto at = ladder(memory).project(
+            memory.s16(ladder_point), memory.s16(ladder_point + 2), memory.s16(ladder_point + 4));
+        if (!at)
+            return;
+        const std::array<int, 2> used{std::int16_t(machine.wide_register(UC_X86_REG_EAX) & 0xffff),
+                                      std::int16_t(machine.wide_register(UC_X86_REG_EBX) & 0xffff)};
+        for (std::size_t i = 0; i < 2; ++i)
+            text_shift[i] = float((*at)[i] - 0.5 - 3 - used[i]);
+    }
+
     void add_mfd_circle() {
         const Memory memory(machine.memory());
         const int cx = std::int32_t(machine.wide_register(UC_X86_REG_EAX));
@@ -1520,10 +1592,9 @@ void Capture::update() {
                 s.mfd_snapshot.reset();
                 s.mfd_dirty = true;
             }
-            const int size =
-                index < s.assets->things.size() && s.assets->things[index].size > 0
-                    ? s.assets->things[index].size
-                    : 512;
+            const int size = index < s.assets->things.size() && s.assets->things[index].size > 0
+                                 ? s.assets->things[index].size
+                                 : 512;
             s.mfd_overlay.width = size;
             s.mfd_overlay.height = size;
             s.in_mfd = true;
@@ -1557,6 +1628,12 @@ void Capture::update() {
             if (s.add_hud_circle())
                 s.machine.resume_at(hud_circle_ret);
         });
+        s.machine.watch(program + ladder_rung, [&s] {
+            if (s.add_ladder_rung())
+                s.machine.resume_at(ladder_rung_ret);
+        });
+        s.machine.watch(program + ladder_number, [&s] { s.shift_ladder_number(); });
+        s.machine.watch(program + ladder_number_end, [&s] { s.text_shift = {}; });
         s.machine.watch(program + pixel_raw, [&s] {
             const Memory mem(s.machine.memory());
             Overlay *out = s.target_overlay(mem);
@@ -1690,15 +1767,14 @@ void Capture::update() {
             const int y0 = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
             const int x1 = std::int16_t(s.machine.wide_register(UC_X86_REG_ECX) & 0xffff);
             const int y1 = std::int16_t(s.machine.wide_register(UC_X86_REG_EDX) & 0xffff);
-            const std::uint8_t color = std::uint8_t(
-                mem.u8(color_in_use) + mem.u8(line_color_add1) + mem.u8(line_color_add2));
+            const std::uint8_t color = std::uint8_t(mem.u8(color_in_use) + mem.u8(line_color_add1) +
+                                                    mem.u8(line_color_add2));
             if (out == &s.hud) {
                 out->width = s.machine.vga().width();
                 out->height = s.machine.vga().height();
             }
-            out->lines.push_back(
-                {float(x0) + 0.5f, float(y0) + 0.5f, float(x1) + 0.5f, float(y1) + 0.5f,
-                 s.dac_rgba(color)});
+            out->lines.push_back({float(x0) + 0.5f, float(y0) + 0.5f, float(x1) + 0.5f,
+                                  float(y1) + 0.5f, s.dac_rgba(color)});
             s.machine.resume_at(line_2d_ret);
         };
         s.machine.watch(program + line_2d_a, record_line);
@@ -1763,6 +1839,7 @@ void Capture::update() {
         s.flares.clear();
         s.hud.clear();
         s.hud_dots.clear();
+        s.text_shift = {};
         s.building.reset();
         s.pending.reset();
         s.complete.reset();
