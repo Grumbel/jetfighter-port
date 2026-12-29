@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace jf2 {
@@ -14,6 +17,9 @@ std::vector<std::uint8_t> third_game_settings();
 // Gives settings the present defaults for the joystick if they still have those of
 // an earlier version of the port. False if there is nothing to change.
 bool update_third_joystick(std::span<std::uint8_t> settings);
+
+// Files that the installer of its sequel Full Burn writes for the CDs' programs, by name.
+std::vector<std::pair<std::string_view, std::string>> full_burn_files();
 
 // What the simulator JF3X.EXE says about its input.
 struct ThirdSimulator {

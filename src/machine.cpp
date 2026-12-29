@@ -241,6 +241,21 @@ void Machine::install_rom() {
         poke16(n * 4, empty ? 0 : offset);
         poke16(n * 4 + 2, empty ? 0 : rom);
     }
+    // The mouse's interrupt calls a program's handler with the registers that
+    // deliver_mouse_events() leaves behind this code.
+    constexpr std::uint8_t mouse[]{
+        0x60, 0x1e, 0x06,                         // PUSHA; PUSH DS; PUSH ES
+        0x2e, 0xa1, mouse_values, mouse_code >> 8,           // MOV AX, CS:[events]
+        0x2e, 0x8b, 0x1e, mouse_values + 2, mouse_code >> 8,  // MOV BX, CS:[buttons]
+        0x2e, 0x8b, 0x0e, mouse_values + 4, mouse_code >> 8,  // MOV CX, CS:[x]
+        0x2e, 0x8b, 0x16, mouse_values + 6, mouse_code >> 8,  // MOV DX, CS:[y]
+        0x2e, 0x8b, 0x36, mouse_values + 8, mouse_code >> 8,  // MOV SI, CS:[motion x]
+        0x2e, 0x8b, 0x3e, mouse_values + 10, mouse_code >> 8, // MOV DI, CS:[motion y]
+        0x2e, 0xff, 0x1e, mouse_values + 12, mouse_code >> 8, // CALL FAR CS:[handler]
+        0x07, 0x1f, 0x61, 0xcf};                  // POP ES; POP DS; POPA; IRET
+    static_assert(sizeof mouse <= mouse_values);
+    write(linear(rom, mouse_code), mouse);
+    poke16(0x74 * 4, mouse_code);
     for (unsigned c = 0; c < 256; ++c) {
         std::array<std::uint8_t, 8> rows{};
         for (unsigned y = 0; y < 8; ++y)
@@ -369,7 +384,25 @@ void Machine::poll_interrupts() {
                !pic_service_) {
         pic_service_ |= 1 << SoundBlaster::irq;
         deliver(8 + SoundBlaster::irq);
+    } else if (mouse_.events && !pic_service_) {
+        deliver_mouse_events();
+        deliver(0x74);
     }
+}
+
+void Machine::deliver_mouse_events() {
+    aim_motion();
+    const std::uint16_t values[]{mouse_.events,
+                                 std::uint16_t(mouse_.buttons),
+                                 std::uint16_t(mouse_.x),
+                                 std::uint16_t(mouse_.y),
+                                 std::uint16_t(mouse_.motion_x),
+                                 std::uint16_t(mouse_.motion_y),
+                                 mouse_.handler_offset,
+                                 mouse_.handler_segment};
+    for (unsigned i = 0; i < std::size(values); ++i)
+        poke16(linear(rom, mouse_code + mouse_values + 2 * i), values[i]);
+    mouse_.events = 0;
 }
 
 void Machine::run_until(std::uint64_t target_us) {
@@ -385,7 +418,7 @@ void Machine::run_until(std::uint64_t target_us) {
             if (blaster_->pending() && !(pic_mask_ >> SoundBlaster::irq & 1))
                 ticks = std::min<std::uint64_t>(ticks, 24);
         }
-        if (pit_.pending() || keyboard_full_ || !scancodes_.empty())
+        if (pit_.pending() || keyboard_full_ || !scancodes_.empty() || mouse_.events)
             ticks = std::min<std::uint64_t>(ticks, 24);
         ticks = std::max<std::uint64_t>(ticks, 1);
         budget_ = std::max<std::uint64_t>(1, (ticks * rate + Pit::frequency - 1) / Pit::frequency);
@@ -704,6 +737,8 @@ void Machine::move_mouse(double x, double y) {
     const int ny = std::clamp(int(y * rows), mouse_.min_y, vga_.svga() ? rows - 1 : mouse_.max_y);
     mouse_.motion_x += nx - mouse_.x;
     mouse_.motion_y += ny - mouse_.y;
+    if (nx != mouse_.x || ny != mouse_.y)
+        mouse_.events |= mouse_.handler_events & 1;
     mouse_.x = nx;
     mouse_.y = ny;
 }
@@ -789,6 +824,7 @@ void Machine::mouse_button(unsigned index, bool down) {
     if (index > 2 || bool(mouse_.buttons & (1 << index)) == down)
         return;
     mouse_.buttons ^= 1 << index;
+    mouse_.events |= mouse_.handler_events & (1 << (1 + 2 * index + !down));
     auto &h = mouse_.history[index];
     ++(down ? h.presses : h.releases);
     (down ? h.press_x : h.release_x) = mouse_.x;

@@ -442,11 +442,19 @@ void Machine::int21() {
             char line[160];
             std::snprintf(line, sizeof line, "%9.3f INT21 ", double(now_us()) / 1000);
             std::cerr << line << describe_cpu();
+            if (in_protected()) { // DOS works with the registers of real mode
+                std::snprintf(line, sizeof line, " real AX=%04X BX=%04X CX=%04X DX=%04X",
+                              unsigned(reg(UC_X86_REG_AX)), unsigned(reg(UC_X86_REG_BX)),
+                              unsigned(reg(UC_X86_REG_CX)), unsigned(reg(UC_X86_REG_DX)));
+                std::cerr << line;
+            }
             if (function == 0x3c || function == 0x3d || function == 0x41 || function == 0x4b ||
-                function == 0x4e)
+                function == 0x4e || function == 0x6c)
                 std::cerr
                     << " \""
-                    << read_string(linear(reg(UC_X86_REG_DS), reg(UC_X86_REG_DX))).substr(0, 64)
+                    << read_string(linear(reg(UC_X86_REG_DS),
+                                          reg(function == 0x6c ? UC_X86_REG_SI : UC_X86_REG_DX)))
+                           .substr(0, 64)
                     << '"';
             std::cerr << '\n';
         }
@@ -564,7 +572,7 @@ void Machine::dos_call(unsigned function) {
         break;
     case 0x0e:
         drive_.select(dl);
-        reg8(UC_X86_REG_AL, drive_.has_directories() ? 4 : 3);
+        reg8(UC_X86_REG_AL, std::uint8_t(3 + drive_.cd_count()));
         break;
     case 0x19:
         reg8(UC_X86_REG_AL, std::uint8_t(drive_.current()));
@@ -688,7 +696,7 @@ void Machine::dos_call(unsigned function) {
             reg(UC_X86_REG_AX, 0xffff);
             break;
         }
-        if ((dl ? dl - 1u : drive_.current()) == 3) { // a CD, by which programs know it
+        if (drive_.is_cd(dl ? dl - 1u : drive_.current())) { // a CD, by which programs know it
             reg(UC_X86_REG_AX, 1);
             reg(UC_X86_REG_BX, 0);
             reg(UC_X86_REG_CX, 2048);
@@ -910,14 +918,13 @@ void Machine::dos_call(unsigned function) {
     case 0x4e:
     {
         const auto pattern = read_string(ds_dx);
-        const bool on_cd = drive_.has_directories() &&
-                           ((pattern.size() > 1 && pattern[1] == ':') ? (pattern[0] | 32) == 'd'
-                                                                      : drive_.current() == 3);
         if (cx == 8) { // only the label of the disk
-            if (!on_cd)
+            const unsigned drive = drive_.drive_of(pattern);
+            if (!drive_.is_cd(drive))
                 throw DosError(18, "no label");
-            search_ = {{std::string(Drive::volume), 8, 0, 0, 0}};
-            search_[0].name.insert(8, ".");
+            search_ = {{drive_.label(drive), 8, 0, 0, 0}};
+            if (search_[0].name.size() > 8)
+                search_[0].name.insert(8, ".");
         } else {
             search_ = drive_.list(pattern);
             if (!(cx & 0x10))
@@ -947,6 +954,20 @@ void Machine::dos_call(unsigned function) {
     case 0x54:
         reg8(UC_X86_REG_AL, 0);
         break;
+    case 0x6c: { // DOS 4's way to open or create, as Watcom's C library does it
+        const auto name = read_string(linear(reg(UC_X86_REG_DS), reg(UC_X86_REG_SI)));
+        const bool there = drive_.exists(name);
+        const unsigned wanted = there ? dl & 0xf : dl >> 4;
+        if (!wanted)
+            throw DosError(there ? 80 : 2, there ? "file exists" : "file not found: " + name);
+        const bool open = there && wanted == 1;
+        const unsigned access = open ? bx & 7 : 2;
+        const int fd = open ? drive_.open(name, access) : drive_.create(name, false);
+        reg(UC_X86_REG_AX, std::uint16_t(new_handle(fd, name, access)));
+        reg(UC_X86_REG_CX, open ? 1 : there ? 3 : 2);
+        success();
+        break;
+    }
     case 0x56:
         drive_.rename(read_string(ds_dx),
                       read_string(linear(reg(UC_X86_REG_ES), reg(UC_X86_REG_DI))));

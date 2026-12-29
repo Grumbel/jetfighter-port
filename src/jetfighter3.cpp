@@ -119,6 +119,47 @@ bool update_third_joystick(std::span<std::uint8_t> settings) {
     return true;
 }
 
+std::vector<std::pair<std::string_view, std::string>> full_burn_files() {
+    // Every CD drive is searched for a path that begins with *:.
+    constexpr std::string_view settings = R"([PATHS]
+scene = *:\x\scenes
+sound = *:\x\sound
+maps = *:\x\maps
+script= C:\JFFB\scripts
+campaigns = C:\JFFB\campaign
+interface= C:\JFFB\campaign
+missions = C:\JFFB\mission
+
+[FILES]
+settings= settings.def
+save=bd.sav
+text=gametext.tf
+interface=interfac.pl
+)";
+    struct Campaign {
+        int number;
+        std::string_view name;
+        bool russian, training;
+    };
+    std::string campaigns;
+    for (const Campaign &c : {Campaign{30, "US Training", false, true},
+                              {31, "Nordic Fire", false, false},
+                              {32, "Russian Training", true, true},
+                              {33, "Phoenix Rising", true, false}}) {
+        const auto number = std::to_string(c.number);
+        campaigns += "[camp-" + number + "]\ncamp-fname = " + number + ".CMP\ncamp-name = " +
+                     std::string(c.name) + "\ncamp-russian = " + (c.russian ? "1" : "0") +
+                     "\nveto-instant = 0\nid = " + number + "\nvalid = 1\ntraining = " +
+                     (c.training ? "1" : "0") + "\n";
+    }
+    std::vector<std::pair<std::string_view, std::string>> files{
+        {"FULLBURN.INI", std::string(settings)}, {"CAMPAIGN\\AVLCAMPS.DAT", campaigns}};
+    for (auto &[name, text] : files)
+        for (std::size_t at = 0; (at = text.find('\n', at)) != text.npos; at += 2)
+            text.insert(at, 1, '\r');
+    return files;
+}
+
 std::optional<ThirdSimulator> third_simulator(std::span<const std::uint8_t> memory) {
     // The beginning of the routine that draws the world.
     constexpr std::uint8_t code[]{0xe8, 0xf7, 0x01, 0x04, 0x00, 0xf6, 0x05, 0x13, 0x75, 0x1b,

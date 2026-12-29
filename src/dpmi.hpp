@@ -19,6 +19,7 @@ namespace jf2 {
 struct Dpmi {
     // Linear addresses above the 1M of real mode.
     static constexpr std::uint32_t ldt = 0x110000, ldt_size = 0x10000;
+    static constexpr std::uint32_t gdt = 0x120000;
     static constexpr std::uint32_t locked_stacks = 0x130000, locked_stack_size = 0x10000;
     static constexpr unsigned locked_stack_count = 4;
     // Not lower: programs have pointers up to some megabytes before their start,

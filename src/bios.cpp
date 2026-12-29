@@ -557,19 +557,20 @@ void Machine::int2f() {
         reg(UC_X86_REG_ES, 0xf000);
         reg(UC_X86_REG_DI, 0x9000);
         break;
-    case 0x1500: // the CD-ROM extensions: one drive, D:
-        reg(UC_X86_REG_BX, 1);
+    case 0x1500: // the CD-ROM extensions: drives from D: on
+        reg(UC_X86_REG_BX, std::uint16_t(drive_.cd_count()));
         reg(UC_X86_REG_CX, 3);
         break;
     case 0x150b:
-        reg(UC_X86_REG_AX, reg(UC_X86_REG_CX) == 3 ? 0x5ad8 : 0);
+        reg(UC_X86_REG_AX, drive_.is_cd(reg(UC_X86_REG_CX)) ? 0x5ad8 : 0);
         reg(UC_X86_REG_BX, 0xadad);
         break;
     case 0x150c:
         reg(UC_X86_REG_BX, 0x0217);
         break;
     case 0x150d:
-        poke8(linear(reg(UC_X86_REG_ES), reg(UC_X86_REG_BX)), 3);
+        for (unsigned i = 0; i < drive_.cd_count(); ++i)
+            poke8(linear(reg(UC_X86_REG_ES), reg(UC_X86_REG_BX)) + i, std::uint8_t(3 + i));
         break;
     default:
         if (config_.trace)
@@ -766,32 +767,63 @@ void Machine::int1a() {
     }
 }
 
-// The menus of the third game move a cursor of their own by half of the motion.
-// With the motion made up from the distance that is left, the cursor stays
-// under the pointer of the host.
+// Finds code by its bytes, of which -1 stands for any, in the memory of programs in
+// protected mode.
+const std::uint8_t *Machine::find_guest_code(std::span<const int> code) const {
+    const std::span heap(memory_ + Dpmi::heap, Dpmi::heap_size);
+    const auto at = std::search(heap.begin(), heap.end(), code.begin(), code.end(),
+                                [](int byte, int wanted) { return wanted < 0 || byte == wanted; });
+    return at == heap.end() ? nullptr : &*at;
+}
+
+// The menus of the third game move a cursor of their own by half of the motion, and
+// those of Full Burn by all of it. With the motion made up from the distance that is
+// left, the cursor stays under the pointer of the host.
 void Machine::aim_motion() {
     if (!dpmi_ || !dpmi_->client || !vga_.svga())
         return;
+    const auto address = [](const std::uint8_t *at) {
+        std::uint32_t value = 0;
+        std::memcpy(&value, at, 4);
+        return value >= Dpmi::heap && value + 4 <= Dpmi::memory_end ? value : 0;
+    };
     if (!guest_cursor_) {
+        guest_cursor_.emplace();
         // MOV AX, [x]; MOV DX, [presses]; MOV [press_x], AX; INC EDX; MOV AX, [y]
         constexpr int code[]{0x66, 0xa1, -1, -1, -1, -1, 0x66, 0x8b, 0x15, -1, -1, -1, -1, 0x66,
                              0xa3, -1,   -1, -1, -1, 0x42, 0x66, 0xa1, -1, -1, -1, -1};
-        const std::span heap(memory_ + Dpmi::heap, Dpmi::heap_size);
-        const auto at = std::search(heap.begin(), heap.end(), std::begin(code), std::end(code),
-                                    [](int byte, int wanted) { return wanted < 0 || byte == wanted; });
-        std::uint32_t x = 0, y = 0;
-        if (at != heap.end()) {
-            std::memcpy(&x, &at[2], 4);
-            std::memcpy(&y, &at[22], 4);
+        // MOV ESI, [x]; MOV EDI, [y]; ADD ECX, ESI; ADD EAX, EDI; CALL
+        constexpr int full_burn[]{0x8b, 0x35, -1,   -1,   -1,   -1,   0x8b, 0x3d, -1,
+                                  -1,   -1,   -1,   0x01, 0xf1, 0x01, 0xf8, 0xe8};
+        // MOV ECX, [motion_x]; MOV EAX, [motion_y]; MOV [taken], BL; TEST EAX, EAX
+        constexpr int waiting[]{0x8b, 0x0d, -1, -1, -1, -1, 0xa1, -1,   -1,  -1,
+                                -1,   0x88, 0x1d, -1, -1, -1, -1, 0x85, 0xc0};
+        GuestCursor &c = *guest_cursor_;
+        if (const auto *at = find_guest_code(code)) {
+            c.x = address(at + 2), c.y = address(at + 22);
+            c.scale = 2;
+            if (c.y != c.x + 2)
+                c.x = 0;
+        } else if (const auto *at = find_guest_code(full_burn)) {
+            c.x = address(at + 2), c.y = address(at + 8);
+            if (const auto *more = find_guest_code(waiting))
+                c.waiting_x = address(more + 2), c.waiting_y = address(more + 7),
+                c.taken = address(more + 13);
         }
-        guest_cursor_ = y == x + 2 && x >= Dpmi::heap && y + 2 <= Dpmi::memory_end ? x : 0;
     }
-    if (!*guest_cursor_)
+    const GuestCursor &c = *guest_cursor_;
+    if (!c.x || !c.y)
         return;
-    std::int16_t at[2];
-    std::memcpy(at, memory_ + *guest_cursor_, 4);
-    mouse_.motion_x = 2 * (mouse_.x - at[0]);
-    mouse_.motion_y = 2 * (mouse_.y - at[1]);
+    const auto left = [&](int target, std::uint32_t at, std::uint32_t waiting) {
+        std::int16_t now = 0;
+        std::memcpy(&now, memory_ + at, 2);
+        std::int32_t before = 0; // motion that the program has yet to add
+        if (waiting && c.taken && !memory_[c.taken])
+            std::memcpy(&before, memory_ + waiting, 4);
+        return c.scale * (target - now) - before;
+    };
+    mouse_.motion_x = left(mouse_.x, c.x, c.waiting_x);
+    mouse_.motion_y = left(mouse_.y, c.y, c.waiting_y);
 }
 
 void Machine::int33() {
@@ -811,7 +843,8 @@ void Machine::int33() {
     }
     if (const auto ax = reg(UC_X86_REG_AX);
         config_.trace && ax != 0x03 && ax != 0x05 && ax != 0x06 && ax != 0x0b)
-        std::cerr << "INT33 " << describe_cpu() << '\n';
+        std::cerr << "INT33 " << std::hex << ax << " CX=" << cx << " DX=" << dx << std::dec << ' '
+                  << describe_cpu() << '\n';
     switch (reg(UC_X86_REG_AX)) {
     case 0x00:
     case 0x21:
@@ -860,6 +893,15 @@ void Machine::int33() {
         aim_motion();
         reg(UC_X86_REG_CX, std::uint16_t(std::exchange(mouse_.motion_x, 0)));
         reg(UC_X86_REG_DX, std::uint16_t(std::exchange(mouse_.motion_y, 0)));
+        break;
+    case 0x0c:
+        mouse_.handler_events = cx;
+        mouse_.handler_segment = reg(UC_X86_REG_ES);
+        mouse_.handler_offset = dx;
+        mouse_.events = 0;
+        break;
+    case 0x15: // the size of its state, which nobody saves
+        reg(UC_X86_REG_BX, 0x100);
         break;
     case 0x09:
     case 0x0a:

@@ -96,22 +96,42 @@ Drive::Drive(fs::path game, fs::path state) : game_(std::move(game)), state_(std
         fs::create_directories(state_);
 }
 
-Drive::Drive(fs::path game, fs::path state, fs::path cd) : Drive(std::move(game), std::move(state)) {
-    cd_ = std::move(cd);
-    if (!fs::is_directory(cd_))
-        throw std::runtime_error("not a CD directory: " + cd_.string());
+Drive::Drive(fs::path game, fs::path state, fs::path cd)
+    : Drive(std::move(game), std::move(state), "JF3", {{std::move(cd), "JETFIGHTER3"}}) {}
+
+Drive::Drive(fs::path game, fs::path state, std::string home, std::vector<Cd> cds)
+    : Drive(std::move(game), std::move(state)) {
+    cds_ = std::move(cds);
+    for (const Cd &cd : cds_)
+        if (!fs::is_directory(cd.files))
+            throw std::runtime_error("not a CD directory: " + cd.files.string());
     tree_ = true;
-    directories_[0] = "JF3";
+    directories_.assign(1 + cds_.size(), {});
+    directories_[0] = home;
+    home_ = "C:\\" + home;
+}
+
+unsigned Drive::drive_of(std::string_view path) const {
+    if (path.size() < 2 || path[1] != ':')
+        return current_;
+    return unsigned(std::toupper(static_cast<unsigned char>(path[0]))) - 'A';
+}
+
+std::optional<std::string_view> Drive::below_home(std::string_view name) const {
+    if (!name.starts_with(home_))
+        return {};
+    name.remove_prefix(home_.size());
+    if (!name.empty() && name[0] != '\\')
+        return {};
+    return name.substr(name.empty() ? 0 : 1);
 }
 
 std::string Drive::resolve(std::string_view path) const {
     if (!tree_)
         return normalize(path);
-    unsigned drive = current_;
-    if (path.size() >= 2 && path[1] == ':') {
-        drive = unsigned(std::toupper(static_cast<unsigned char>(path[0]))) - 'A';
+    const unsigned drive = drive_of(path);
+    if (path.size() >= 2 && path[1] == ':')
         path.remove_prefix(2);
-    }
     if (!present(drive))
         throw DosError(3, "drive is not present");
     std::string text = upper(path);
@@ -152,7 +172,7 @@ void Drive::select(unsigned drive) {
 std::string Drive::directory(unsigned drive) const {
     if (!present(drive))
         throw DosError(15, "drive is not present");
-    return directories_[drive - 2];
+    return tree_ ? directories_[drive - 2] : std::string();
 }
 
 void Drive::change_directory(std::string_view dos_path) {
@@ -188,16 +208,16 @@ fs::path Drive::descend(const fs::path &root, std::string_view rest, bool keep) 
 }
 
 fs::path Drive::locate(const std::string &name) const {
-    if (name.starts_with("D:"))
-        return descend(cd_, std::string_view(name).substr(std::min<std::size_t>(3, name.size())),
-                       true);
-    if (name != "C:\\JF3" && !name.starts_with("C:\\JF3\\"))
+    if (const unsigned drive = drive_of(name); is_cd(drive))
+        return descend(cds_[drive - 3].files,
+                       std::string_view(name).substr(std::min<std::size_t>(3, name.size())), true);
+    const auto rest = below_home(name);
+    if (!rest)
         return {};
-    const auto rest = std::string_view(name).substr(std::min<std::size_t>(7, name.size()));
     if (!state_.empty())
-        if (auto path = descend(state_, rest, false); !path.empty())
+        if (auto path = descend(state_, *rest, false); !path.empty())
             return path;
-    return removed_.contains(name) ? fs::path{} : descend(game_, rest, true);
+    return removed_.contains(name) ? fs::path{} : descend(game_, *rest, true);
 }
 
 std::string Drive::normalize(std::string_view path) {
@@ -236,16 +256,17 @@ fs::path Drive::writable(const std::string &name) const {
     if (state_.empty())
         throw DosError(5, "drive is read-only");
     if (tree_) {
-        if (!name.starts_with("C:\\JF3\\"))
+        const auto below = below_home(name);
+        if (!below || below->empty())
             throw DosError(5, "drive is read-only");
-        const auto rest = name.substr(7);
+        const std::string rest(*below);
         if (auto path = descend(state_, rest, false); !path.empty())
             return path;
         // Only directories that the game has.
         const auto slash = rest.rfind('\\');
         if (slash == rest.npos)
             return state_ / rest;
-        if (locate(name.substr(0, 7 + slash)).empty())
+        if (locate(home_ + '\\' + rest.substr(0, slash)).empty())
             throw DosError(3, "path not found");
         fs::path directory = state_;
         for (std::string_view left(rest.data(), slash); !left.empty();) {
@@ -290,13 +311,13 @@ std::vector<DirEntry> Drive::list(std::string_view dos_pattern) const {
         const auto slash = pattern.rfind('\\');
         const auto directory = pattern.substr(0, std::min(slash, pattern.size()));
         const auto files = slash == pattern.npos ? "" : pattern.substr(slash + 1);
-        const auto rest = directory.size() > 7 ? directory.substr(7) : std::string();
+        const auto rest = below_home(directory);
         std::vector<fs::path> places;
-        if (directory.starts_with("C:\\JF3")) {
+        if (rest) {
             if (!state_.empty())
-                places.push_back(descend(state_, rest, false));
-            places.push_back(descend(game_, rest, true));
-        } else if (directory.starts_with("D:"))
+                places.push_back(descend(state_, *rest, false));
+            places.push_back(descend(game_, *rest, true));
+        } else if (is_cd(drive_of(directory)))
             places.push_back(locate(directory));
         for (const auto &place : places) {
             if (place.empty())

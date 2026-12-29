@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -31,12 +32,20 @@ struct DirEntry {
 // hides the original. Without a state directory the drive is read-only.
 //
 // JetFighter I and II see drive C: as one flat directory. JetFighter III has
-// directories: the game is in C:\JF3, and its CD is drive D:.
+// directories: the game is in C:\JF3, and its CD is drive D:. Full Burn is in
+// C:\JFFB and has four CDs. Each gets a drive, so that none has to be changed.
 class Drive {
   public:
     Drive(std::filesystem::path game, std::filesystem::path state);
     // With directories, and the files of a CD.
     Drive(std::filesystem::path game, std::filesystem::path state, std::filesystem::path cd);
+    struct Cd {
+        std::filesystem::path files;
+        std::string label;
+    };
+    // The same with the name of the directory on C: and any CDs, from D: on.
+    Drive(std::filesystem::path game, std::filesystem::path state, std::string home,
+          std::vector<Cd> cds);
 
     static std::string normalize(std::string_view dos_path);
     // What a path means to this drive, for comparing: the bare name without
@@ -44,12 +53,16 @@ class Drive {
     std::string resolve(std::string_view dos_path) const;
     std::string full_name(std::string_view dos_path) const; // with drive and directory
     bool has_directories() const { return tree_; }
-    static constexpr std::string_view volume = "JETFIGHTER3"; // label of the CD
 
-    // Drives are counted from 0, A:. Only C: and D: exist.
+    // Drives are counted from 0, A:. Only C: and those of the CDs exist.
     unsigned current() const { return current_; }
     void select(unsigned drive);
-    bool present(unsigned drive) const { return drive == 2 || (drive == 3 && tree_); }
+    bool present(unsigned drive) const { return drive == 2 || is_cd(drive); }
+    bool is_cd(unsigned drive) const { return drive > 2 && drive - 3 < cds_.size(); }
+    unsigned cd_count() const { return unsigned(cds_.size()); }
+    const std::string &label(unsigned drive) const { return cds_.at(drive - 3).label; }
+    // The drive that a path means.
+    unsigned drive_of(std::string_view dos_path) const;
     // The current directory without drive and leading backslash.
     std::string directory(unsigned drive) const;
     void change_directory(std::string_view dos_path);
@@ -73,10 +86,14 @@ class Drive {
     std::filesystem::path descend(const std::filesystem::path &root, std::string_view rest,
                                   bool keep) const;
     std::filesystem::path locate(const std::string &name) const; // also a directory
-    std::filesystem::path game_, state_, cd_;
+    // The rest of a resolved name below the game's directory, if it is there.
+    std::optional<std::string_view> below_home(std::string_view name) const;
+    std::filesystem::path game_, state_;
+    std::string home_; // "C:\\JF3"
+    std::vector<Cd> cds_;
     bool tree_ = false;
     unsigned current_ = 2;
-    std::string directories_[2]; // of C: and D:
+    std::vector<std::string> directories_; // of C: and the CDs
     using Listing = std::map<std::string, std::filesystem::path>;
     mutable std::map<std::string, Listing> listings_;
     std::set<std::string> removed_;

@@ -208,6 +208,12 @@ void Machine::create_protected_cpu() {
 
     const uc_x86_mmr table{0, Dpmi::ldt, Dpmi::ldt_size - 1, 0x8200};
     check(uc_reg_write(uc, UC_X86_REG_LDTR, &table));
+    // DOS/4GW reads the data of the BIOS through selector 40h, as under Windows.
+    const std::uint64_t bios_data = with_limit(std::uint64_t(data_rights | 1) << 40, 0xffff) |
+                                    (std::uint64_t(0x400) << 16);
+    std::memcpy(memory_ + Dpmi::gdt + 0x40, &bios_data, 8);
+    const uc_x86_mmr global{0, Dpmi::gdt, 0x47, 0};
+    check(uc_reg_write(uc, UC_X86_REG_GDTR, &global));
     auto fixed = [&](std::uint16_t selector, std::uint32_t base, std::uint32_t limit,
                      std::uint8_t rights) {
         const auto d = with_limit((std::uint64_t(rights) << 40) | (1ull << 54), limit);
@@ -717,6 +723,8 @@ void Machine::protected_fault(unsigned number) {
         return;
     }
     clear_pending_exception();
+    if (config_.trace)
+        std::cerr << "exception " << number << ' ' << describe_cpu() << '\n';
     const auto target = d.exceptions[number & 31];
     if (target.selector == rom_selector)
         throw std::runtime_error("exception " + std::to_string(number) + " in protected mode");

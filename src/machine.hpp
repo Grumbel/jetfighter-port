@@ -54,6 +54,10 @@ struct MouseState {
     struct {
         unsigned presses = 0, press_x = 0, press_y = 0, releases = 0, release_x = 0, release_y = 0;
     } history[3];
+    // The routine that a program wants called, for which of the events, and
+    // what has happened since it was.
+    std::uint16_t handler_segment = 0, handler_offset = 0, handler_events = 0;
+    std::uint16_t events = 0;
 };
 
 // A real-mode PC. Unicorn runs the guest instructions. Everything the guest
@@ -206,6 +210,7 @@ class Machine {
                    std::span<const std::uint16_t> arguments = {});
     // The host's stub for each interrupt, in the ROM segment.
     static constexpr std::uint16_t stubs = 0x1000, stub_size = 16;
+    static constexpr std::uint16_t mouse_code = 0xa000, mouse_values = 0x40;
     bool serve_directly(const Dpmi::Registers &r, std::uint16_t offset);
     void real_returned();
     void real_callback(unsigned index);
@@ -234,6 +239,7 @@ class Machine {
     void int1a();
     void int33();
     void aim_motion();
+    const std::uint8_t *find_guest_code(std::span<const int> code) const;
     void bios_timer();
     void bios_keyboard();
     void set_video_mode(std::uint8_t mode);
@@ -298,9 +304,16 @@ class Machine {
     Opl opl_;
     std::optional<SoundBlaster> blaster_;
     std::vector<std::int16_t> digital_; // its output that is not mixed yet
+    void deliver_mouse_events();
     MouseState mouse_;
     std::uint64_t mouse_asked_ = 0;             // in cycles
-    std::optional<std::uint32_t> guest_cursor_; // where the third game keeps it, 0 if not found
+    // Where the menus of the third game or of Full Burn keep the cursor, by linear
+    // addresses, which are 0 if not found.
+    struct GuestCursor {
+        std::uint32_t x = 0, y = 0, waiting_x = 0, waiting_y = 0, taken = 0;
+        int scale = 1; // motion for a pixel
+    };
+    std::optional<GuestCursor> guest_cursor_;
 
     std::uint64_t clock_ = 0;          // PIT ticks, synchronized
     std::uint64_t cycles_ = 0;         // executed since the last sync

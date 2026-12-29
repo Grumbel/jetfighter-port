@@ -112,7 +112,7 @@ struct Options {
     std::uint64_t run_ms = 0;
     int width = 0, height = 0; // of the window
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
-    bool program_set = false;
+    bool program_set = false, state_set = false, full_burn = false;
     bool native = false, gles = false, stereo = false, scene_stats = false, vr = false;
     std::optional<jf2::SimulatedHead> simulated_head;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
@@ -239,7 +239,7 @@ Options parse(int argc, char **argv) {
         } else if (arg == "--cd")
             options.cd = value();
         else if (arg == "--state-dir")
-            options.state = value();
+            options.state = value(), options.state_set = true;
         else if (arg == "--window-size") {
             const std::string size(value());
             const auto x = size.find('x');
@@ -463,8 +463,40 @@ bool prepare_flight(Options &options, jf2::Drive &drive) {
 
 // JetFighter III is on a CD, and its programs may be on a hard disk as well.
 bool is_third_game(const fs::path &game) { return !jf2::find_file(game, "JF3X.EXE").empty(); }
+// So is its sequel Full Burn, on four CDs.
+bool is_full_burn(const fs::path &game) { return !jf2::find_file(game, "JFFBX.DAT").empty(); }
+
+// The CDs of Full Burn that are directories in this one. The first may be all there is.
+std::vector<jf2::Drive::Cd> full_burn_cds(const fs::path &directory) {
+    std::vector<jf2::Drive::Cd> cds;
+    for (const std::string number : {"1", "2", "3", "4"})
+        if (auto cd = jf2::find_file(directory, "CD" + number); fs::is_directory(cd))
+            cds.push_back({std::move(cd), "FULLBURN" + number});
+    return cds;
+}
+
+// Finds out where the third game and its sequel are. The directory of all CDs stands
+// for the first one, which has the programs.
+void find_third_game(Options &options) {
+    if (const auto cds = full_burn_cds(options.game);
+        !cds.empty() && !is_full_burn(options.game) && is_full_burn(cds[0].files)) {
+        if (options.cd.empty())
+            options.cd = options.game;
+        options.game = cds[0].files;
+    }
+    options.full_burn = is_full_burn(options.game);
+    // Its settings have the names of JetFighter III's.
+    if (options.full_burn && !options.state_set)
+        options.state /= "full-burn";
+}
 
 jf2::Drive open_drive(const Options &options) {
+    if (options.full_burn) {
+        auto cds = full_burn_cds(options.cd.empty() ? options.game : options.cd);
+        if (cds.empty())
+            throw UsageError("Full Burn needs its CDs; name the directory of CD1 to CD4 with --cd");
+        return {options.game, options.state, "JFFB", std::move(cds)};
+    }
     if (!is_third_game(options.game))
         return {options.game, options.state};
     if (options.cd.empty() && jf2::find_file(options.game, "MOVIES").empty())
@@ -472,23 +504,35 @@ jf2::Drive open_drive(const Options &options) {
     return {options.game, options.state, options.cd.empty() ? options.game : options.cd};
 }
 
+void write_new(jf2::Drive &drive, std::string_view name, std::span<const std::uint8_t> data) {
+    const int fd = drive.create(name, false);
+    const bool written = ::write(fd, data.data(), data.size()) == ssize_t(data.size());
+    if (::close(fd) || !written)
+        throw std::runtime_error("cannot write " + std::string(name));
+}
+
+// What the installer of Full Burn would have written.
+void default_full_burn_files(jf2::Drive &drive) {
+    for (const auto &[name, text] : jf2::full_burn_files())
+        if (!drive.exists(name))
+            write_new(drive, name,
+                      {reinterpret_cast<const std::uint8_t *>(text.data()), text.size()});
+}
+
 // The launcher runs the installer when there are no settings.
 void default_third_settings(jf2::Drive &drive) {
     std::vector<std::uint8_t> settings;
-    const bool existed = drive.exists("JF3.CFG");
-    if (existed) {
+    if (drive.exists("JF3.CFG")) {
         settings = drive.load("JF3.CFG");
         if (!jf2::update_third_joystick(settings))
             return;
     } else
         settings = jf2::third_game_settings();
-    const int fd = drive.create("JF3.CFG", !existed);
-    const bool written = ::write(fd, settings.data(), settings.size()) == ssize_t(settings.size());
-    if (::close(fd) || !written)
-        throw std::runtime_error("cannot write JF3.CFG");
+    write_new(drive, "JF3.CFG", settings);
 }
 
 int run(Options options) {
+    find_third_game(options);
     jf2::Drive drive = open_drive(options);
     const bool third = drive.has_directories();
     if (!options.cycles)
@@ -499,8 +543,10 @@ int run(Options options) {
         if (options.flight || options.flight_time || options.list_missions)
             throw UsageError("JetFighter III has no flight options; its missions are in its menu");
         if (!options.program_set)
-            options.program = "JF3.EXE";
+            options.program = options.full_burn ? "FB.EXE" : "JF3.EXE";
         default_third_settings(drive);
+        if (options.full_burn)
+            default_full_burn_files(drive);
     } else if (!options.program_set && !drive.exists("JF2.EXE") && drive.exists("JF.EXE"))
         options.program = "JF.EXE";
     // The intro is three pictures. Without them the menu never appears;
