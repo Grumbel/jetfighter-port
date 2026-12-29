@@ -147,10 +147,11 @@ interface=interfac.pl
                               {32, "Russian Training", true, true},
                               {33, "Phoenix Rising", true, false}}) {
         const auto number = std::to_string(c.number);
-        campaigns += "[camp-" + number + "]\ncamp-fname = " + number + ".CMP\ncamp-name = " +
-                     std::string(c.name) + "\ncamp-russian = " + (c.russian ? "1" : "0") +
-                     "\nveto-instant = 0\nid = " + number + "\nvalid = 1\ntraining = " +
-                     (c.training ? "1" : "0") + "\n";
+        campaigns += "[camp-" + number + "]\ncamp-fname = " + number +
+                     ".CMP\ncamp-name = " + std::string(c.name) +
+                     "\ncamp-russian = " + (c.russian ? "1" : "0") +
+                     "\nveto-instant = 0\nid = " + number +
+                     "\nvalid = 1\ntraining = " + (c.training ? "1" : "0") + "\n";
     }
     std::vector<std::pair<std::string_view, std::string>> files{
         {"FULLBURN.INI", std::string(settings)}, {"CAMPAIGN\\AVLCAMPS.DAT", campaigns}};
@@ -161,23 +162,47 @@ interface=interfac.pl
 }
 
 std::optional<ThirdSimulator> third_simulator(std::span<const std::uint8_t> memory) {
-    // The beginning of the routine that draws the world.
-    constexpr std::uint8_t code[]{0xe8, 0xf7, 0x01, 0x04, 0x00, 0xf6, 0x05, 0x13, 0x75, 0x1b,
-                                  0x00, 0xff, 0x75, 0x05, 0xe8, 0x75, 0x18, 0x05, 0x00};
-    constexpr std::size_t code_at = 0x23631, end = 0x1c7cf9;
-    if (memory.size() < Dpmi::heap + end)
+    struct Places {
+        std::uint32_t base; // of all addresses in the program
+        std::uint32_t code; // the beginning of the routine that draws the world
+        std::array<std::uint8_t, 19> begins;
+        std::uint32_t own, menu, rudder, looks;
+    };
+    static constexpr Places jetfighter3{Dpmi::heap,
+                                        0x23631,
+                                        {0xe8, 0xf7, 0x01, 0x04, 0x00, 0xf6, 0x05, 0x13, 0x75, 0x1b,
+                                         0x00, 0xff, 0x75, 0x05, 0xe8, 0x75, 0x18, 0x05, 0x00},
+                                        0x1b8160,
+                                        0xb2ed0,
+                                        0x1c7cf8,
+                                        0x1c7c7d},
+        full_burn{0,
+                  0x10e0807,
+                  {0xe8, 0xb2, 0x19, 0x03, 0x00, 0xf6, 0x05, 0x8b, 0xf4, 0x19, 0x01, 0xff, 0x75,
+                   0x05, 0xe8, 0xfa, 0x3d, 0x09, 0x00},
+                  0x133ad30,
+                  0x131d043,
+                  0x13518fa,
+                  0x135186d};
+    constexpr std::size_t end = 0x1400000;
+    if (memory.size() < end)
         return {};
-    const auto program = memory.subspan(Dpmi::heap);
-    if (!std::ranges::equal(program.subspan(code_at, sizeof code), code))
-        return {};
-    std::uint32_t own = 0; // aircraft, by its address in the program
-    std::memcpy(&own, &program[0x1b8160], sizeof own);
-    ThirdSimulator result;
-    result.menu = program[0xb2ed0] != 0;
-    result.rudder = program[0x1c7cf8] != 0;
-    result.throttle = own < end - 0x3fd ? program[own + 0x3fd] : 0;
-    result.looks = program[0x1c7c7d] == 0;
-    return result;
+    for (const Places *p : {&jetfighter3, &full_burn}) {
+        const auto program = memory.subspan(p->base);
+        if (!std::ranges::equal(program.subspan(p->code, p->begins.size()), p->begins))
+            continue;
+        std::uint32_t own = 0; // aircraft, by its address in the program
+        std::memcpy(&own, &program[p->own], sizeof own);
+        constexpr std::uint32_t throttle = 0x3fd;
+        ThirdSimulator result;
+        result.full_burn = p == &full_burn;
+        result.menu = program[p->menu] != 0;
+        result.rudder = program[p->rudder] != 0;
+        result.throttle = own < end - p->base - throttle ? program[own + throttle] : 0;
+        result.looks = program[p->looks] == 0;
+        return result;
+    }
+    return {};
 }
 
 } // namespace jf2

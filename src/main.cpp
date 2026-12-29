@@ -644,7 +644,8 @@ int run(Options options) {
     if (options.native || options.scene_stats || !options.native_shots.empty() ||
         options.flight_time) {
         if (third)
-            third_capture.emplace(machine, options.cd.empty() ? options.game : options.cd);
+            third_capture.emplace(machine, options.full_burn || options.cd.empty() ? options.game
+                                                                                   : options.cd);
         else
             capture.emplace(machine);
     }

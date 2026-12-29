@@ -15,94 +15,458 @@
 namespace jf2::third {
 namespace {
 
-// JF3X.EXE is always loaded here. Everything below is relative to this.
-constexpr std::uint32_t program = Dpmi::heap;
+// Where the simulator has its code and data. All of it is relative to base, as the
+// program sees it.
+struct Places {
+    std::uint32_t base;
 
-// Places in its code.
-constexpr std::uint32_t draw_world = 0x23631; // sky and ground are done
-// The world is complete with what it had put off, such as the shine on the edges of
-// the head-up display's glass. Displays and texts follow.
-constexpr std::uint32_t world_done = 0x236ed;
-constexpr std::uint32_t frame_done = 0x23773; // the picture is complete
-// Lens flare (inside 234BF, right after world_done) and 2D HUD/status passes
-// (right after 234BF returns).
-constexpr std::uint32_t lens_flare = 0x7446b, lens_flare_end = 0x74513;
-constexpr std::uint32_t hud_begin = 0x22eb5, hud_end = 0x22eba;
-constexpr std::uint32_t outside_hud_begin = 0x22eda, outside_hud_end = 0x22ee4;
-constexpr std::uint32_t status_begin = 0x22f27, status_end = 0x22f31;
-constexpr std::uint32_t mfd_begin = 0x2352e, mfd_end = 0x23533;
-constexpr std::uint32_t mfd_fill_rect = 0x1e078;
-constexpr std::uint32_t mfd_circle = 0x29769, mfd_circle_ret = 0x299ad;
-constexpr std::uint32_t mfd_clip = 0x918a4; // left, top, right, bottom (4 dwords)
-// 2D overlay drawing routines and their return addresses.
-constexpr std::uint32_t hud_sprite = 0x192e7, hud_sprite_ret = 0x19317;
-constexpr std::uint32_t hud_circle = 0x1ae9a, hud_circle_ret = 0x1af74;
-constexpr std::uint32_t hud_circle_cx = 0x8803e, hud_circle_cy = 0x88040,
-                        hud_circle_steps = 0x8804a;
-// The pitch ladder: a rung, with its degrees in BX, and the call that draws its number.
-constexpr std::uint32_t ladder_rung = 0x195b3, ladder_rung_ret = 0x19694;
-constexpr std::uint32_t ladder_number = 0x19750, ladder_number_end = 0x19755;
-constexpr std::uint32_t ladder_matrix = 0x1c576e, ladder_matrix_scales = 0x1c7a14; // z: 1c58b8
-constexpr std::uint32_t ladder_point = 0x8807c, velocity_mark = 0x8805e;
-constexpr std::uint32_t eye_angles = 0x1c58ea, eye_scale_ahead = 0x1c58b8; // pitch, heading, roll
-constexpr std::uint32_t line_window = 0xf636c; // right, left, bottom, top
-constexpr std::uint32_t pixel_raw = 0x6cb76, pixel_raw_ret = 0x6cba0;
-// Hook pixel_off after its off_x/off_y additions and clip checks so AX/BX stay
-// updated for callers (e.g. heading lubber line, vertical alignment markers).
-constexpr std::uint32_t pixel_off = 0x6cad4, pixel_off_ok_ret = 0x6cb6f;
-constexpr std::uint32_t tick_2px = 0x6c9c7, tick_2px_ret = 0x6c9dc;
-constexpr std::uint32_t dot_2px = 0x6ca1a, dot_2px_ret = 0x6ca9f;
-constexpr std::uint32_t line_2d_a = 0x6e02f, line_2d = 0x6e03a, line_2d_ret = 0x6e09a;
-constexpr std::uint32_t draw_text = 0x6d30c, draw_text_ret = 0x6d3b6;
+    // Places in the code.
+    std::uint32_t draw_world; // sky and ground are done
+    // The world is complete with what it had put off, such as the shine on the edges of
+    // the head-up display's glass. Displays and texts follow.
+    std::uint32_t world_done;
+    std::uint32_t frame_done; // the picture is complete
+    // Lens flare, head-up display, and what follows that with the state of the aircraft.
+    std::uint32_t lens_flare;
+    std::uint32_t lens_flare_end;
+    std::uint32_t hud_begin;
+    std::uint32_t hud_end;
+    std::uint32_t outside_hud_begin;
+    std::uint32_t outside_hud_end;
+    std::uint32_t status_begin;
+    std::uint32_t status_end;
+    // The displays in the cockpit. The last one is the call for a circle.
+    std::uint32_t mfd_begin;
+    std::uint32_t mfd_end;
+    std::uint32_t mfd_fill_rect;
+    std::uint32_t mfd_circle;
+    std::uint32_t mfd_circle_ret;
+    std::uint32_t mfd_clip; // left, top, right, bottom (4 dwords)
+    // 2D overlay drawing routines and their return addresses.
+    std::uint32_t hud_sprite;
+    std::uint32_t hud_sprite_ret;
+    std::uint32_t hud_circle;
+    std::uint32_t hud_circle_ret;
+    std::uint32_t hud_circle_cx;
+    std::uint32_t hud_circle_cy;
+    std::uint32_t hud_circle_steps;
+    // The pitch ladder: a rung, with its degrees in BX, and the call that draws its number.
+    std::uint32_t ladder_rung;
+    std::uint32_t ladder_rung_ret;
+    std::uint32_t ladder_number;
+    std::uint32_t ladder_number_end;
+    std::uint32_t ladder_matrix;
+    std::uint32_t ladder_matrix_scales; // z: eye_scale_ahead
+    std::uint32_t ladder_point;
+    std::uint32_t velocity_mark;
+    std::uint32_t eye_angles; // pitch, heading, roll
+    std::uint32_t eye_scale_ahead;
+    std::uint32_t line_window; // right, left, bottom, top
+    std::uint32_t view_half;
+    std::uint32_t view_zoom;
+    std::uint32_t view_shift;
+    std::uint32_t view_last_row;
+    std::uint32_t view_drop;
+    std::uint32_t pixel_raw;
+    std::uint32_t pixel_raw_ret;
+    // After its additions and clip checks, so that AX and BX stay updated for callers, such
+    // as the heading's lubber line and vertical alignment markers.
+    std::uint32_t pixel_off;
+    std::uint32_t pixel_off_ok_ret;
+    std::uint32_t tick_2px;
+    std::uint32_t tick_2px_ret;
+    std::uint32_t dot_2px;
+    std::uint32_t dot_2px_ret;
+    std::uint32_t line_2d_a;
+    std::uint32_t line_2d;
+    std::uint32_t line_2d_ret;
+    std::uint32_t draw_text;
+    std::uint32_t draw_text_ret;
+    // Its routines that draw with corners that are already seen from the eye.
+    std::uint32_t draw_line;
+    std::uint32_t draw_dot;
+    std::uint32_t draw_disc;
+    std::array<std::uint32_t, 2> draw_sprite; // before calls: whole, a sixteenth
+    std::uint32_t draw_moon;                  // a call
+    // The calls of them for things in the air, whose corners have the same unit.
+    std::array<std::uint32_t, 4> lines_in_air;
+    std::array<std::uint32_t, 1> dots_in_air;
+    std::array<std::uint32_t, 2> discs_in_air;
+    std::uint32_t disc_of_sun;
+    std::uint32_t draw_stars;
+    // Scan converters, each with the epilogue that clears the texture and reports success.
+    std::array<std::uint32_t, 3> fills;
+    std::array<std::uint32_t, 3> fills_done;
 
-// Its routines that draw with corners that are already seen from the eye.
-constexpr std::uint32_t draw_line = 0x3bba4, draw_dot = 0x3b744, draw_disc = 0x3b694;
-constexpr std::uint32_t draw_sprite[]{0x2f6f4, 0x2f81b}; // calls: whole, a sixteenth
-constexpr std::uint32_t draw_moon = 0x74231;             // a call
-// The calls of them for things in the air, whose corners have the same unit.
-constexpr std::uint32_t lines_in_air[]{0x2f4d8, 0x30616, 0x308cb, 0x37b35};
-constexpr std::uint32_t dots_in_air[]{0x30669}, discs_in_air[]{0x306e7, 0x30706};
-constexpr std::uint32_t disc_of_sun = 0x74410;
-constexpr std::uint32_t draw_stars = 0x74099;
+    // Places in the data.
+    std::uint32_t objects;
+    std::uint32_t pilots;
+    std::uint32_t pilot_size;
+    std::uint32_t carrier_object; // stands in for attached parts
+    std::uint32_t position_offsets;
+    std::uint32_t attached_parts;
+    std::uint32_t stretch;
+    std::uint32_t models_at;
+    std::uint32_t parts_shown;
+    std::uint32_t outside_view;
+    std::uint32_t look_angles;
+    std::uint32_t shaken;
+    std::uint32_t nose_shown;
+    std::uint32_t textures_at;
+    std::uint32_t haze_base;
+    std::uint32_t haze_scale;
+    std::uint32_t haze_table;
+    std::uint32_t own_object;
+    std::uint32_t eye_place;
+    std::uint32_t eye_units;
+    std::uint32_t rows;
+    std::uint32_t shared_state;
+    std::uint32_t static_objects;
+    std::uint32_t view_matrix;
+    std::uint32_t models_of_types;
+    std::uint32_t sunlight;
+    std::uint32_t clear_palette; // without glare, 6 bits
+    std::uint32_t view_left;     // right, top, bottom follow
+    std::uint32_t corners_at;
+    std::uint32_t texture_in_use;
+    std::uint32_t color_in_use;
+    std::uint32_t cloud_table;
+    std::uint32_t cloud_height;
+    std::uint32_t cloud_size;
+    std::uint32_t clouds_shown;
+    std::uint32_t clouds_hidden;
+    std::uint32_t visibility;
+    std::uint32_t most_visibility;
+    std::uint32_t stars;
+    std::uint32_t stars_end;
+    // Quarters of the terrain with airports, those of the open one, and what all runways
+    // are made of: three lists of pieces, and the materials of those.
+    std::uint32_t slots;
+    std::uint32_t common_airport;
+    std::array<std::uint32_t, 4> pieces;
+    std::uint32_t materials;
+    std::uint32_t characters;
+    std::uint32_t unstretch;
+    std::uint32_t lamp_colors;
+    std::uint32_t running_colors;
+    std::uint32_t angles;
+    std::uint32_t sky_textures_at;
+    std::uint32_t flare_count;
+    std::uint32_t flare_corners;
+    std::uint32_t flare_amount;
+    std::uint32_t font_hi;
+    std::uint32_t font_first; // character
+    std::uint32_t font_mode;
+    std::uint32_t text_bg;
+    std::uint32_t text_count;
+    std::array<std::uint32_t, 2> line_color_adds; // 0: has none
+    std::uint32_t offscreen_flag;
+    std::uint32_t defer_flag;
+    // Where the eye is in models, by type and by class of types. 0: see eye_in().
+    std::uint32_t eyes_of_types;
+    std::uint32_t eyes_of_classes;
 
-// Places in its data.
-constexpr std::uint32_t objects = 0x98220, object_size = 0x400, object_count = 64;
-constexpr std::uint32_t pilots = 0xa8e20, pilot_size = 0xfc;
-constexpr std::uint32_t carrier_object = 0xa8620; // stands in for attached parts
-constexpr std::uint32_t position_offsets = 0xb7bfc, attached_parts = 0xb870c;
-constexpr std::uint32_t stretch = 0xfaea8, models_at = 0xfb084;
-constexpr std::uint32_t parts_shown = 0x11b4c0;
-constexpr std::uint32_t outside_view = 0x1c7cfe;
-constexpr std::uint32_t look_angles = 0x106cd2, shaken = 0xc2408;
-constexpr std::uint32_t nose_shown = 0xc2769;
-constexpr std::uint32_t textures_at = 0xfb04c;
-constexpr std::uint32_t haze_base = 0x11d754, haze_scale = 0x11d7d4, haze_table = 0x124e78;
-constexpr std::uint32_t own_object = 0x1b8160, eye_place = 0x1b81c0, eye_units = 0x1b81cc;
-constexpr std::uint32_t rows = 0x1b7538, shared_state = 0x1b7d58;
-constexpr std::uint32_t static_objects = 0x1c447c, view_matrix = 0x1c5824;
-constexpr std::uint32_t models_of_types = 0x1c7d78, sunlight = 0x248174;
-constexpr std::uint32_t clear_palette = 0x11e5b2; // without glare, 6 bits
-constexpr std::uint32_t view_left = 0x248084;     // right, top, bottom follow
-constexpr std::uint32_t corners_at = 0x228000, corner_size = 0x40;
-constexpr std::uint32_t texture_in_use = 0x26e838, color_in_use = 0x1b817c;
-constexpr std::uint32_t cloud_table = 0x134e78, cloud_height = 0x1b81e8, cloud_size = 0x117968;
-constexpr std::uint32_t clouds_shown = 0x1b5a82, clouds_hidden = 0x1c7cff;
-constexpr std::uint32_t visibility = 0x11d7ec, most_visibility = 0x11d7e0;
-constexpr std::uint32_t stars = 0x1b34b0, stars_end = 0x1b5a74, most_stars = 1024;
-// Quarters of the terrain with airports, those of the open one, and what all runways
-// are made of: three lists of pieces, and the materials of those.
-constexpr std::uint32_t slots = 0x106b58, slot_size = 0x20, common_airport = 0xfb034;
-constexpr std::uint32_t pieces[] = {0x26ee44, 0x26f024, 0x26f024, 0x26e920}, piece_size = 0x20;
-constexpr std::uint32_t materials = 0x26f428, characters = 0x26f604, material_size = 0x20;
-constexpr std::uint32_t lamps = 0x950, lamp_size = 0x30, unstretch = 0xfaeac;
-constexpr std::uint32_t lamp_colors = 0x11d878, running_colors = 0x247f18, angles = 0x1ca890;
-constexpr std::uint32_t sky_textures_at = 0xfb054;
-constexpr std::uint32_t flare_count = 0x247d80, flare_corners = 0x247d82, flare_amount = 0x1b337c;
-constexpr std::uint32_t font_low = 0xfb3be, font_med = 0xfb6e0, font_hi = 0xfba02;
-constexpr std::uint32_t font_mode = 0x11e5b1, text_bg = 0x1c7d00, text_count = 0x26e803;
-constexpr std::uint32_t off_x = 0xb3250, off_y = 0xb3164;
-constexpr std::uint32_t line_color_add1 = 0x26e800, line_color_add2 = 0x26e801;
-constexpr std::uint32_t offscreen_flag = 0x26e7fc, defer_flag = 0x11e5ae;
+    // Fields of a moving object.
+    std::uint32_t model_of;
+    std::uint32_t roll_of;
+    std::uint32_t type_of;
+    std::uint32_t engine_of;
+    std::uint32_t choices_of;
+    std::uint32_t axes_of;
+    std::uint32_t positions_of;
+    // Fields of a standing object.
+    std::uint32_t place_of_static;
+    std::uint32_t variant_of_static;
+};
+// JF3X.EXE is always loaded at the start of the memory for DPMI programs, and has
+// segments that begin there.
+constexpr Places jetfighter3{
+    .base = Dpmi::heap,
+    .draw_world = 0x23631,
+    .world_done = 0x236ed,
+    .frame_done = 0x23773,
+    .lens_flare = 0x7446b,
+    .lens_flare_end = 0x74513,
+    .hud_begin = 0x22eb5,
+    .hud_end = 0x22eba,
+    .outside_hud_begin = 0x22eda,
+    .outside_hud_end = 0x22ee4,
+    .status_begin = 0x22f27,
+    .status_end = 0x22f31,
+    .mfd_begin = 0x2352e,
+    .mfd_end = 0x23533,
+    .mfd_fill_rect = 0x1e078,
+    .mfd_circle = 0x29769,
+    .mfd_circle_ret = 0x299ad,
+    .mfd_clip = 0x918a4,
+    .hud_sprite = 0x192e7,
+    .hud_sprite_ret = 0x19317,
+    .hud_circle = 0x1ae9a,
+    .hud_circle_ret = 0x1af74,
+    .hud_circle_cx = 0x8803e,
+    .hud_circle_cy = 0x88040,
+    .hud_circle_steps = 0x8804a,
+    .ladder_rung = 0x195b3,
+    .ladder_rung_ret = 0x19694,
+    .ladder_number = 0x19750,
+    .ladder_number_end = 0x19755,
+    .ladder_matrix = 0x1c576e,
+    .ladder_matrix_scales = 0x1c7a14,
+    .ladder_point = 0x8807c,
+    .velocity_mark = 0x8805e,
+    .eye_angles = 0x1c58ea,
+    .eye_scale_ahead = 0x1c58b8,
+    .line_window = 0xf636c,
+    .view_half = 0x1c74e8,
+    .view_zoom = 0x1c74e0,
+    .view_shift = 0x1c74f8,
+    .view_last_row = 0x1c74e4,
+    .view_drop = 0x1c7500,
+    .pixel_raw = 0x6cb76,
+    .pixel_raw_ret = 0x6cba0,
+    .pixel_off = 0x6cad4,
+    .pixel_off_ok_ret = 0x6cb6f,
+    .tick_2px = 0x6c9c7,
+    .tick_2px_ret = 0x6c9dc,
+    .dot_2px = 0x6ca1a,
+    .dot_2px_ret = 0x6ca9f,
+    .line_2d_a = 0x6e02f,
+    .line_2d = 0x6e03a,
+    .line_2d_ret = 0x6e09a,
+    .draw_text = 0x6d30c,
+    .draw_text_ret = 0x6d3b6,
+    .draw_line = 0x3bba4,
+    .draw_dot = 0x3b744,
+    .draw_disc = 0x3b694,
+    .draw_sprite = {0x2f6f4, 0x2f81b},
+    .draw_moon = 0x74231,
+    .lines_in_air = {0x2f4d8, 0x30616, 0x308cb, 0x37b35},
+    .dots_in_air = {0x30669},
+    .discs_in_air = {0x306e7, 0x30706},
+    .disc_of_sun = 0x74410,
+    .draw_stars = 0x74099,
+    .fills = {0x3d2fc, 0x570d2, 0x59179},
+    .fills_done = {0x3d599, 0x57296, 0x59353},
+    .objects = 0x98220,
+    .pilots = 0xa8e20,
+    .pilot_size = 0xfc,
+    .carrier_object = 0xa8620,
+    .position_offsets = 0xb7bfc,
+    .attached_parts = 0xb870c,
+    .stretch = 0xfaea8,
+    .models_at = 0xfb084,
+    .parts_shown = 0x11b4c0,
+    .outside_view = 0x1c7cfe,
+    .look_angles = 0x106cd2,
+    .shaken = 0xc2408,
+    .nose_shown = 0xc2769,
+    .textures_at = 0xfb04c,
+    .haze_base = 0x11d754,
+    .haze_scale = 0x11d7d4,
+    .haze_table = 0x124e78,
+    .own_object = 0x1b8160,
+    .eye_place = 0x1b81c0,
+    .eye_units = 0x1b81cc,
+    .rows = 0x1b7538,
+    .shared_state = 0x1b7d58,
+    .static_objects = 0x1c447c,
+    .view_matrix = 0x1c5824,
+    .models_of_types = 0x1c7d78,
+    .sunlight = 0x248174,
+    .clear_palette = 0x11e5b2,
+    .view_left = 0x248084,
+    .corners_at = 0x228000,
+    .texture_in_use = 0x26e838,
+    .color_in_use = 0x1b817c,
+    .cloud_table = 0x134e78,
+    .cloud_height = 0x1b81e8,
+    .cloud_size = 0x117968,
+    .clouds_shown = 0x1b5a82,
+    .clouds_hidden = 0x1c7cff,
+    .visibility = 0x11d7ec,
+    .most_visibility = 0x11d7e0,
+    .stars = 0x1b34b0,
+    .stars_end = 0x1b5a74,
+    .slots = 0x106b58,
+    .common_airport = 0xfb034,
+    .pieces = {0x26ee44, 0x26f024, 0x26f024, 0x26e920},
+    .materials = 0x26f428,
+    .characters = 0x26f604,
+    .unstretch = 0xfaeac,
+    .lamp_colors = 0x11d878,
+    .running_colors = 0x247f18,
+    .angles = 0x1ca890,
+    .sky_textures_at = 0xfb054,
+    .flare_count = 0x247d80,
+    .flare_corners = 0x247d82,
+    .flare_amount = 0x1b337c,
+    .font_hi = 0xfba02,
+    .font_first = 0x20,
+    .font_mode = 0x11e5b1,
+    .text_bg = 0x1c7d00,
+    .text_count = 0x26e803,
+    .line_color_adds = {0x26e800, 0x26e801},
+    .offscreen_flag = 0x26e7fc,
+    .defer_flag = 0x11e5ae,
+    .eyes_of_types = 0,
+    .eyes_of_classes = 0,
+    .model_of = 0x3c,
+    .roll_of = 0x44,
+    .type_of = 0x4c,
+    .engine_of = 0x4f,
+    .choices_of = 0xda,
+    .axes_of = 0xe8,
+    .positions_of = 0x274,
+    .place_of_static = 8,
+    .variant_of_static = 0x3b,
+};
+// JFFBX.DAT is made of the same sources. DOS/4GW loads it, always to the same place as
+// it finds the same machine, and it has addresses from 0.
+constexpr Places full_burn{
+    .base = 0,
+    .draw_world = 0x10e0807,
+    .world_done = 0x10e0916,
+    .frame_done = 0x10e0a08,
+    .lens_flare = 0x1172828,
+    .lens_flare_end = 0x1172900,
+    .hud_begin = 0x10dfeac,
+    .hud_end = 0x10dfeb1,
+    .outside_hud_begin = 0x10dfefb,
+    .outside_hud_end = 0x10dff0a,
+    .status_begin = 0x10dffc0,
+    .status_end = 0x10dffdb,
+    .mfd_begin = 0x10e0691,
+    .mfd_end = 0x10e0696,
+    .mfd_fill_rect = 0x1105bbe,
+    .mfd_circle = 0x110874f,
+    .mfd_circle_ret = 0x1108a1d,
+    .mfd_clip = 0x11a9614,
+    .hud_sprite = 0x10fff8c,
+    .hud_sprite_ret = 0x10fffde,
+    .hud_circle = 0x1101d13,
+    .hud_circle_ret = 0x1101df1,
+    .hud_circle_cx = 0x11a46c6,
+    .hud_circle_cy = 0x11a46c8,
+    .hud_circle_steps = 0x11a46d2,
+    .ladder_rung = 0x1100282,
+    .ladder_rung_ret = 0x1100367,
+    .ladder_number = 0x1100445,
+    .ladder_number_end = 0x110044a,
+    .ladder_matrix = 0x134ca6a,
+    .ladder_matrix_scales = 0x13515ca,
+    .ladder_point = 0x11a4754,
+    .velocity_mark = 0x11a4736,
+    .eye_angles = 0x134cc0c,
+    .eye_scale_ahead = 0x134cbd8,
+    .line_window = 0x1213a30,
+    .view_half = 0x1350f58,
+    .view_zoom = 0x1350f50,
+    .view_shift = 0x1350f68,
+    .view_last_row = 0x1350f54,
+    .view_drop = 0x1350f70,
+    .pixel_raw = 0x11467b8,
+    .pixel_raw_ret = 0x11467e2,
+    .pixel_off = 0x114670d,
+    .pixel_off_ok_ret = 0x11467a8,
+    .tick_2px = 0x11465a0,
+    .tick_2px_ret = 0x11465b5,
+    .dot_2px = 0x1146653,
+    .dot_2px_ret = 0x11466d8,
+    .line_2d_a = 0x114826e,
+    .line_2d = 0x1148279,
+    .line_2d_ret = 0x11482d9,
+    .draw_text = 0x1146f60,
+    .draw_text_ret = 0x114700d,
+    .draw_line = 0x11443c8,
+    .draw_dot = 0x1143f1d,
+    .draw_disc = 0x1143d04,
+    .draw_sprite = {0x11394f0, 0x113969d},
+    .draw_moon = 0x117258b,
+    .lines_in_air = {0x11391d7, 0x1138418, 0x1138784, 0x1111c82},
+    .dots_in_air = {0x11384ce},
+    .discs_in_air = {0x1138563, 0x1138582},
+    .disc_of_sun = 0x117278f,
+    .draw_stars = 0x11722e9,
+    .fills = {0x114de32, 0x11677c7, 0x1169b0b},
+    .fills_done = {0x114e165, 0x11679e3, 0x1169d0f},
+    .objects = 0x12f820c,
+    .pilots = 0x13096ac,
+    .pilot_size = 0x2e0,
+    .carrier_object = 0x1308a0c,
+    .position_offsets = 0x132cbd0,
+    .attached_parts = 0x132d9ac,
+    .stretch = 0x11d4f68,
+    .models_at = 0x119fca0,
+    .parts_shown = 0x134fe1c,
+    .outside_view = 0x1351900,
+    .look_angles = 0x11ca392,
+    .shaken = 0x11ab798,
+    .nose_shown = 0x11abb2a,
+    .textures_at = 0x119fc68,
+    .haze_base = 0x11c90b4,
+    .haze_scale = 0x11c913c,
+    .haze_table = 0x12179f4,
+    .own_object = 0x133ad30,
+    .eye_place = 0x133adac,
+    .eye_units = 0x133adb8,
+    .rows = 0x133a108,
+    .shared_state = 0x133a928,
+    .static_objects = 0x134b140,
+    .view_matrix = 0x134cb44,
+    .models_of_types = 0x1351990,
+    .sunlight = 0x13da2cc,
+    .clear_palette = 0x11d66e6,
+    .view_left = 0x13da1d8,
+    .corners_at = 0x13b2454,
+    .texture_in_use = 0x1400968,
+    .color_in_use = 0x133ad54,
+    .cloud_table = 0x12279f4,
+    .cloud_height = 0x133add4,
+    .cloud_size = 0x11c3a84,
+    .clouds_shown = 0x12f56c6,
+    .clouds_hidden = 0x1351901,
+    .visibility = 0x11c9144,
+    .most_visibility = 0x11ac604,
+    .stars = 0x12f30d8,
+    .stars_end = 0x12f569c,
+    .slots = 0x11ca218,
+    .common_airport = 0x119fc50,
+    .pieces = {0x1400f84, 0x1401164, 0x1401164, 0x1400a60},
+    .materials = 0x1401568,
+    .characters = 0x1401744,
+    .unstretch = 0x11d4f6c,
+    .lamp_colors = 0x11ca51c,
+    .running_colors = 0x13da06c,
+    .angles = 0x1354cdc,
+    .sky_textures_at = 0x119fc70,
+    .flare_count = 0x13d9ed4,
+    .flare_corners = 0x13d9ed6,
+    .flare_amount = 0x12f2ef0,
+    .font_hi = 0x11a0fda,
+    .font_first = 0,
+    .font_mode = 0x11d66e5,
+    .text_bg = 0x1351902,
+    .text_count = 0x1400965,
+    .line_color_adds = {0, 0},
+    .offscreen_flag = 0x1400962,
+    .defer_flag = 0x11d66e2,
+    .eyes_of_types = 0x132db7c,
+    .eyes_of_classes = 0x132dbf0,
+    .model_of = 0x3c,
+    .roll_of = 0x60,
+    .type_of = 0x74,
+    .engine_of = 0x16f,
+    .choices_of = 0x112,
+    .axes_of = 0x120,
+    .positions_of = 0x2ac,
+    .place_of_static = 0xc,
+    .variant_of_static = 0x3b,
+};
+
+constexpr std::uint32_t object_size = 0x400, object_count = 64;
+constexpr std::uint32_t corner_size = 0x40, most_stars = 1024;
+constexpr std::uint32_t slot_size = 0x20, piece_size = 0x20, material_size = 0x20;
+constexpr std::uint32_t lamps = 0x950, lamp_size = 0x30;
 
 constexpr int fine_tiles = 1, coarse_tiles = 4; // to all sides of the one below
 constexpr std::uint8_t lining_color = 0x13;     // a dark gray
@@ -118,7 +482,8 @@ constexpr std::uint32_t cloud_texture = Assets::live_texture | 0xffff;
 
 class Memory {
   public:
-    explicit Memory(std::span<const std::uint8_t> memory) : data_(memory.subspan(program)) {}
+    Memory(std::span<const std::uint8_t> memory, std::uint32_t base)
+        : data_(memory.subspan(base)) {}
     template <typename T> T get(std::uint32_t at) const {
         T value{};
         if (at <= data_.size() && data_.size() - at >= sizeof value)
@@ -149,7 +514,7 @@ bool is_among(std::span<const std::uint32_t> all, std::uint32_t one) {
 }
 } // namespace
 
-struct Capture::Impl {
+struct Capture::Impl : Places {
     Machine &machine;
     std::shared_ptr<Assets> assets;
     const Tile sea = open_sea();
@@ -158,10 +523,16 @@ struct Capture::Impl {
     bool in_flare = false;
     bool in_hud = false;
     bool in_mfd = false;
-    std::uint32_t mfd_texture = 0;
-    bool mfd_dirty = false;
-    Overlay mfd_overlay;
-    std::shared_ptr<const Overlay> mfd_snapshot;
+    int world_top = 0, world_bottom = 0; // rows of the last picture with the world
+    // What the displays in the cockpit show, by the texture that each of them is.
+    struct Display {
+        Overlay overlay;
+        std::shared_ptr<const Overlay> snapshot;
+        bool changed = true;
+    };
+    std::map<std::uint32_t, Display> displays;
+    std::uint32_t display_rows = 0; // the pixels of the one that is drawn, and which it is
+    Display *display = nullptr;
     std::shared_ptr<Scene> building, pending, complete;
     Overlay flares, hud;
     struct PixelDot {
@@ -211,7 +582,9 @@ struct Capture::Impl {
     } cloudy;
 
     Impl(Machine &m, const std::filesystem::path &cd)
-        : machine(m), assets(std::make_shared<Assets>(cd)) {}
+        : Places(jetfighter3), machine(m), assets(std::make_shared<Assets>(cd)) {}
+
+    Memory view() const { return {machine.memory(), base}; }
 
     const Model *model_at(const Memory &memory, std::uint32_t pointer) const {
         const std::uint32_t base = pointer - memory.u32(models_at);
@@ -278,7 +651,7 @@ struct Capture::Impl {
     }
 
     // From the units along the axes of the view to the world.
-    static Vec3 out_of_view(const Memory &memory, const Vec3 &seen) {
+    Vec3 out_of_view(const Memory &memory, const Vec3 &seen) const {
         Vec3 place;
         const std::array<double, 3> along{seen.x, seen.y, seen.z};
         for (std::uint32_t i = 0; i < 3; ++i) {
@@ -289,10 +662,36 @@ struct Capture::Impl {
         return place;
     }
     std::uint32_t call_of_routine(const Memory &memory) const {
-        return memory.u32(machine.wide_register(UC_X86_REG_ESP)) - 5;
+        const std::uint32_t after = memory.u32(machine.wide_register(UC_X86_REG_ESP));
+        // Full Burn has some calls through pointers, which are longer.
+        const bool long_call = memory.u8(after - 5) != 0xe8 && memory.u16(after - 6) == 0x15ff;
+        return after - (long_call ? 6 : 5);
+    }
+    std::uint8_t line_color_add(const Memory &memory) const {
+        std::uint8_t sum = 0;
+        for (const std::uint32_t at : line_color_adds)
+            sum = std::uint8_t(sum + (at ? memory.u8(at) : 0));
+        return sum;
+    }
+    // The address in JetFighter III of a table for the head-up display. Full Burn has the
+    // same ones, and that of the velocity vector twice.
+    std::uint32_t sprite_of(std::uint32_t table) const {
+        if (base)
+            return table;
+        switch (table) {
+        case 0x11a4aec:
+        case 0x11a4cc4:
+            return 0x88414;
+        case 0x11a4b90:
+        case 0x11a4d68:
+            return 0x884b8;
+        case 0x11a4e9c:
+            return 0x887c4;
+        }
+        return table >= 0x11a4f24 && table <= 0x11a5600 ? table - 0x111c708 : 0;
     }
     void add_corners(Mark::Kind kind, std::uint32_t count, double unit) {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         Mark mark{.kind = kind, .corners = {}};
         for (std::uint32_t i = 0; i < count; ++i) {
             const std::uint32_t at = corners_at + corner_size * i;
@@ -305,7 +704,7 @@ struct Capture::Impl {
         marks.push_back(mark);
     }
     void add_round(Mark::Kind kind, double pixels) {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         const auto value = [&](int id) { return std::int32_t(machine.wide_register(id)); };
         const Vec3 seen{value(UC_X86_REG_EAX) / corner_unit, value(UC_X86_REG_EBX) / corner_unit,
                         value(UC_X86_REG_EDX) / corner_unit};
@@ -534,12 +933,12 @@ struct Capture::Impl {
 
     Pose pose_of(const Memory &memory, std::uint32_t object, std::uint32_t positions) const {
         Pose pose;
-        pose.choice = [&memory, object](unsigned i) {
-            return i < 32 ? unsigned(memory.u8(object + 0xda + i)) : 0u;
+        pose.choice = [this, &memory, object](unsigned i) {
+            return i < 32 ? unsigned(memory.u8(object + choices_of + i)) : 0u;
         };
         pose.inside = memory.u32(own_object) == object && !memory.u8(outside_view);
         pose.nose = memory.u8(nose_shown) != 0;
-        pose.position = [&memory, positions](unsigned i) {
+        pose.position = [this, &memory, positions](unsigned i) {
             const std::uint32_t offset = i < 256 ? memory.u32(position_offsets + 4 * i) : 0;
             return offset < object_size ? memory.s16(positions + offset) : 0;
         };
@@ -547,8 +946,16 @@ struct Capture::Impl {
     }
 
     // Where the original has the eye in a model it draws from inside.
-    static Vec3 eye_in(unsigned type) {
+    Vec3 eye_in(const Memory &memory, unsigned type) const {
         constexpr double unit = 128;
+        if (eyes_of_types) {
+            for (const auto &[table, wanted] :
+                 {std::pair{eyes_of_types, type}, std::pair{eyes_of_classes, type >> 8}})
+                for (std::uint32_t at = table; memory.s32(at) != -1; at += 16)
+                    if (memory.u32(at) == wanted)
+                        return {0, memory.s32(at + 8) / unit, memory.s32(at + 12) / unit};
+            return {};
+        }
         switch (type) {
         case 0x200: // F-14
             return {0, 0xe8 / unit, 0x800 / unit};
@@ -639,15 +1046,15 @@ struct Capture::Impl {
             const std::uint32_t at = objects + i * object_size;
             if (!(memory.u8(at) & 0x40))
                 continue;
-            const Model *model = model_at(memory, memory.u32(at + 0x3c));
+            const Model *model = model_at(memory, memory.u32(at + model_of));
             if (!model)
                 continue;
             Placement where;
             where.position = memory.vector(at + 0x10, place_unit) - eye;
             where.position.x *= cosine;
-            where.right = memory.vector(at + 0xe8, matrix_unit);
-            where.up = memory.vector(at + 0xf4, matrix_unit);
-            where.forward = memory.vector(at + 0x100, matrix_unit);
+            where.right = memory.vector(at + axes_of, matrix_unit);
+            where.up = memory.vector(at + axes_of + 12, matrix_unit);
+            where.forward = memory.vector(at + axes_of + 24, matrix_unit);
             const double distance = length(where.position);
             if (distance > object_range)
                 continue;
@@ -658,16 +1065,16 @@ struct Capture::Impl {
             if (from_seat && !inside) // without the cockpit
                 continue;
             if (inside) {
-                const unsigned type = memory.u16(at + 0x4c);
-                where.position = where.turned(eye_in(type) + lean(memory, type)) * -1;
+                const unsigned type = memory.u16(at + type_of);
+                where.position = where.turned(eye_in(memory, type) + lean(memory, type)) * -1;
             }
             const auto whole_list = std::make_shared<TexturedList>();
             TexturedList &list = *whole_list;
             pieces.push_back({whole_list, i + 1, where, inside});
             Painter lit = painter;
             // Of the engines, from where the afterburner starts.
-            lit.flame = std::clamp((memory.u8(at + 0x4f) - 0x50) / double(0x28), 0.0, 1.0);
-            const Pose pose = pose_of(memory, at, at + 0x274);
+            lit.flame = std::clamp((memory.u8(at + engine_of) - 0x50) / double(0x28), 0.0, 1.0);
+            const Pose pose = pose_of(memory, at, at + positions_of);
             const Mesh mesh = assets->models.decode(
                 *model, inside ? 0 : level_for(*model, distance, zoom), pose, &problems);
             lit.mesh(mesh, where, inside ? Assets::live_texture : Assets::thing_texture, list);
@@ -692,8 +1099,8 @@ struct Capture::Impl {
         }
     }
 
-    static Texture texture_in_memory(const Memory &memory, std::uint32_t directory,
-                                     std::uint32_t index) {
+    Texture texture_in_memory(const Memory &memory, std::uint32_t directory,
+                              std::uint32_t index) const {
         Texture texture;
         const std::uint32_t at = directory + memory.u32(directory + 8 * (index - 1));
         const int size = memory.u16(at + 12) + 1;
@@ -735,7 +1142,7 @@ struct Capture::Impl {
     void attached(const Memory &memory, const Painter &painter, std::uint32_t slot,
                   const Placement &of, bool inside, double zoom, TexturedList &list) {
         const std::uint32_t at = objects + slot * object_size;
-        const std::uint16_t type = memory.u16(at + 0x4c);
+        const std::uint16_t type = memory.u16(at + type_of);
         std::uint32_t entry = 0;
         for (std::uint32_t i = attached_parts; memory.u32(i) != 0xffffffff && !entry; i += 8)
             if (memory.u32(i) == type)
@@ -743,7 +1150,9 @@ struct Capture::Impl {
         if (!entry)
             return;
         for (std::uint32_t i = 0; i < 32 && memory.s32(entry) != -1; ++i, entry += 24) {
-            if (!memory.u8(parts_shown + slot * 32 + i))
+            // JetFighter III goes by the order, Full Burn has a number for each.
+            const std::uint32_t number = base ? i : memory.u32(entry) & 31;
+            if (!memory.u8(parts_shown + slot * 32 + number))
                 continue;
             const std::uint32_t part = memory.u32(entry + 4), pointer = memory.u32(entry + 8);
             const bool crew = part == 0x50b || part == 0xa00;
@@ -755,8 +1164,9 @@ struct Capture::Impl {
             Placement where = of;
             where.position = of.out(memory.vector(entry + 12, place_unit));
             Pose pose = pose_of(memory, carrier_object,
-                                part == 0xa00 ? pilots + slot * pilot_size - 0x270 + 0x274
-                                              : carrier_object + 0x274);
+                                part == 0xa00 ? pilots + slot * pilot_size + 4 +
+                                                    (!base && number == 5 ? 0x170 : 0)
+                                              : carrier_object + positions_of);
             pose.inside = inside;
             Mesh mesh = assets->models.decode(
                 *model, inside ? 0 : level_for(*model, length(where.position), zoom), pose,
@@ -782,11 +1192,12 @@ struct Capture::Impl {
             const std::uint16_t type = memory.u16(at + 0x80);
             if (type > 0xbc)
                 continue;
-            const Model *model = model_at(
-                memory, memory.u32(models_of_types + type * 16u + (memory.u8(at + 0x3b) & 3) * 4u));
+            const Model *model =
+                model_at(memory, memory.u32(models_of_types + type * 16u +
+                                            (memory.u8(at + variant_of_static) & 3) * 4u));
             if (!model)
                 continue;
-            Vec3 position = memory.vector(at + 8, place_unit) - eye;
+            Vec3 position = memory.vector(at + place_of_static, place_unit) - eye;
             position.x *= cosine;
             const double distance = length(position);
             if (distance < object_range)
@@ -797,12 +1208,12 @@ struct Capture::Impl {
         }
     }
 
-    static Pose shared_pose(const Memory &memory) {
+    Pose shared_pose(const Memory &memory) const {
         Pose pose;
-        pose.choice = [&memory](unsigned i) {
+        pose.choice = [this, &memory](unsigned i) {
             return i < 256 ? memory.u32(shared_state + 4 * i) : 0;
         };
-        pose.position = [&memory](unsigned i) {
+        pose.position = [this, &memory](unsigned i) {
             return i < 256 ? memory.s16(shared_state + 4 * i) : 0;
         };
         return pose;
@@ -962,7 +1373,7 @@ struct Capture::Impl {
     }
 
     void build() {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         auto scene = std::make_shared<Scene>();
         scene->valid = true;
         scene->number = ++number;
@@ -1018,13 +1429,13 @@ struct Capture::Impl {
         sky_at_night(memory, raw, picture->list);
         in_the_air(raw, picture->list);
         live_textures(memory, raw, *picture);
-        if (mfd_texture && picture->live.contains(mfd_texture)) {
-            if (mfd_dirty || !mfd_snapshot) {
-                mfd_snapshot = std::make_shared<Overlay>(mfd_overlay);
-                mfd_dirty = false;
+        for (auto &[texture, shown] : displays)
+            if (picture->live.contains(texture)) {
+                if (shown.changed || !shown.snapshot)
+                    shown.snapshot = std::make_shared<Overlay>(shown.overlay);
+                shown.changed = false;
+                picture->live_overlays[texture] = shown.snapshot;
             }
-            picture->live_overlays[mfd_texture] = mfd_snapshot;
-        }
         clouds(memory, raw, eye, *picture);
         scene->height = eye.y;
         picture->time = double(machine.precise_us()) / 1e6;
@@ -1049,11 +1460,33 @@ struct Capture::Impl {
         return in_mfd && !drawing_world && !memory.u8(offscreen_flag) && !memory.u8(defer_flag);
     }
 
-    Overlay *target_overlay(const Memory &memory) {
-        if (mfd_active(memory)) {
-            mfd_dirty = true;
-            return &mfd_overlay;
+    // The display that is drawn. The table of rows has its texture in place of the screen.
+    Overlay *display_overlay(const Memory &memory) {
+        if (!mfd_active(memory))
+            return nullptr;
+        const std::uint32_t pixels = memory.u32(rows);
+        if (!display || display_rows != pixels) {
+            display = nullptr;
+            const std::uint32_t directory = memory.u32(textures_at);
+            for (std::uint32_t i = 1; directory && i < assets->things.size() && !display; ++i) {
+                const std::uint32_t at = directory + memory.u32(directory + 8 * (i - 1));
+                const int size = memory.u16(at + 12) + 1;
+                if (size < 128 || size > 1024 || memory.u32(at + 16) != pixels)
+                    continue;
+                display = &displays[Assets::live_texture | i];
+                display->overlay.width = display->overlay.height = size;
+            }
+            display_rows = pixels;
         }
+        if (!display)
+            return nullptr;
+        display->changed = true;
+        return &display->overlay;
+    }
+
+    Overlay *target_overlay(const Memory &memory) {
+        if (Overlay *const overlay = display_overlay(memory))
+            return overlay;
         if (hud_active(memory))
             return &hud;
         return nullptr;
@@ -1071,7 +1504,7 @@ struct Capture::Impl {
     }
 
     void add_flare() {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         const unsigned count = memory.u8(flare_count);
         if (count < 3 || count > 16)
             return;
@@ -1159,11 +1592,11 @@ struct Capture::Impl {
     }
 
     void add_overlay_text() {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         Overlay *out = target_overlay(memory);
         if (!out)
             return;
-        const bool is_mfd = out == &mfd_overlay;
+        const bool is_mfd = out != &hud;
         const int count = memory.u8(text_count);
         if (count <= 0)
             return;
@@ -1181,8 +1614,8 @@ struct Capture::Impl {
         const std::uint8_t bg_index = memory.u8(text_bg);
         const bool transp = bg_index == 0xff;
         const auto bg = dac_rgba(bg_index);
-        const int vw = is_mfd ? mfd_overlay.width : machine.vga().width();
-        const int vh = is_mfd ? mfd_overlay.height : machine.vga().height();
+        const int vw = is_mfd ? out->width : machine.vga().width();
+        const int vh = is_mfd ? out->height : machine.vga().height();
         out->width = vw;
         out->height = vh;
         // Inset inside each cell with MIL-STD-1787 fighter-HUD proportions
@@ -1213,8 +1646,8 @@ struct Capture::Impl {
                 continue;
             // Fallback for any symbol outside the stroke font: use JF3's 8x12
             // high-resolution font table scaled cleanly into the cell.
-            const int idx = int(std::uint8_t(ch)) - 0x20;
-            if (idx < 0 || idx >= 96)
+            const int idx = int(std::uint8_t(ch)) - int(font_first);
+            if (idx < 0 || std::uint8_t(ch) < 0x20 || std::uint8_t(ch) >= 0x80)
                 continue;
             const std::uint32_t glyph = font_hi + memory.u16(font_hi + 2 * std::uint32_t(idx));
             const float sx = float(gw) / 8.0f, sy = float(gh) / 12.0f;
@@ -1240,7 +1673,7 @@ struct Capture::Impl {
     // triangles, waypoint chevrons, and vertical marker ticks) with crisp
     // high-resolution vector geometry. Returns false for any unknown table.
     bool add_hud_sprite() {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         if (!hud_active(memory))
             return false;
         const int vw = machine.vga().width(), vh = machine.vga().height();
@@ -1252,6 +1685,9 @@ struct Capture::Impl {
         const float cy = float(std::int16_t(machine.wide_register(UC_X86_REG_EBX) & 0xffff)) + 0.5f;
         const std::uint32_t table = machine.wide_register(UC_X86_REG_ESI);
         const auto color = dac_rgba(memory.u8(color_in_use));
+        // Full Burn has a shadow behind each one, which suits only coarse pixels.
+        if (!base && memory.u8(color_in_use) == 0)
+            return sprite_of(table) != 0;
         const float pixel_aspect = (float(vw) / float(vh)) / (4.0f / 3.0f);
         const auto emit_poly = [&](std::initializer_list<std::array<float, 2>> pts) {
             Overlay::Polygon poly;
@@ -1276,11 +1712,11 @@ struct Capture::Impl {
                 hud.lines.push_back({a[0], a[1], b[0], b[1], color, 0.45f});
             }
         };
-        switch (table) {
+        switch (sprite_of(table)) {
         case 0x88414: // Velocity vector (320x200)
         case 0x884b8: // Velocity vector (640x480)
         {
-            const bool hi = table == 0x884b8;
+            const bool hi = sprite_of(table) == 0x884b8;
             const float ry = hi ? 4.2f : 2.1f;
             const float rx = ry * pixel_aspect;
             const float wing = hi ? 9.5f : 5.4f;
@@ -1301,7 +1737,7 @@ struct Capture::Impl {
         case 0x88874: // Left-pointing solid triangle (320x200)
         case 0x88958: // Left-pointing solid triangle (640x480)
         {
-            const bool hi = table == 0x88958;
+            const bool hi = sprite_of(table) == 0x88958;
             const float w = hi ? 4.4f : 2.4f, h = hi ? 8.2f : 4.1f;
             emit_poly({{cx - w, cy + h * 0.5f}, {cx, cy}, {cx, cy + h}});
             return true;
@@ -1309,7 +1745,7 @@ struct Capture::Impl {
         case 0x888c0: // Right-pointing solid triangle (320x200)
         case 0x88a24: // Right-pointing solid triangle (640x480)
         {
-            const bool hi = table == 0x88a24;
+            const bool hi = sprite_of(table) == 0x88a24;
             const float w = hi ? 4.4f : 2.4f, h = hi ? 8.2f : 4.1f;
             emit_poly({{cx + w, cy + h * 0.5f}, {cx, cy}, {cx, cy + h}});
             return true;
@@ -1317,7 +1753,7 @@ struct Capture::Impl {
         case 0x8890c: // Up-pointing solid triangle (320x200)
         case 0x88af0: // Up-pointing solid triangle (640x480)
         {
-            const bool hi = table == 0x88af0;
+            const bool hi = sprite_of(table) == 0x88af0;
             const float hw = hi ? 4.2f : 2.3f, h = hi ? 4.2f : 2.2f;
             emit_poly({{cx, cy}, {cx - hw, cy + h}, {cx + hw, cy + h}});
             return true;
@@ -1325,7 +1761,7 @@ struct Capture::Impl {
         case 0x88bbc: // Left-pointing waypoint chevron (320x200)
         case 0x88d00: // Left-pointing waypoint chevron (640x480)
         {
-            const bool hi = table == 0x88d00;
+            const bool hi = sprite_of(table) == 0x88d00;
             const float w = hi ? 5.2f : 3.0f, h = hi ? 9.5f : 5.5f, y0 = cy - 1.0f;
             const float ym = y0 + h * 0.5f;
             emit_chevron({cx - w, ym}, {cx, y0}, {cx - w * 0.35f, ym}, {cx, y0 + h});
@@ -1334,7 +1770,7 @@ struct Capture::Impl {
         case 0x88c28: // Right-pointing waypoint chevron (320x200)
         case 0x88dfc: // Right-pointing waypoint chevron (640x480)
         {
-            const bool hi = table == 0x88dfc;
+            const bool hi = sprite_of(table) == 0x88dfc;
             const float w = hi ? 5.2f : 3.0f, h = hi ? 9.5f : 5.5f, y0 = cy - 1.0f;
             const float ym = y0 + h * 0.5f;
             emit_chevron({cx + w, ym}, {cx, y0}, {cx + w * 0.35f, ym}, {cx, y0 + h});
@@ -1343,7 +1779,7 @@ struct Capture::Impl {
         case 0x88c94: // Up-pointing waypoint chevron (320x200)
         case 0x88ef8: // Up-pointing waypoint chevron (640x480)
         {
-            const bool hi = table == 0x88ef8;
+            const bool hi = sprite_of(table) == 0x88ef8;
             const float hw = hi ? 5.0f : 3.0f, h = hi ? 5.0f : 3.0f;
             emit_chevron({cx, cy}, {cx - hw, cy + h}, {cx, cy + h * 0.65f}, {cx + hw, cy + h});
             return true;
@@ -1368,7 +1804,7 @@ struct Capture::Impl {
     // Replaces JF3's pixel-plotted HUD reticles/arcs (0x1ae08) with smooth
     // aspect-corrected vector circles/arcs.
     bool add_hud_circle() {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         if (!hud_active(memory))
             return false;
         const int vw = machine.vga().width(), vh = machine.vga().height();
@@ -1427,11 +1863,11 @@ struct Capture::Impl {
         }
         if (!same)
             l.view = used;
-        const int half = memory.s16(0x1c74e8);
-        l.zoom = memory.u16(0x1c74e0) / 2.0;
-        l.middle = {half + memory.s16(0x1c74f8) + 0.5,
-                    memory.s16(0x1c74e4) - half + memory.s16(0x1c7500) + 0.5};
-        const double roll = memory.u16(memory.u32(own_object) + 0x44) * turn;
+        const int half = memory.s16(view_half);
+        l.zoom = memory.u16(view_zoom) / 2.0;
+        l.middle = {half + memory.s16(view_shift) + 0.5,
+                    memory.s16(view_last_row) - half + memory.s16(view_drop) + 0.5};
+        const double roll = memory.u16(memory.u32(own_object) + roll_of) * turn;
         l.offset = HudLadder::sideways({memory.s16(velocity_mark) + 0.5 - l.middle[0],
                                         memory.s16(velocity_mark + 2) + 0.5 - l.middle[1]},
                                        {std::sin(roll) * scales[0], std::cos(roll) * scales[1]});
@@ -1441,13 +1877,12 @@ struct Capture::Impl {
     }
 
     bool add_ladder_rung() {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         if (!hud_active(memory))
             return false;
         hud.width = machine.vga().width();
         hud.height = machine.vga().height();
-        const auto color = dac_rgba(std::uint8_t(
-            memory.u8(color_in_use) + memory.u8(line_color_add1) + memory.u8(line_color_add2)));
+        const auto color = dac_rgba(std::uint8_t(memory.u8(color_in_use) + line_color_add(memory)));
         const int degrees = std::int16_t(machine.wide_register(UC_X86_REG_EBX) & 0xffff);
         for (const auto &[from, to] : ladder(memory).rung(degrees))
             hud.lines.push_back(
@@ -1457,7 +1892,7 @@ struct Capture::Impl {
 
     // Keeps the number of a rung at the same distance from that.
     void shift_ladder_number() {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         text_shift = {};
         if (!hud_active(memory))
             return;
@@ -1472,11 +1907,14 @@ struct Capture::Impl {
     }
 
     void add_mfd_circle() {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         const int cx = std::int32_t(machine.wide_register(UC_X86_REG_EAX));
         const int cy = std::int32_t(machine.wide_register(UC_X86_REG_EBX));
         const int radius = std::int32_t(machine.wide_register(UC_X86_REG_ECX));
         if (radius <= 10 || radius >= 512)
+            return;
+        Overlay *const out = display_overlay(memory);
+        if (!out)
             return;
         const int left = memory.s32(mfd_clip), top = memory.s32(mfd_clip + 4),
                   right = memory.s32(mfd_clip + 8), bottom = memory.s32(mfd_clip + 12);
@@ -1493,22 +1931,21 @@ struct Capture::Impl {
             const float x1 = float(cx + 0.5 + std::cos(a1) * radius);
             const float y1 = float(cy + 0.5 + std::sin(a1) * radius);
             if (in_bounds(x0, y0) && in_bounds(x1, y1))
-                mfd_overlay.lines.push_back({x0, y0, x1, y1, color});
+                out->lines.push_back({x0, y0, x1, y1, color});
         }
-        mfd_dirty = true;
     }
 
     // Takes the original's view of the world out of the picture it is drawing.
     void clear_world() {
-        const Memory memory(machine.memory());
+        const Memory memory = view();
         const auto all = machine.writable_memory();
         const int left = std::max(memory.s32(view_left), 0), right = memory.s32(view_left + 4),
                   top = std::max(memory.s32(view_left + 8), 0), bottom = memory.s32(view_left + 12);
         if (right < left || right - left >= 1280 || bottom >= 1024)
             return;
         for (int row = top; row <= bottom; ++row) {
-            const std::size_t at = std::size_t(program) +
-                                   memory.u32(rows + 4 * std::uint32_t(row)) + std::size_t(left);
+            const std::size_t at =
+                std::size_t(base) + memory.u32(rows + 4 * std::uint32_t(row)) + std::size_t(left);
             const std::size_t size = std::size_t(right - left) + 1;
             if (at < all.size() && size <= all.size() - at)
                 std::fill_n(all.begin() + std::ptrdiff_t(at), size, Picture::world_color);
@@ -1527,9 +1964,11 @@ void Capture::update() {
     Impl &s = *impl_;
     s.head_turns = head_turns;
     const auto memory = s.machine.memory();
-    const bool running = third_simulator(memory).has_value();
+    const auto simulator = third_simulator(memory);
+    const bool running = simulator.has_value();
     if (running && !s.watching) {
-        s.machine.watch(program + draw_world, [&s] {
+        static_cast<Places &>(s) = simulator->full_burn ? full_burn : jetfighter3;
+        s.machine.watch(s.base + s.draw_world, [&s] {
             s.drawing_world = true;
             s.marks.clear();
             s.flares.clear();
@@ -1537,31 +1976,26 @@ void Capture::update() {
         // Keep clipping, projection and the polygon counts. In the three scan
         // converters, go straight to the epilogue that clears the texture and
         // reports success. Only the world clear_world() will erase qualifies.
-        const Memory data(memory);
-        const auto skip_fill = [&](std::uint32_t begin, std::uint32_t end,
-                                   std::initializer_list<std::uint8_t> code) {
-            constexpr std::uint8_t finish[]{0xf9, 0x66, 0xc7, 0x05, 0x38, 0xe8, 0x26, 0x00};
-            if (std::ranges::equal(data.part(begin, code.size()), code) &&
-                std::ranges::equal(data.part(end, sizeof finish), finish))
-                s.machine.watch(program + begin, [&s, begin, end] {
-                    if (begin == 0x3d2fc && s.in_flare) {
+        const Memory data = s.view();
+        for (std::size_t i = 0; i < s.fills.size(); ++i) {
+            const std::uint32_t begin = s.fills[i], end = s.fills_done[i];
+            if (data.u32(end) == 0x05c766f9 && data.u32(end + 4) == s.texture_in_use)
+                s.machine.watch(s.base + begin, [&s, i, end] {
+                    if (i == 0 && s.in_flare) {
                         s.add_flare();
                         s.machine.resume_at(end);
                     } else if (s.drawing_world)
                         s.machine.resume_at(end);
                 });
-        };
-        skip_fill(0x3d2fc, 0x3d599, {0x8a, 0x0d, 0x28, 0x5e, 0x0f, 0x00});
-        skip_fill(0x570d2, 0x57296, {0xf6, 0x05, 0xfc, 0xe7, 0x26, 0x00, 0x01});
-        skip_fill(0x59179, 0x59353, {0x8a, 0x0d, 0x28, 0x5e, 0x0f, 0x00});
-        s.machine.watch(program + lens_flare, [&s] { s.in_flare = true; });
-        s.machine.watch(program + lens_flare_end, [&s] { s.in_flare = false; });
-        s.machine.watch(program + hud_begin, [&s] { s.in_hud = true; });
-        s.machine.watch(program + hud_end, [&s] { s.in_hud = false; });
-        s.machine.watch(program + outside_hud_begin, [&s] { s.in_hud = true; });
-        s.machine.watch(program + outside_hud_end, [&s] { s.in_hud = false; });
-        s.machine.watch(program + status_begin, [&s] { s.in_hud = true; });
-        s.machine.watch(program + status_end, [&s] {
+        }
+        s.machine.watch(s.base + s.lens_flare, [&s] { s.in_flare = true; });
+        s.machine.watch(s.base + s.lens_flare_end, [&s] { s.in_flare = false; });
+        s.machine.watch(s.base + s.hud_begin, [&s] { s.in_hud = true; });
+        s.machine.watch(s.base + s.hud_end, [&s] { s.in_hud = false; });
+        s.machine.watch(s.base + s.outside_hud_begin, [&s] { s.in_hud = true; });
+        s.machine.watch(s.base + s.outside_hud_end, [&s] { s.in_hud = false; });
+        s.machine.watch(s.base + s.status_begin, [&s] { s.in_hud = true; });
+        s.machine.watch(s.base + s.status_end, [&s] {
             s.in_hud = false;
             if (s.pending) {
                 auto pic = std::make_shared<Picture>(*s.pending->third);
@@ -1579,72 +2013,57 @@ void Capture::update() {
                 s.complete = std::move(s.pending);
             }
         });
-        s.machine.watch(program + mfd_begin, [&s] {
-            const Memory mem(s.machine.memory());
-            if (mem.u8(outside_view))
+        s.machine.watch(s.base + s.mfd_begin, [&s] {
+            if (s.view().u8(s.outside_view))
                 return;
-            const std::uint32_t own = mem.u32(own_object);
-            const std::uint32_t index = mem.u16(own + 0x4c) == 0x203 ? 3u : 6u;
-            const std::uint32_t wanted = Assets::live_texture | index;
-            if (s.mfd_texture != wanted) {
-                s.mfd_texture = wanted;
-                s.mfd_overlay.clear();
-                s.mfd_snapshot.reset();
-                s.mfd_dirty = true;
-            }
-            const int size = index < s.assets->things.size() && s.assets->things[index].size > 0
-                                 ? s.assets->things[index].size
-                                 : 512;
-            s.mfd_overlay.width = size;
-            s.mfd_overlay.height = size;
+            s.display = nullptr;
             s.in_mfd = true;
         });
-        s.machine.watch(program + mfd_end, [&s] { s.in_mfd = false; });
-        s.machine.watch(program + mfd_fill_rect, [&s] {
-            const Memory mem(s.machine.memory());
-            if (!s.mfd_active(mem))
+        s.machine.watch(s.base + s.mfd_end, [&s] { s.in_mfd = false; });
+        s.machine.watch(s.base + s.mfd_fill_rect, [&s] {
+            const Memory mem = s.view();
+            Overlay *const out = s.display_overlay(mem);
+            if (!out)
                 return;
             const int x0 = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
             const int x1 = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
             const int y0 = std::int16_t(s.machine.wide_register(UC_X86_REG_ECX) & 0xffff);
             const int y1 = std::int16_t(s.machine.wide_register(UC_X86_REG_EDX) & 0xffff);
-            if (x1 >= x0 && y1 >= y0) {
-                s.erase_rect(s.mfd_overlay, float(x0), float(y0), float(x1 + 1), float(y1 + 1));
-                s.mfd_dirty = true;
-            }
+            if (x1 >= x0 && y1 >= y0)
+                s.erase_rect(*out, float(x0), float(y0), float(x1 + 1), float(y1 + 1));
         });
-        s.machine.watch(program + mfd_circle, [&s] {
-            const Memory mem(s.machine.memory());
+        s.machine.watch(s.base + s.mfd_circle, [&s] {
+            const Memory mem = s.view();
             if (!s.mfd_active(mem))
                 return;
             s.add_mfd_circle();
-            s.machine.resume_at(mfd_circle_ret);
+            s.machine.resume_at(s.mfd_circle_ret);
         });
-        s.machine.watch(program + hud_sprite, [&s] {
+        s.machine.watch(s.base + s.hud_sprite, [&s] {
             if (s.add_hud_sprite())
-                s.machine.resume_at(hud_sprite_ret);
+                s.machine.resume_at(s.hud_sprite_ret);
         });
-        s.machine.watch(program + hud_circle, [&s] {
+        s.machine.watch(s.base + s.hud_circle, [&s] {
             if (s.add_hud_circle())
-                s.machine.resume_at(hud_circle_ret);
+                s.machine.resume_at(s.hud_circle_ret);
         });
-        s.machine.watch(program + ladder_rung, [&s] {
+        s.machine.watch(s.base + s.ladder_rung, [&s] {
             if (s.add_ladder_rung())
-                s.machine.resume_at(ladder_rung_ret);
+                s.machine.resume_at(s.ladder_rung_ret);
         });
-        s.machine.watch(program + ladder_number, [&s] { s.shift_ladder_number(); });
-        s.machine.watch(program + ladder_number_end, [&s] { s.text_shift = {}; });
-        s.machine.watch(program + pixel_raw, [&s] {
-            const Memory mem(s.machine.memory());
+        s.machine.watch(s.base + s.ladder_number, [&s] { s.shift_ladder_number(); });
+        s.machine.watch(s.base + s.ladder_number_end, [&s] { s.text_shift = {}; });
+        s.machine.watch(s.base + s.pixel_raw, [&s] {
+            const Memory mem = s.view();
             Overlay *out = s.target_overlay(mem);
             if (!out)
                 return;
             const int x = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
             const int y = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
-            const int bottom = out == &s.mfd_overlay ? out->height - 1 : mem.s32(view_left + 12);
+            const int bottom = out != &s.hud ? out->height - 1 : mem.s32(s.view_left + 12);
             if (y < 0 || y > bottom)
                 return;
-            const auto rgba = s.dac_rgba(mem.u8(color_in_use));
+            const auto rgba = s.dac_rgba(mem.u8(s.color_in_use));
             if (out == &s.hud) {
                 const int vw = s.machine.vga().width(), vh = s.machine.vga().height();
                 out->width = vw;
@@ -1675,17 +2094,17 @@ void Capture::update() {
                 out->lines.push_back(
                     {float(x) + 0.5f, float(y) + 0.5f, float(x) + 0.5f, float(y) + 0.5f, rgba});
             }
-            s.machine.resume_at(pixel_raw_ret);
+            s.machine.resume_at(s.pixel_raw_ret);
         });
-        s.machine.watch(program + pixel_off, [&s] {
-            const Memory mem(s.machine.memory());
+        s.machine.watch(s.base + s.pixel_off, [&s] {
+            const Memory mem = s.view();
             Overlay *out = s.target_overlay(mem);
             if (!out)
                 return;
             // AX and BX already include off_x/off_y and passed the routine's clip checks.
             const int x = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
             const int y = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
-            const auto rgba = s.dac_rgba(mem.u8(color_in_use));
+            const auto rgba = s.dac_rgba(mem.u8(s.color_in_use));
             if (out == &s.hud) {
                 const int vw = s.machine.vga().width(), vh = s.machine.vga().height();
                 out->width = vw;
@@ -1703,19 +2122,19 @@ void Capture::update() {
                 out->lines.push_back(
                     {float(x) + 0.5f, float(y) + 0.5f, float(x) + 0.5f, float(y) + 0.5f, rgba});
             }
-            s.machine.resume_at(pixel_off_ok_ret);
+            s.machine.resume_at(s.pixel_off_ok_ret);
         });
-        s.machine.watch(program + tick_2px, [&s] {
-            const Memory mem(s.machine.memory());
+        s.machine.watch(s.base + s.tick_2px, [&s] {
+            const Memory mem = s.view();
             Overlay *out = s.target_overlay(mem);
             if (!out)
                 return;
             const int x = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
             const int y = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
-            const int bottom = mem.s16(view_left + 12);
-            if (x < 0 || x >= mem.s16(view_left + 4) || y < 0 || y > bottom)
+            const int bottom = mem.s16(s.view_left + 12);
+            if (x < 0 || x >= mem.s16(s.view_left + 4) || y < 0 || y > bottom)
                 return;
-            const auto rgba = s.dac_rgba(mem.u8(color_in_use));
+            const auto rgba = s.dac_rgba(mem.u8(s.color_in_use));
             if (out == &s.hud) {
                 out->width = s.machine.vga().width();
                 out->height = s.machine.vga().height();
@@ -1726,18 +2145,18 @@ void Capture::update() {
                 const float y1 = y + 1 < bottom ? float(y) + 1.5f : float(y) + 0.5f;
                 out->lines.push_back({float(x) + 0.5f, float(y) + 0.5f, float(x) + 0.5f, y1, rgba});
             }
-            s.machine.resume_at(tick_2px_ret);
+            s.machine.resume_at(s.tick_2px_ret);
         });
-        s.machine.watch(program + dot_2px, [&s] {
-            const Memory mem(s.machine.memory());
+        s.machine.watch(s.base + s.dot_2px, [&s] {
+            const Memory mem = s.view();
             Overlay *out = s.target_overlay(mem);
             if (!out)
                 return;
             const int x = std::int16_t(s.machine.wide_register(UC_X86_REG_EAX) & 0xffff);
             const int y = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
-            if (x < 0 || x > mem.s16(view_left + 4) || y < 0 || y > mem.s16(view_left + 12))
+            if (x < 0 || x > mem.s16(s.view_left + 4) || y < 0 || y > mem.s16(s.view_left + 12))
                 return;
-            const auto rgba = s.dac_rgba(mem.u8(color_in_use));
+            const auto rgba = s.dac_rgba(mem.u8(s.color_in_use));
             if (out == &s.hud) {
                 const int vw = s.machine.vga().width(), vh = s.machine.vga().height();
                 out->width = vw;
@@ -1756,10 +2175,10 @@ void Capture::update() {
                 out->lines.push_back(
                     {float(x) + 0.5f, float(y) + 0.5f, float(x) + 1.5f, float(y) + 0.5f, rgba});
             }
-            s.machine.resume_at(dot_2px_ret);
+            s.machine.resume_at(s.dot_2px_ret);
         });
         const auto record_line = [&s] {
-            const Memory mem(s.machine.memory());
+            const Memory mem = s.view();
             Overlay *out = s.target_overlay(mem);
             if (!out)
                 return;
@@ -1767,56 +2186,64 @@ void Capture::update() {
             const int y0 = std::int16_t(s.machine.wide_register(UC_X86_REG_EBX) & 0xffff);
             const int x1 = std::int16_t(s.machine.wide_register(UC_X86_REG_ECX) & 0xffff);
             const int y1 = std::int16_t(s.machine.wide_register(UC_X86_REG_EDX) & 0xffff);
-            const std::uint8_t color = std::uint8_t(mem.u8(color_in_use) + mem.u8(line_color_add1) +
-                                                    mem.u8(line_color_add2));
+            const std::uint8_t color = std::uint8_t(mem.u8(s.color_in_use) + s.line_color_add(mem));
             if (out == &s.hud) {
                 out->width = s.machine.vga().width();
                 out->height = s.machine.vga().height();
             }
             out->lines.push_back({float(x0) + 0.5f, float(y0) + 0.5f, float(x1) + 0.5f,
                                   float(y1) + 0.5f, s.dac_rgba(color)});
-            s.machine.resume_at(line_2d_ret);
+            s.machine.resume_at(s.line_2d_ret);
         };
-        s.machine.watch(program + line_2d_a, record_line);
-        s.machine.watch(program + line_2d, record_line);
-        s.machine.watch(program + draw_text, [&s] {
-            const Memory mem(s.machine.memory());
+        s.machine.watch(s.base + s.line_2d_a, record_line);
+        s.machine.watch(s.base + s.line_2d, record_line);
+        s.machine.watch(s.base + s.draw_text, [&s] {
+            const Memory mem = s.view();
             if (!s.hud_active(mem) && !s.mfd_active(mem))
                 return;
+            // Messages above and below the view stay in the original's picture.
+            const int row = std::int16_t(s.machine.wide_register(UC_X86_REG_EDI) & 0xffff);
+            if (!s.mfd_active(mem) && (row < s.world_top || row > s.world_bottom))
+                return;
             s.add_overlay_text();
-            s.machine.resume_at(draw_text_ret);
+            s.machine.resume_at(s.draw_text_ret);
         });
-        s.machine.watch(program + draw_stars, [&s] { s.starry = true; });
+        s.machine.watch(s.base + s.draw_stars, [&s] { s.starry = true; });
         const auto calls = [&s](std::uint32_t routine, std::span<const std::uint32_t> from,
                                 auto add) {
-            s.machine.watch(program + routine, [&s, from, add] {
-                if (is_among(from, s.call_of_routine(Memory(s.machine.memory()))))
+            s.machine.watch(s.base + routine, [&s, from, add] {
+                if (is_among(from, s.call_of_routine(s.view())))
                     add();
             });
         };
         const auto pixels = [&s] { return s.machine.wide_register(UC_X86_REG_EDI) & 0xffff; };
-        calls(draw_line, lines_in_air, [&s] { s.add_corners(Impl::Mark::line, 2, corner_unit); });
-        calls(draw_dot, dots_in_air, [&s] { s.add_round(Impl::Mark::dot, 0.5); });
-        s.machine.watch(program + draw_disc, [&s, pixels] {
-            const std::uint32_t from = s.call_of_routine(Memory(s.machine.memory()));
-            if (from == disc_of_sun)
+        calls(s.draw_line, s.lines_in_air,
+              [&s] { s.add_corners(Impl::Mark::line, 2, corner_unit); });
+        calls(s.draw_dot, s.dots_in_air, [&s] { s.add_round(Impl::Mark::dot, 0.5); });
+        s.machine.watch(s.base + s.draw_disc, [&s, pixels] {
+            const std::uint32_t from = s.call_of_routine(s.view());
+            if (from == s.disc_of_sun)
                 s.add_round(Impl::Mark::sun, pixels());
-            else if (is_among(discs_in_air, from))
+            else if (is_among(s.discs_in_air, from))
                 s.add_round(Impl::Mark::dot, pixels());
         });
-        for (const std::uint32_t call : draw_sprite)
-            s.machine.watch(program + call,
+        for (const std::uint32_t call : s.draw_sprite)
+            s.machine.watch(s.base + call,
                             [&s] { s.add_corners(Impl::Mark::sprite, 4, corner_unit); });
-        s.machine.watch(program + draw_moon,
+        s.machine.watch(s.base + s.draw_moon,
                         [&s] { s.add_corners(Impl::Mark::moon, 4, corner_unit); });
-        s.machine.watch(program + world_done, [&s] {
+        s.machine.watch(s.base + s.world_done, [&s] {
             s.drawing_world = false;
             s.build();
             s.starry = false; // comes first, with the sky
+            // For a message, the simulator widens the view.
+            const Memory mem = s.view();
+            s.world_top = mem.s32(s.view_left + 8);
+            s.world_bottom = mem.s32(s.view_left + 12);
             if (s.building)
                 s.clear_world();
         });
-        s.machine.watch(program + frame_done, [&s] {
+        s.machine.watch(s.base + s.frame_done, [&s] {
             s.in_flare = false;
             s.hud.clear();
             s.hud_dots.clear();
@@ -1832,10 +2259,8 @@ void Capture::update() {
         s.in_flare = false;
         s.in_hud = false;
         s.in_mfd = false;
-        s.mfd_texture = 0;
-        s.mfd_dirty = false;
-        s.mfd_overlay.clear();
-        s.mfd_snapshot.reset();
+        s.display = nullptr;
+        s.displays.clear();
         s.flares.clear();
         s.hud.clear();
         s.hud_dots.clear();

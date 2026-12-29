@@ -21,8 +21,9 @@ bool update_third_joystick(std::span<std::uint8_t> settings);
 // Files that the installer of its sequel Full Burn writes for the CDs' programs, by name.
 std::vector<std::pair<std::string_view, std::string>> full_burn_files();
 
-// What the simulator JF3X.EXE says about its input.
+// What the simulator, JF3X.EXE or that of Full Burn, says about its input.
 struct ThirdSimulator {
+    bool full_burn = false;
     bool menu = false;   // is open and stops the flight
     bool rudder = false; // is an axis of the joystick
     int throttle = 0;    // of the own aircraft, in percent
