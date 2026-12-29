@@ -80,9 +80,9 @@
           };
           unpackJetfighter3 = pkgs.writeShellApplication {
             name = "unpack-jetfighter3";
-            runtimeInputs = [ pkgs._7zz pkgs.bchunk pkgs.coreutils pkgs.findutils ];
+            runtimeInputs = [ pkgs._7zz pkgs.bchunk pkgs.coreutils pkgs.diffutils pkgs.findutils ];
             text = builtins.readFile ./tools/unpack-jetfighter3.sh;
-            meta.description = "Unpack a JetFighter III CD image";
+            meta.description = "Unpack the CD images of JetFighter III or Full Burn";
           };
           # Runs the original JetFighter I, II and III program files on Unicorn
           # (with DPMI for JetFighter III), with SDL3 and OpenGL in place of DOS
@@ -157,7 +157,7 @@
         unpack-jetfighter3 = {
           type = "app";
           program = "${self.packages.${system}.unpack-jetfighter3}/bin/unpack-jetfighter3";
-          meta.description = "Unpack a JetFighter III CD image";
+          meta.description = "Unpack the CD images of JetFighter III or Full Burn";
         };
       });
 
@@ -266,14 +266,14 @@
                     'JetFighter I, II and III' \
                     '========================' \
                     '  cmake -S . -B build && cmake --build build && ctest --test-dir build' \
-                    '  build/jetfighter-port <game-dir>     (local/jf2-105, ../jetfighter, local/jf3-cd)' \
-                    '  build/jetfighter-viewer <game-dir>   (local/jf2-105, local/jf3-cd)' \
+                    '  build/jetfighter-port <game-dir>     (local/jf2-105, ../jetfighter, local/jf3-cd, local/jffb)' \
+                    '  build/jetfighter-viewer <game-dir>   (local/jf2-105, local/jf3-cd, local/jffb)' \
                     '  jf1-dosbox                           JetFighter I in DOSBox-X' \
                     '  jf2-dosbox                           JetFighter II v1.05wp in DOSBox-X' \
                     '  jf2-dosbox --install-only            Unpack JetFighter II without DOSBox-X' \
                     '  jf2-dosbox --source floppy           JetFighter II 1991 disk images' \
                     '  jf3-dosbox                           JetFighter III in DOSBox-X' \
-                    '  unpack-jetfighter3 IMAGE DIR         Unpack a JetFighter III CD image' \
+                    '  unpack-jetfighter3 IMAGE... DIR      Unpack JetFighter III, or the 4 CDs of Full Burn' \
                     '  jf1-dosbox --help | jf2-dosbox --help | jf3-dosbox --help' \
                     'v1.05wp defaults to ../JetFighter-II-Advanced-Tactical-Fighter_DOS_EN/jetfighter-ii/_f2.shr' \
                     'and installs into ./local/jf2-105. Floppy images default to ../002753_jet_fighter_2' \

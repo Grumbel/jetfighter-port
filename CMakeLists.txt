@@ -121,6 +121,27 @@ if(BUILD_TESTING AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine_tests.cpp)
     set_tests_properties(third-flight PROPERTIES FIXTURES_REQUIRED third-state
       PASS_REGULAR_EXPRESSION "[0-9][0-9][0-9][0-9] triangles" FAIL_REGULAR_EXPRESSION "problem:")
   endif()
+  set(FB_GAME_DIR "" CACHE PATH "The unpacked CDs of JetFighter: Full Burn, to decode the first")
+  if(FB_GAME_DIR AND TARGET jetfighter-viewer)
+    add_test(NAME full-burn-files COMMAND jetfighter-viewer --check ${FB_GAME_DIR})
+  endif()
+  if(FB_GAME_DIR)
+    # The first training mission of both sides. The second one needs another CD.
+    foreach(side us russian)
+      set(state ${CMAKE_CURRENT_BINARY_DIR}/full-burn-${side})
+      set(choice "")
+      if(side STREQUAL russian)
+        set(choice --click 2700:84,150)
+      endif()
+      add_test(NAME full-burn-${side}-clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${state})
+      add_test(NAME full-burn-${side} COMMAND jetfighter-port --headless --run-ms 16000
+        --state-dir ${state} --scene-stats --click 1500:440,444 ${choice} --click 3500:110,425
+        --click 7000:516,403 --click 8500:417,447 ${FB_GAME_DIR})
+      set_tests_properties(full-burn-${side}-clean PROPERTIES FIXTURES_SETUP full-burn-${side})
+      set_tests_properties(full-burn-${side} PROPERTIES FIXTURES_REQUIRED full-burn-${side}
+        PASS_REGULAR_EXPRESSION "[0-9][0-9][0-9][0-9] triangles" FAIL_REGULAR_EXPRESSION "problem:")
+    endforeach()
+  endif()
   set(JF1_GAME_DIR "" CACHE PATH "JetFighter I, to compare its scenes with the original code")
   if(JF1_GAME_DIR)
     foreach(flight approach carrier city zoom weapons map)

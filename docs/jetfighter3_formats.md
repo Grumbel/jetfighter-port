@@ -133,6 +133,17 @@ first word, an offset among those at rest; otherwise it moves on from where the
 movement before has left it. A position is an angle, 7080h for a full circle, or a
 distance. Negative angles hide the part.
 
+### Full Burn
+
+`JF3X06.DAT` begins with pairs of a model's number and its offset. The program that
+has the names is `JFFBX.DAT`. Most models have wider entries; the bombs and
+tanks that were taken over from JetFighter III have the old ones:
+
+* A level of detail has 32 bytes. The offsets are in the same places.
+* The pairs of a movement are dwords instead of words, and the flag is bit 31.
+* The corners of a polygon are dwords, and so are the places in the textures, of which
+  the lower 16 bits count.
+
 ## Terrain
 
 A file covers half a degree in both directions. `W075S35/W071S35A.TER` is in the directory of
@@ -189,3 +200,9 @@ half-width and height are at +26, +28 and +2A (1/16 unit, matching template `270
 `JF3X.EXE`), and +0A indexes the 11 facade styles at `C26B8h` (textures 14–24 in
 `JF3X13.DAT`). `build_box` constructs its four textured walls, flat gray roof (color 32)
 and four corner warning lamps (color D3h).
+
+In Full Burn, a file is compressed: `JF-3`, a dword with the size, and a stream of
+PKWARE's Data Compression Library (`implode`, 00 06). What comes out is as above. Its
+map goes from 0 to 40 degrees east and has names like `E010N65/E011N65A.TER`. Next to the
+files, `*.TXT` have aerial pictures of 128×128 pixels, one for each half degree, which
+the port does not use.

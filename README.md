@@ -7,9 +7,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 Linux port of Velocity's *JetFighter: The Adventure* (1992) and *JetFighter
 II: Advanced Tactical Fighter*, and of Mission Studios' *JetFighter III*
-(1996). `jetfighter-port` runs the original program files on an emulated CPU
+(1996) and *JetFighter: Full Burn* (1998). `jetfighter-port` runs the original program files on an emulated CPU
 (Unicorn). DOS, the BIOS and the PC hardware are host code and SDL3.
-JetFighter III's programs run in 32-bit protected mode, so the port is a DPMI
+The programs of the last two run in 32-bit protected mode, so the port is a DPMI
 host as well.
 
 A flight can be drawn again with OpenGL, at the window's resolution or on a
@@ -123,6 +123,25 @@ at the rate of the display. The options that lead straight into a flight
 are for the first two games; `--native`, `--stereo` and `--vr` work. How the
 game works is in [docs/jetfighter3.md](docs/jetfighter3.md).
 
+### JetFighter: Full Burn
+
+The sequel of JetFighter III (1998) is on four CDs. Unpack all of them at once
+(2.1 GB), then start:
+
+```sh
+nix run .#unpack-jetfighter3 -- jffb1.bin jffb2.bin jffb3.bin jffb4.bin local/jffb
+nix run . -- --native local/jffb
+```
+
+A warning about an "Unexpected end of archive" is harmless if only the empty end of an
+image is missing. The port changes the CDs by itself. The first CD is enough for the
+American training missions and the first third of that campaign.
+
+What is said about JetFighter III above and below is true for Full Burn as well. Its
+state directory is `full-burn` in that of the others, unless `--state-dir` names one.
+If you choose the next mission right after a debriefing, clicking ACCEPT in the weapons
+screen does nothing: press `Enter` instead, or go back to the main menu first.
+
 ### Gamepad and joystick
 
 A gamepad works without any setup, also when plugged in later. The left
@@ -132,7 +151,7 @@ buttons a second function. In the main menu the left stick moves the mouse
 pointer and A clicks. The full table is in
 [docs/keys.md](docs/keys.md#gamepad).
 
-It works in all three games. JetFighter III gets an analog rudder from it, and with
+It works in all games. JetFighter III gets an analog rudder from it, and with
 RB held the right stick looks around smoothly; its table is
 [here](docs/keys.md#jetfighter-iii).
 
@@ -227,6 +246,7 @@ nix run .#jetfighter-viewer -- local/jf3-cd
 nix run .#jetfighter-viewer -- --tile 578,111 local/jf3-cd
 ```
 
+`--tile 23,310 local/jffb` is a coast of Norway in Full Burn.
 `T` changes between model and terrain, the arrow keys go to the next tile, `G` moves all
 parts that can move, `F` shows the pixels of the textures. The files are described
 in [docs/jetfighter3_formats.md](docs/jetfighter3_formats.md).
@@ -243,7 +263,8 @@ with what the original code draws.
 It also makes eight flights, two of them in the dark, and checks that the native view holds
 everything the original drew.
 `-DJF1_GAME_DIR=DIR` does the same with seven flights of JetFighter I, and
-`-DJF3_GAME_DIR=DIR` decodes all of JetFighter III's CD and flies once.
+`-DJF3_GAME_DIR=DIR` decodes all of JetFighter III's CD and flies once, and
+`-DFB_GAME_DIR=DIR` does that for Full Burn, once for each side.
 
 ## Run in DOSBox-X
 

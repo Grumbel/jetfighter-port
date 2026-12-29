@@ -51,6 +51,17 @@ void paths() {
                                         "3.TER");
     CHECK(tile_path(550, 226, true) == "W085N20/W085N23A.TER");
     CHECK(tile_path(590, 178, true) == "W065S05/W065S01A.TER");
+    // Full Burn is on both sides of Greenwich, whose half degrees begin at 0 again.
+    CHECK(tile_path(23, 310, true) == "E010N65/E011N65B.TER");
+}
+
+void compressed_tile() {
+    // The example that Ben Rudiak-Gould gave in comp.compression.
+    const std::string packed("JF-3\x0d\0\0\0\x00\x04\x82\x24\x25\x8f\x80\x7f", 16);
+    const auto tile = unpack_tile({packed.begin(), packed.end()});
+    CHECK(std::string(tile.begin(), tile.end()) == "AIAIAIAIAIAIA");
+    const std::vector<std::uint8_t> plain{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    CHECK(unpack_tile(plain) == plain);
 }
 
 void textures() {
@@ -243,7 +254,8 @@ void hud_font() {
     Overlay ov;
     const std::array<std::uint8_t, 4> green{0, 255, 0, 255};
     // Printable ASCII, lowercase normalization, and JF3 special HUD/MFD symbols.
-    for (const char ch : std::string_view("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.%\"#'^")) {
+    for (const char ch : std::string_view(
+             "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.%\"#'^")) {
         const std::size_t before = ov.lines.size();
         CHECK(emit_hud_glyph(ov, ch, 10.0f, 20.0f, 6.0f, 9.0f, green));
         CHECK(ov.lines.size() > before);
@@ -297,6 +309,7 @@ void hud_ladder() {
 }
 int run() {
     paths();
+    compressed_tile();
     textures();
     models();
     terrain();

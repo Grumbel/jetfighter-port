@@ -566,6 +566,27 @@ void drive_tree() {
     expect(failed, "the CD is read-only");
 }
 
+// The CDs of Full Burn trade places, and all of them stay in reach.
+void several_cds() {
+    Sandbox box;
+    std::vector<jf2::Drive::Cd> cds;
+    for (const std::string name : {"1", "2", "3"}) {
+        const auto cd = box.root / ("cd" + name);
+        fs::create_directories(cd / "X");
+        std::ofstream(cd / "X" / ("FILE" + name)) << name;
+        cds.push_back({cd, "FULLBURN" + name});
+    }
+    jf2::Drive drive(box.game, box.state, "JFFB", cds);
+    expect(drive.cd_count() == 3 && drive.present(5) && !drive.present(6), "a drive for each CD");
+    expect(drive.exists("d:\\x\\file1") && drive.exists("f:\\x\\file3"), "files of all CDs");
+    drive.insert("FULLBURN3");
+    expect(drive.label(3) == "FULLBURN3" && drive.exists("d:\\x\\file3") &&
+               drive.exists("e:\\x\\file2") && drive.exists("f:\\x\\file1"),
+           "the CD that is asked for is in the first drive");
+    drive.insert("OTHER");
+    expect(drive.label(3) == "FULLBURN3", "an unknown CD changes nothing");
+}
+
 void sound_blaster() {
     Bytes memory(0x100000, 128);
     for (unsigned i = 0; i < 100; ++i)
@@ -626,12 +647,11 @@ void governor() {
 } // namespace
 
 int main() {
-    for (auto test :
-         {exit_code,       divide_fault,  timer_hook,    user_timer_hook, test_registers,
-          parse_file_name, keyboard,      joystick,      first_joystick,  third_joystick,
-          gamepad,         exec_child,    flight_setup,  state_overlay,   video,
-          planar_write,    planar_layers, handle_count,  prefetch_stub,   pit_rate,
-          protected_mode,  drive_tree,    sound_blaster, governor})
+    for (auto test : {exit_code,       divide_fault,  timer_hook,   user_timer_hook, test_registers,
+                      parse_file_name, keyboard,      joystick,     first_joystick,  third_joystick,
+                      gamepad,         exec_child,    flight_setup, state_overlay,   video,
+                      planar_write,    planar_layers, handle_count, prefetch_stub,   pit_rate,
+                      protected_mode,  drive_tree,    several_cds,  sound_blaster,   governor})
         try {
             test();
         } catch (const std::exception &error) {

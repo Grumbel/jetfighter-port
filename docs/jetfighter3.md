@@ -207,3 +207,28 @@ material is at `26F604`.
 Instruction 2Ch of a model draws its shadow (`37B85`): the outline, projected along the
 sunlight onto the polygon below, darkens what is there. The native view does the same with all
 polygons of the model.
+
+## Full Burn
+
+*JetFighter: Full Burn* (1998, v1.27) is made of the same sources, but not with
+the same extender. `FB.EXE` takes the place of `JF3.EXE` and starts `JFFB.DAT`, new
+menus in 640x480, and `JFFBX.DAT`, the simulator. Both use DOS/4GW Professional.
+Their segments begin at 0, so what the port knows of the simulator are linear
+addresses, where JetFighter III's count from the start of the program.
+`src/third_scene.cpp` has a table for each of the two (`Places`).
+
+* **Files.** The installer would write `FULLBURN.INI` and `CAMPAIGN\AVLCAMPS.DAT`, the
+  list of campaigns; the port does (`full_burn_files`). Paths that begin with `*:` are searched on every CD.
+* **CDs.** They are the drives D: to G:. Before a mission, the menus compare the label of
+  the first drive with the one in the campaign's file (`FULLBURN1` to `FULLBURN4`, 1 and 2
+  American, 3 and 4 Russian), and ask for another CD if it differs.
+  `Machine::change_cds` puts the right one into D: just before that, at `10BD44A`.
+* **Drawing.** 2D routines are called through a table of pointers at `11D5B60`, because there
+  is a version for 3dfx cards, which the port does not use.
+* **Objects** have 400h bytes, and parts that hang on them have a number each.
+* **Displays.** Each display of the cockpit is a texture of its own, and the table of rows at
+  `133A108` points into that while it is drawn. That is how the native view knows
+  which one a text belongs to; JetFighter III draws them in the same way.
+* **Mouse.** After a debriefing, choosing the next mission from the list there leads to a
+  weapons screen where a click on ACCEPT is lost, and all later ones. `Enter` works. The way
+  through the main menu does not have this. It has not been compared with DOSBox.

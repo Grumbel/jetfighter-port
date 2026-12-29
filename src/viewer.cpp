@@ -24,8 +24,8 @@ using namespace jf2;
 
 constexpr const char *usage =
     R"(Usage: jetfighter-viewer [OPTION]... GAME-DIRECTORY
-Show the 3D models of JetFighter II v1.05wp, or of JetFighter III if the
-directory is its CD.
+Show the 3D models of JetFighter II v1.05wp, or of JetFighter III or its sequel
+Full Burn if the directory has the files of their CDs.
 
   --model NAME        start with this model (see --list)
   --tile NAME         show a whole map tile (ORAA, ORA9, OR99, OR88, OR89)
@@ -42,7 +42,8 @@ directory is its CD.
 
 JetFighter III has other tiles and no --auto, --gles, --depth and --night:
   --tile X,Z          terrain, in half degrees from 360 degrees west and from
-                      the south pole; 578,111 is Santiago de Chile
+                      the south pole; 578,111 is Santiago de Chile. Those east
+                      of Greenwich, in Full Burn, begin at 0, as in 23,310
 
 Without a window that stays:
   --list              list the models and their levels of detail

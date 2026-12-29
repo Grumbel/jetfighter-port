@@ -189,7 +189,7 @@ While RB is held the left stick does not fly.
 
 ### JetFighter III
 
-The same layout, but for these. The keys are those of the game's own help.
+This is also true for JetFighter: Full Burn. The same layout, but for these. The keys are those of the game's own help.
 
 | Control | In flight | With RB held |
 | --- | --- | --- |

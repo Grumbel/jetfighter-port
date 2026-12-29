@@ -40,6 +40,8 @@ starts JetFighter II; one with JF.EXE and no JF2.EXE starts JetFighter I.
 JetFighter I skips its startup screens when their picture files are absent.
 One with JF3.EXE starts JetFighter III. It needs the files of the CD, either as
 GAME_DIRECTORY itself or, next to an installed game, with --cd.
+One with CD1 to CD4 starts JetFighter: Full Burn; what is said about JetFighter III
+below is also true for that.
 
 Without one of the first four, the game starts with its title and menus:
 
@@ -57,7 +59,8 @@ Without one of the first four, the game starts with its title and menus:
   --program FILE        program to start (default JF2.EXE, or JF.EXE for
                         JetFighter I)
   --args TEXT           its command line
-  --cd DIR              the files of JetFighter III's CD
+  --cd DIR              the files of JetFighter III's CD, or the directory of CD1
+                        to CD4 of Full Burn
   --cycles N            instructions per millisecond (default 12000; 100000 for
                         JetFighter III); fewer while the computer is too slow
   --flight-time HH:MM   time of day at which flights begin; Instant Flight by
