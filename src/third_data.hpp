@@ -76,7 +76,8 @@ struct Mesh {
     std::vector<Triangle> triangles;
     std::vector<Line> lines;
     std::vector<Lamp> lamps;
-    double radius = 0; // around the origin
+    double radius = 0;        // around the origin
+    std::size_t repeated = 0; // corners that follow themselves, few in a sound file
 };
 
 // How a model's moving parts stand. Moving objects have their own state,
@@ -100,6 +101,7 @@ struct Model {
     std::uint32_t base = 0; // in the file; 0: there is none
     std::string name, long_name;
     unsigned id = 0;     // as in the header
+    bool wide = false;   // in a newer format, see Models::Models
     bool moving = false; // has a direction of its own
     unsigned scale = 0;  // vertices are in 1/2^scale units
     unsigned size = 0;
@@ -148,8 +150,11 @@ Mesh build_box(const Tile::Object::Box &box);
 // pixels on a side.
 Tile read_tile(std::span<const std::uint8_t> file, std::span<const std::uint8_t> ids,
                std::span<const Texture> textures);
+// Full Burn has its terrain compressed, by implode() of PKWARE's library after "JF-3"
+// and the size. Other files stay as they are.
+std::vector<std::uint8_t> unpack_tile(std::vector<std::uint8_t> file);
 // The name on the CD of the quarter with this south-west corner, in half degrees
-// from 360 degrees west and the south pole.
+// to the east of Greenwich, or of 360 degrees west, and from the south pole.
 std::string tile_path(int x, int z, bool fine);
 
 } // namespace jf2::third

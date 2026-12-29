@@ -25,6 +25,10 @@ std::vector<std::uint8_t> need(const std::filesystem::path &directory, const cha
         throw std::runtime_error(std::string(name) + " is missing in " + directory.string());
     return read_file(path);
 }
+std::vector<std::uint8_t> simulator_in(const std::filesystem::path &directory) {
+    // That of Full Burn has another name.
+    return need(directory, find_file(directory, "JFFBX.DAT").empty() ? "JF3X.EXE" : "JFFBX.DAT");
+}
 constexpr std::size_t kept_tiles = 160;
 constexpr std::uint8_t shadow_strength = 0x80;
 } // namespace
@@ -40,7 +44,7 @@ std::filesystem::path find_below(const std::filesystem::path &directory, std::st
 }
 
 Assets::Assets(const std::filesystem::path &directory)
-    : models(need(directory, "SIMDATA/JF3X06.DAT"), need(directory, "JF3X.EXE")),
+    : models(need(directory, "SIMDATA/JF3X06.DAT"), simulator_in(directory)),
       land(read_textures(need(directory, "SIMDATA/JF3X12A.DAT"))),
       things(read_textures(need(directory, "SIMDATA/JF3X13.DAT"))),
       land_ids(need(directory, "SIMDATA/JF3X01A.DAT")), directory_(directory) {
@@ -98,7 +102,7 @@ std::shared_ptr<const Tile> Assets::tile(int x, int z, bool fine) {
         }
     std::shared_ptr<const Tile> tile;
     if (const auto path = find_below(directory_, tile_path(x, z, fine)); !path.empty())
-        tile = std::make_shared<Tile>(read_tile(read_file(path), land_ids, land));
+        tile = std::make_shared<Tile>(read_tile(unpack_tile(read_file(path)), land_ids, land));
     if (kept_.size() >= kept_tiles)
         kept_.pop_back();
     kept_.insert(kept_.begin(), {x, z, fine, tile});

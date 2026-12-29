@@ -150,15 +150,20 @@ class ModelDecoder {
                 else
                     turn(x, y, angle);
             };
-            for (std::size_t at = first + file_.u32(entry + 4); file_.u16(at) != 0xffff; at += 4) {
-                const std::size_t index = std::size_t(file_.u16(at + 2) & 0x7fff) / 16;
+            for (std::size_t at = first + file_.u32(entry + 4);; at += model_.wide ? 8 : 4) {
+                const std::uint32_t source = model_.wide ? file_.u32(at) : file_.u16(at);
+                if (source == (model_.wide ? list_end : 0xffff))
+                    break;
+                const std::uint32_t target = model_.wide ? file_.u32(at + 4) : file_.u16(at + 2),
+                                    fresh = model_.wide ? 0x80000000 : 0x8000;
+                const std::size_t index = (target & (fresh - 1)) / 16;
                 if (index >= points_.size()) {
                     problems.push_back(model_.name + ": a part moves vertices that are not there");
                     break;
                 }
                 Point &p = points_[index];
-                if (file_.u16(at + 2) & 0x8000) {
-                    const std::size_t from = originals + file_.u16(at);
+                if (target & fresh) {
+                    const std::size_t from = originals + source;
                     p.x = file_.s16(from + 2);
                     p.y = file_.s16(from + 4);
                     p.z = file_.s16(from + 6);
@@ -240,10 +245,13 @@ class ModelDecoder {
         }
         std::vector<std::size_t> index(count);
         for (unsigned i = 0; i < count; ++i) {
-            const Point *p = point(file_.u16(at + 0x34 + 2 * std::size_t(i)));
+            const Point *p = point(model_.wide ? file_.u32(at + 0x34 + 4 * std::size_t(i))
+                                               : file_.u16(at + 0x34 + 2 * std::size_t(i)));
             if (!p || p->hidden)
                 return;
             index[i] = std::size_t(p - points_.data());
+            if (i && index[i] == index[i - 1])
+                ++mesh_.repeated;
         }
         // The area is that of all corners, as three of them may be on one line.
         const auto normal_of = [&](const std::vector<Point> &points) {
@@ -310,10 +318,12 @@ class ModelDecoder {
                 c.ny = float(n.y);
                 c.nz = float(n.z);
                 if (textured) {
-                    const std::size_t uv =
-                        at + 0x34 + std::size_t(count) * (back ? 6 : 2) + 4 * std::size_t(i);
+                    // Only the low half of a wide one counts, whatever its sign.
+                    const std::size_t each = model_.wide ? 4 : 2,
+                                      uv = at + 0x34 +
+                                           each * (count * (back ? 3 : 1) + 2 * std::size_t(i));
                     c.u = float(file_.s16(uv));
-                    c.v = float(file_.s16(uv + 2));
+                    c.v = float(file_.s16(uv + each));
                 }
             }
             for (unsigned i = 2; i < count; ++i) {
@@ -379,16 +389,28 @@ Models::Models(std::vector<std::uint8_t> data, std::span<const std::uint8_t> pro
     static constexpr char first[] = "F14\0F-14"; // the first model in the table of names
     const auto found = std::search(program.begin(), program.end(), first, first + sizeof first);
     if (found == program.end() || found - program.begin() < 16)
-        throw std::runtime_error("JF3X.EXE has no table of models");
+        throw std::runtime_error("the simulator has no table of models");
     const Bytes names(program), file(file_);
-    std::size_t at = std::size_t(found - program.begin()) - 16;
-    for (std::size_t i = 0; names.u32(at) != list_end; ++i) {
+    const std::size_t first_name = std::size_t(found - program.begin()) - 16;
+    std::size_t count = 0;
+    for (std::size_t at = first_name; names.u32(at) != list_end; ++count) {
+        at += 16;
+        names.text(at);
+        names.text(at);
+    }
+    // The first model follows the directory, which has offsets, or, in Full Burn, a
+    // number before each of them.
+    bool numbered = false;
+    for (std::size_t i = 0; i < count; ++i)
+        numbered = numbered || file.u32(8 * i + 4) == 8 * count;
+    std::size_t at = first_name;
+    for (std::size_t i = 0; i < count; ++i) {
         Model &model = models_.emplace_back();
         model.id = names.u32(at);
         at += 16;
         model.name = names.text(at);
         model.long_name = names.text(at);
-        const std::uint32_t base = file.u32(4 * i);
+        const std::uint32_t base = file.u32(numbered ? 8 * i + 4 : 4 * i);
         if (!base)
             continue;
         model.base = base;
@@ -401,8 +423,21 @@ Models::Models(std::vector<std::uint8_t> data, std::span<const std::uint8_t> pro
             return ModelLevel{file.u32(level), file.u32(level + 8), file.u32(level + 12),
                               file.u32(level + 16), file.u32(level + 20)};
         };
-        for (std::size_t level = base + file.u32(base + 12); file.u32(level) != list_end;
-             level += 24)
+        // Most models of Full Burn, but not all, have more about each level, and wider
+        // numbers of vertices. The last
+        // level is good for any distance.
+        const std::size_t levels = base + file.u32(base + 12);
+        std::size_t step = 24;
+        while (step < 32) {
+            std::size_t last = levels;
+            while (file.u32(last) < 0x80000000 && last < levels + 16 * step)
+                last += step;
+            if (file.u32(last) == 0x80000000 && file.u32(last + step) == list_end)
+                break;
+            step += 8;
+        }
+        model.wide = step == 32;
+        for (std::size_t level = levels; file.u32(level) != list_end; level += step)
             model.levels.push_back(read(level));
         if (model.levels.empty())
             throw std::runtime_error(model.name + " has no level of detail");
@@ -439,21 +474,112 @@ Mesh Models::decode(const Model &model, unsigned level, const Pose &pose,
 std::string tile_path(int x, int z, bool fine) {
     // Directories and files are named after their south-west corners, in five and
     // in one degrees.
-    const int west = 360 - x / 2, north = z / 2 - 90;
-    const auto name = [](int w, int n) {
-        std::string text = "W000" + std::string(n < 0 ? "S00" : "N00");
-        w = std::clamp(w, 0, 999);
+    x = (x % 720 + 720) % 720;
+    const int east = x / 2 < 180 ? x / 2 : x / 2 - 360, north = z / 2 - 90;
+    const auto name = [](int e, int n) {
+        std::string text = std::string(e < 0 ? "W000" : "E000") + (n < 0 ? "S00" : "N00");
+        e = std::abs(e);
         n = std::min(std::abs(n), 99);
-        text[1] = char('0' + w / 100);
-        text[2] = char('0' + w / 10 % 10);
-        text[3] = char('0' + w % 10);
+        text[1] = char('0' + e / 100);
+        text[2] = char('0' + e / 10 % 10);
+        text[3] = char('0' + e % 10);
         text[5] = char('0' + n / 10);
         text[6] = char('0' + n % 10);
         return text;
     };
     const char quarter = char((fine ? 'A' : '1') + (x & 1) + 2 * (z & 1));
     const auto down = [](int v) { return (v >= 0 ? v : v - 4) / 5 * 5; };
-    return name(-down(-west), down(north)) + '/' + name(west, north) + quarter + ".TER";
+    return name(down(east), down(north)) + '/' + name(east, north) + quarter + ".TER";
+}
+
+namespace {
+// One of the codes of implode(), which are canonical and come with inverted bits.
+class ImplodeCode {
+  public:
+    // Pairs of a length and how often it follows, less one.
+    explicit ImplodeCode(std::span<const std::uint8_t> packed) {
+        std::vector<std::uint8_t> lengths;
+        for (const std::uint8_t p : packed)
+            lengths.insert(lengths.end(), (p >> 4) + 1u, p & 15);
+        for (const std::uint8_t length : lengths)
+            ++counts_[length];
+        for (std::size_t length = 1; length < counts_.size(); ++length)
+            for (std::size_t i = 0; i < lengths.size(); ++i)
+                if (lengths[i] == length)
+                    symbols_.push_back(std::uint8_t(i));
+    }
+    template <typename Bit> unsigned read(const Bit &bit) const {
+        unsigned code = 0, first = 0, index = 0;
+        for (std::size_t length = 1; length < counts_.size(); ++length) {
+            code |= bit() ^ 1u;
+            const unsigned count = counts_[length];
+            if (code < first + count)
+                return symbols_[index + code - first];
+            index += count;
+            first = (first + count) << 1;
+            code <<= 1;
+        }
+        throw std::runtime_error("compressed terrain has an impossible code");
+    }
+
+  private:
+    std::array<unsigned, 9> counts_{};
+    std::vector<std::uint8_t> symbols_;
+};
+} // namespace
+
+std::vector<std::uint8_t> unpack_tile(std::vector<std::uint8_t> file) {
+    static constexpr std::uint8_t magic[]{'J', 'F', '-', '3'};
+    if (file.size() < 10 || !std::equal(std::begin(magic), std::end(magic), file.begin()))
+        return file;
+    const Bytes in(file);
+    const std::size_t size = in.u32(4);
+    const unsigned low_bits = in.u8(9);
+    // Its letters are plain bytes in all files.
+    if (size > 0x1000000 || in.u8(8) != 0 || low_bits < 4 || low_bits > 6)
+        throw std::runtime_error("terrain is compressed in an unknown way");
+    static constexpr std::uint8_t length_code[]{2, 35, 36, 53, 38, 23},
+        distance_code[]{2, 20, 53, 230, 247, 151, 248};
+    static const ImplodeCode lengths(length_code), distances(distance_code);
+    static constexpr std::array<std::uint16_t, 16> base{3,  2,  4,  5,  6,  7,  8,   9,
+                                                        10, 12, 16, 24, 40, 72, 136, 264};
+    constexpr unsigned end = 519;
+
+    std::size_t at = 8 * 10;
+    const auto bit = [&] {
+        const unsigned value = (in.u8(at / 8) >> (at % 8)) & 1u;
+        ++at;
+        return value;
+    };
+    const auto bits = [&](unsigned count) {
+        unsigned value = 0;
+        for (unsigned i = 0; i < count; ++i)
+            value |= bit() << i;
+        return value;
+    };
+    std::vector<std::uint8_t> out;
+    out.reserve(size);
+    for (;;) {
+        if (!bit()) {
+            out.push_back(std::uint8_t(bits(8)));
+        } else {
+            const unsigned symbol = lengths.read(bit),
+                           length = base[symbol] + bits(symbol < 8 ? 0 : symbol - 7);
+            if (length == end)
+                break;
+            const unsigned low = length == 2 ? 2 : low_bits;
+            const std::size_t high = distances.read(bit), back = (high << low) + bits(low) + 1;
+            if (back > out.size())
+                throw std::runtime_error("compressed terrain refers to nothing");
+            for (unsigned i = 0; i < length; ++i)
+                out.push_back(out[out.size() - back]);
+        }
+        if (out.size() > size)
+            break;
+    }
+    if (out.size() != size)
+        throw std::runtime_error("compressed terrain has a wrong size");
+    return out;
 }
 
 Tile read_tile(std::span<const std::uint8_t> data, std::span<const std::uint8_t> id_table,
@@ -621,13 +747,12 @@ Tile read_tile(std::span<const std::uint8_t> data, std::span<const std::uint8_t>
             object.y = file.s16(o + 24);
             object.heading = file.u16(o + 26);
             if (object.type == 0x42 && file.u16(o) >= 0x2c) {
-                const int h = file.s16(o + 0x26), hz = file.s16(o + 0x28),
-                          hx = file.s16(o + 0x2a);
+                const int h = file.s16(o + 0x26), hz = file.s16(o + 0x28), hx = file.s16(o + 0x2a);
                 if (h > 0 && hz > 0 && hx > 0) {
                     const unsigned style = file.u16(o + 0x0a);
-                    object.box = Tile::Object::Box{
-                        float(hz / 16.0), float(hx / 16.0), float(h / 16.0),
-                        std::uint8_t(style < 11 ? style : 0)};
+                    object.box =
+                        Tile::Object::Box{float(hz / 16.0), float(hx / 16.0), float(h / 16.0),
+                                          std::uint8_t(style < 11 ? style : 0)};
                 }
             }
             tile.objects.push_back(object);
@@ -677,9 +802,8 @@ Mesh build_box(const Tile::Object::Box &box) {
         t.lit = 0;
         std::array<Corner, 4> c{};
         for (std::size_t i = 0; i < 4; ++i) {
-            c[i] = {float(p[i].x), float(p[i].y), float(p[i].z),
-                    float(n.x),   float(n.y),   float(n.z),
-                    uv[i][0],     uv[i][1]};
+            c[i] = {float(p[i].x), float(p[i].y), float(p[i].z), float(n.x),
+                    float(n.y),    float(n.z),    uv[i][0],      uv[i][1]};
         }
         t.corners = {c[0], c[1], c[2]};
         mesh.triangles.push_back(t);

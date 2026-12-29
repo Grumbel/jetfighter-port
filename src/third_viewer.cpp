@@ -188,6 +188,8 @@ int check(Assets &assets, const std::filesystem::path &directory) {
     const auto look = [&](const Mesh &mesh, const Model &model) {
         ++meshes;
         triangles += mesh.triangles.size();
+        if (mesh.repeated * 10 > mesh.triangles.size())
+            problems.push_back(model.name + ": polygons have the same corner again and again");
         for (const Triangle &t : mesh.triangles)
             if ((t.kind == Triangle::textured || t.kind == Triangle::glow) &&
                 (t.texture >= assets.things.size() || !assets.things[t.texture].size))
@@ -205,9 +207,9 @@ int check(Assets &assets, const std::filesystem::path &directory) {
         if (path.extension() != ".TER" && path.extension() != ".ter")
             continue;
         std::ifstream in(path, std::ios::binary);
-        const std::vector<std::uint8_t> data(std::istreambuf_iterator<char>(in), {});
+        std::vector<std::uint8_t> data(std::istreambuf_iterator<char>(in), {});
         try {
-            const Tile tile = read_tile(data, assets.land_ids, assets.land);
+            const Tile tile = read_tile(unpack_tile(std::move(data)), assets.land_ids, assets.land);
             ++tiles;
             land += tile.triangles.size();
             objects += tile.objects.size();

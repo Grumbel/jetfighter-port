@@ -445,11 +445,14 @@ void render(GlView &gl, const Scene &scene, const DrawList &list, bool stereo,
 }
 
 int run(const Options &o) {
-    if (!find_file(o.game, "JF3X.EXE").empty()) {
+    // All CDs of Full Burn have the same terrain. The first one has the rest.
+    const auto first_cd = find_file(o.game, "CD1");
+    const auto third_game = first_cd.empty() ? std::filesystem::path(o.game) : first_cd;
+    if (!find_file(third_game, "JF3X.EXE").empty() || !find_file(third_game, "JFFBX.DAT").empty()) {
         if (o.gles || o.depth || o.night || o.automatic)
             throw std::invalid_argument("JetFighter III has no such option");
         third::ViewerOptions v;
-        v.directory = o.game;
+        v.directory = third_game;
         v.model = o.model;
         v.tile = o.tile;
         v.obj = o.obj;
