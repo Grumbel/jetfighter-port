@@ -36,7 +36,8 @@ and [docs/jetfighter3.md](docs/jetfighter3.md).
 The port takes an unpacked game directory. `JF2.EXE` starts JetFighter II,
 `JF.EXE` without a `JF2.EXE` starts JetFighter I, and `JF3.EXE` starts
 JetFighter III. Without a directory it looks for games in the current one, then next
-to the program, and asks which one to play if there are several. Unpack v1.05wp once,
+to the program, and asks which one to play if there are several. Without any it asks for a directory in
+a window and remembers it; `$JETFIGHTER123_DATA` can name one as well. Unpack v1.05wp once,
 then start:
 
 ```sh

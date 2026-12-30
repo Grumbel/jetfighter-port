@@ -3,7 +3,9 @@
 
 #include "chooser.hpp"
 #include "app_icon.h"
+#include "game_data.h"
 #include "game_search.hpp"
+#include "platform.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdlib>
@@ -151,12 +153,43 @@ std::optional<std::size_t> show(const std::vector<std::string> &lines,
     }
 }
 
+#ifndef JF2_GLES // Handhelds have no dialog for files. The window says where to put a game.
+// Asks for a folder with games, or takes one that was chosen before.
+std::vector<FoundGame> ask_for_games(bool fullscreen) {
+    const std::string settings = platform::config_directory().string();
+    GameData wanted{};
+    wanted.title = "JetFighter";
+    wanted.expected = "Choose the directory of JetFighter, JetFighter II, JetFighter III or Full Burn, or one "
+                      "that has several of them.";
+    wanted.variable = "JETFIGHTER123_DATA";
+    wanted.settings = settings.c_str();
+    wanted.key = "games";
+    wanted.several = true;
+    wanted.fullscreen = fullscreen;
+    wanted.valid = [](const char *path, void *) { return !find_games(path).empty(); };
+    SDL_SetAppMetadata("JetFighter", nullptr, "jetfighter123");
+    char *const found = game_data_find(&wanted, nullptr, true);
+    if (!found)
+        return {};
+    const std::filesystem::path path = found;
+    SDL_free(found);
+    return find_games(path);
+}
+#endif
+
 } // namespace
 
 std::filesystem::path choose_game(bool fullscreen) {
     auto games = find_games(".");
     if (const char *const base = SDL_GetBasePath(); base && games.empty())
         games = find_games(base);
+#ifndef JF2_GLES
+    if (games.empty()) {
+        games = ask_for_games(fullscreen);
+        if (games.empty())
+            return {};
+    }
+#endif
     if (games.size() == 1)
         return games[0].directory;
     if (games.empty()) {

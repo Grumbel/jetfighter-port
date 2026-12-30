@@ -89,7 +89,7 @@ if(JF2_WITH_SDL)
     set(SDL3_LIBRARIES SDL3::SDL3)
   endif()
   find_package(Threads REQUIRED)
-  target_sources(jetfighter123 PRIVATE src/chooser.cpp src/cockpit.cpp src/cockpit_view.cpp src/gl_presenter.cpp src/gl_view.cpp
+  target_sources(jetfighter123 PRIVATE src/chooser.cpp src/game_data.c src/cockpit.cpp src/cockpit_view.cpp src/gl_presenter.cpp src/gl_view.cpp
     src/menu.cpp src/menu_canvas.cpp src/menu_help.cpp src/sdl_host.cpp src/startup_report.c src/textured_view.cpp src/vr_headset.cpp)
   target_compile_definitions(jetfighter123 PRIVATE JF2_SDL)
   if(JF2_GLES)
