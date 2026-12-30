@@ -10,6 +10,7 @@
 #include "jetfighter3.hpp"
 #include "machine.hpp"
 #include "prefetch.hpp"
+#include "savestate.hpp"
 #include "soundblaster.hpp"
 #include <algorithm>
 #include <bit>
@@ -645,6 +646,89 @@ void governor() {
     expect(settle(g, 0.5, slow).first == 1000, "the full speed comes back");
 }
 
+void savestate() {
+    // Reads a byte of a file, waits for eight ticks, and exits with the next byte.
+    // 100: mov ax,3d00h; mov dx,132h; int 21h; mov bx,ax; mov cx,1; mov dx,200h; mov ah,3fh;
+    // 112: int 21h; xor ax,ax; mov es,ax; mov di,es:[46ch]; add di,8
+    // 120: cmp di,es:[46ch]; jne 120h; mov ah,3fh; int 21h; mov al,[200h]; mov ah,4ch; int 21h
+    const Bytes code = {0xb8, 0x00, 0x3d, 0xba, 0x32, 0x01, 0xcd, 0x21, 0x89, 0xc3, 0xb9, 0x01,
+                        0x00, 0xba, 0x00, 0x02, 0xb4, 0x3f, 0xcd, 0x21, 0x31, 0xc0, 0x8e, 0xc0,
+                        0x26, 0x8b, 0x3e, 0x6c, 0x04, 0x83, 0xc7, 0x08, 0x26, 0x3b, 0x3e, 0x6c,
+                        0x04, 0x75, 0xf9, 0xb4, 0x3f, 0xcd, 0x21, 0xa0, 0x00, 0x02, 0xb4, 0x4c,
+                        0xcd, 0x21, 'D',  '.',  'B',  'I',  'N',  0};
+    Sandbox box;
+    box.file("test.exe", code);
+    box.file("d.bin", {7, 42});
+    jf2::Drive drive(box.game, box.state);
+    jf2::Machine machine(drive, {});
+    machine.start("TEST.EXE", "");
+    machine.run_until(200000);
+    expect(!machine.exited(), "the program waits");
+    const auto state = machine.snapshot();
+    const auto time = machine.now_us();
+    const auto finish = [](jf2::Machine &of, const std::string &what) {
+        of.run_until(1000000);
+        expect(of.exited() && of.exit_code() == 42, what);
+    };
+    finish(machine, "the program ends after a snapshot");
+
+    machine.restore(state);
+    expect(!machine.exited() && machine.now_us() == time, "restore goes back in time");
+    expect(machine.snapshot() == state, "a restored machine has the same state");
+    finish(machine, "a restored program continues, with its file");
+
+    jf2::Drive other_drive(box.game, box.state);
+    jf2::Machine other(other_drive, {});
+    other.start("TEST.EXE", "");
+    other.restore(state);
+    finish(other, "another machine continues the program");
+
+    machine.restore(state);
+    for (const std::size_t size : {std::size_t(0), state.size() / 2, state.size() - 1}) {
+        bool refused = false;
+        try {
+            machine.restore({state.begin(), state.begin() + std::ptrdiff_t(size)});
+        } catch (const std::runtime_error &) {
+            refused = true;
+        }
+        expect(refused, "a savestate with an end missing is refused");
+        expect(machine.snapshot() == state, "and leaves the machine as it was");
+    }
+    finish(machine, "which still runs");
+}
+
+void savestate_file() {
+    Sandbox box;
+    const auto path = box.root / "slots" / "slot-1.state";
+    expect(!jf2::read_save_info(path), "an empty slot");
+    Bytes state(100000);
+    for (std::size_t i = 0; i < state.size(); ++i)
+        state[i] = std::uint8_t(i * i >> 7);
+    const std::vector<std::uint32_t> picture(jf2::SaveInfo::width * jf2::SaveInfo::height,
+                                             0x123456);
+    jf2::write_savestate(path, 5, 1234567890, picture, state);
+    const auto info = jf2::read_save_info(path);
+    expect(info && info->problem.empty() && info->time == 1234567890 && info->picture == picture,
+           "time and picture of a savestate");
+    expect(jf2::read_savestate(path, 5) == state, "a savestate comes back from its file");
+
+    const auto refused = [&](std::uint32_t game) {
+        try {
+            jf2::read_savestate(path, game);
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+        return false;
+    };
+    expect(refused(6), "a savestate of another game is refused");
+    fs::resize_file(path, fs::file_size(path) - 10);
+    expect(refused(5), "a truncated file is refused");
+    std::ofstream(path, std::ios::binary) << "nonsense";
+    expect(refused(5), "a file of something else is refused");
+    const auto broken = jf2::read_save_info(path);
+    expect(broken && !broken->problem.empty(), "and its slot says so");
+}
+
 } // namespace
 
 // The CPU skips loops that wait for the vertical retrace, but not past its edges.
@@ -700,7 +784,7 @@ int main() {
                       gamepad,         exec_child,    flight_setup, state_overlay,   video,
                       planar_write,    planar_layers, handle_count, prefetch_stub,   pit_rate,
                       protected_mode,  drive_tree,    several_cds,  sound_blaster,   governor,
-                      retrace,         game_search})
+                      retrace,         game_search,   savestate,    savestate_file})
         try {
             test();
         } catch (const std::exception &error) {

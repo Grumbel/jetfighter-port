@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # The WebAssembly build: the program compiled with Emscripten into a web page
-# (index.html, jetfighter123.js, jetfighter123.wasm). SDL3 is built from source
-# so nothing is downloaded during the build. The page asks for the game; it is
+# (index.html, jetfighter123.js, jetfighter123.wasm). SDL3 and zlib are built from
+# source so nothing is downloaded during the build. The page asks for the game; it is
 # not part of the package. Drawing is WebGL 2, which is OpenGL ES 3.0. There are
 # no threads, so any web server will do.
 #
@@ -28,7 +28,7 @@ let
     chmod -R u+w "$EM_CACHE"
   '';
 
-  # Static SDL3 for wasm32.
+  # Static SDL3 and zlib for wasm32.
   sdl3Wasm = pkgs.stdenv.mkDerivation {
     pname = "sdl3-wasm";
     version = sdlVersion;
@@ -37,10 +37,11 @@ let
     dontUseCmakeConfigure = true;
     nativeBuildInputs = [ emscripten pkgs.cmake pkgs.python3 ];
     env.SDL_SRC = "${sdlSrc}";
+    env.ZLIB_SRC = "${pkgs.srcOnly pkgs.zlib}";
     buildPhase = ''
       runHook preBuild
       ${setupEmCache "sdl3"}
-      PREFIX=$PWD/prefix bash ${../mk/wasm/scripts/build-sdl3.sh}
+      PREFIX=$PWD/prefix bash ${../mk/wasm/scripts/build-libraries.sh}
       runHook postBuild
     '';
     installPhase = ''
@@ -51,7 +52,7 @@ let
     '';
     dontStrip = true; # the host's strip does not know wasm objects
     meta = {
-      description = "Static SDL3 for wasm32-emscripten";
+      description = "Static SDL3 and zlib for wasm32-emscripten";
       license = pkgs.lib.licenses.zlib;
       platforms = pkgs.lib.platforms.linux;
     };
@@ -72,7 +73,9 @@ let
         -DBUILD_TESTING=OFF \
         -DCMAKE_INSTALL_PREFIX=$out \
         -DSDL3_INCLUDE_DIRS=${sdl3Wasm}/include \
-        -DSDL3_LIBRARIES=${sdl3Wasm}/lib/libSDL3.a
+        -DSDL3_LIBRARIES=${sdl3Wasm}/lib/libSDL3.a \
+        -DZLIB_INCLUDE_DIRS=${sdl3Wasm}/include \
+        -DZLIB_LIBRARIES=${sdl3Wasm}/lib/libz.a
       cmake --build build --parallel ''${NIX_BUILD_CORES:-1}
       runHook postBuild
     '';

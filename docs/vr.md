@@ -15,6 +15,24 @@ SteamVR, Monado or WiVRn. Keyboard, joystick and gamepad work as before, and the
 window needs the focus. It shows the middle of the left eye's picture.
 **Ctrl+R** makes the place and direction of the head those of the seat.
 
+## On, off, automatic
+
+VR HEADSET on the menu's GRAPHICS page (`F12`) switches while the game runs:
+
+| Setting | Effect |
+| --- | --- |
+| off | the window only |
+| on | the headset, as with `--vr` |
+| auto | the headset while it is worn, the window otherwise |
+
+The choice is for this run and is not kept. If the runtime is missing, ends or crashes,
+the game goes on in the window and the menu tells why. With the
+original graphics, the whole picture is on a screen ahead, and so is the menu.
+
+For "auto", the runtime tells whether the headset is worn (`XR_EXT_user_presence`). With
+SteamVR the port asks OpenVR, in a process of its own (`src/headset_wear.cpp`), if it was
+built with it.
+
 ## What is where
 
 | Part | Place |

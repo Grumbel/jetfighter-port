@@ -86,6 +86,21 @@ uc_err uc_mem_write(uc_engine *uc, uint64_t address, const void *bytes, size_t s
 uc_err uc_reg_read(uc_engine *uc, int reg, void *value);
 uc_err uc_reg_write(uc_engine *uc, int reg, const void *value);
 
+/* Not in Unicorn: all that the program can notice of the CPU, but for the memory. To be
+   used while it does not run. What a segment register has loaded is part of it, so
+   restoring one does not look at the descriptor tables. */
+typedef struct {
+    uint32_t r[8], base[6], debug[8];
+    uint32_t result, carries, other_flags, stack_mask, eip;
+    uint32_t gdt, gdt_limit, ldt, ldt_limit, top;
+    double real[8];
+    int64_t integer[8];
+    uint16_t selector[6], control, status;
+    uint8_t exact[8], empty, small;
+} uc_state;
+void uc_save(const uc_engine *uc, uc_state *state);
+void uc_restore(uc_engine *uc, const uc_state *state);
+
 uc_err uc_hook_add(uc_engine *uc, uc_hook *hook, int type, void *callback, void *user,
                    uint64_t begin, uint64_t end, ...);
 uc_err uc_hook_del(uc_engine *uc, uc_hook hook); /* Only for UC_HOOK_CODE. */

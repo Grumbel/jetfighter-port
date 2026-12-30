@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "gl_presenter.hpp"
+#include "menu.hpp"
 #include "vr_headset.hpp"
 #include <chrono>
 #include <cstdint>
@@ -9,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace jf2 {
 class Machine;
@@ -16,12 +19,14 @@ struct Scene;
 
 struct HostOptions {
     bool fullscreen = false, mute = false, square_pixels = false;
-    bool native = false, gles = false, stereo = false; // see GlPresenter
-    bool vr = false;                                   // the same
-    std::optional<SimulatedHead> simulated_head;       // the same
+    // With OpenGL there can be scenes and a headset. If it does not work, there is a
+    // window without it, unless it is needed.
+    bool opengl = true, needs_opengl = false;
+    bool gles = false, stereo = false;           // see GlPresenter
+    bool vr = false;                             // start the headset
+    std::optional<SimulatedHead> simulated_head; // instead of a real one
     int width = 0, height = 0; // of the window; 0: chosen by the shape of the picture
     std::string joystick;      // part of a name, "none", or empty for the default
-    bool threaded = false;     // let OpenGL draw while the machine runs
 };
 
 // Window, sound and input. Knows the machine only through its host-side
@@ -32,10 +37,28 @@ class SdlHost {
     ~SdlHost();
     SdlHost(const SdlHost &) = delete;
     SdlHost &operator=(const SdlHost &) = delete;
-    bool poll(Machine &machine); // false when the user closed the window
-    // The scene, if there is one, needs HostOptions::native.
+    // False when the user closed the window. The menu gets the input while it is open.
+    bool poll(Machine &machine, Menu &menu);
+    // What the player has asked for since the last call.
+    enum class Request { none, menu, view };
+    Request request();
+    // Lets go of all keys and buttons, and stops the sound that is still to come.
+    void release(Machine &machine);
+    std::string menu_help() const;
+
+    // Null without OpenGL.
+    GlPresenter *presenter() const;
+    bool fullscreen() const;
+    void fullscreen(bool on);
+
+    // image is the machine's picture. The scene, if there is one, needs OpenGL.
     // due is when the machine should have come this far.
-    void present(Machine &machine, const Scene *scene, std::chrono::steady_clock::time_point due);
+    void present(Machine &machine, std::vector<std::uint32_t> image, const Scene *scene,
+                 std::chrono::steady_clock::time_point due);
+    // Over that, or nothing. To be called again and again while it is open.
+    void show_menu(std::shared_ptr<const MenuPicture> menu);
+    // What the window shows but for the menu, as far as that is known.
+    std::vector<std::uint32_t> snapshot(int &width, int &height);
     void play(std::span<const std::int16_t> audio);
 
   private:

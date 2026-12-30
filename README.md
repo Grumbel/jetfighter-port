@@ -13,8 +13,10 @@ translator for 64-bit ARM; both come from Papyrus Legends). DOS, the BIOS and th
 The programs of the last two run in 32-bit protected mode, so the port is a DPMI
 host as well.
 
-A flight can be drawn again with OpenGL, at the window's resolution or on a
-headset, with the original's instruments on top. The
+A flight is drawn again with OpenGL, at the window's resolution or on a
+headset, with the original's instruments on top. `F12` opens a
+[menu](#menu-and-savestates) to go back to the original graphics, to switch a headset
+on, and for savestates. The
 [model viewer](#model-viewer) shows the models and the terrain on their own.
 
 The Nix flake also unpacks a local copy of JetFighter II and can run it in
@@ -60,10 +62,10 @@ nix run . -- local/jf2-105
 | `--joystick NAME` | Use the joystick whose name contains NAME, or `none` |
 | `--mute` | No sound |
 
-For example, a night landing with the native view:
+For example, a night landing:
 
 ```sh
-nix run . -- --native --approach oakland --flight-time 23:00 local/jf2-105
+nix run . -- --approach oakland --flight-time 23:00 local/jf2-105
 ```
 
 These options skip title, menus and briefing. Leaving the flight leads to the
@@ -74,20 +76,40 @@ The game directory is only read. Files the game writes, such as `ROSTER.DAT`
 or JetFighter III's pilots, go to `$XDG_STATE_HOME/jetfighter123` (by default
 `~/.local/state/jetfighter123`) and take precedence over the originals.
 
+### Menu and savestates
+
+`F12`, or a press on both sticks of a gamepad, stops the game and opens the menu of
+the port:
+
+- **Load state, Save state**: ten slots for each game, with a picture. A savestate holds
+  the whole emulated computer, so it works anywhere, also in the middle of a
+  flight. `--load-state FILE` starts with one. The files are in `savestates` in the
+  state directory. What a game itself has written, such as the pilots, is not part of a
+  savestate and stays as it is.
+- **Graphics**: the 3D view, `OpenGL` or `original`, and the VR headset, `off`, `on` or
+  `auto`; see [docs/vr.md](docs/vr.md). `Alt`+`F12` switches the view directly.
+- **Full screen**, as `Alt`+`Enter`.
+
+The choice of the view is kept in `$XDG_CONFIG_HOME/jetfighter123/settings.conf`;
+`--native` and `--original` override it for one run. The headset is off at each start,
+unless `--vr` is given. JetFighter III has a view of its own on `F12`; it gets that key
+with `Ctrl`+`F12`. The menu is not there while an option such as `--free-flight` is still
+pressing the keys to a flight.
+
 ### JetFighter I
 
 A directory that has `JF.EXE` and no `JF2.EXE` starts JetFighter I.
 `--program` overrides that.
 
 ```sh
-nix run . -- --native ../jetfighter
+nix run . -- ../jetfighter
 ```
 
 The startup screens are `ELOGO6.PCC`, `EVEL2.PCC` and `SBOR.PCX`. When
 all three are missing and `--args` was not given, the port passes `B`,
 which is the game's own way past those screens.
 
-`--native`, `--stereo` and `--vr` work as for JetFighter II, and so do
+The new graphics, `--stereo` and `--vr` work as for JetFighter II, and so do
 `--free-flight`, `--approach` and `--flight-time`; `--aircraft` takes the F-14
 (default), F-16 and F/A-18. There is no Instant Flight, and the missions follow the
 pilot's progress, so `--instant`, `--mission` and `--weapons` do not apply.
@@ -120,10 +142,10 @@ programs. The default for `--cycles` is 100000. Flights begin in 320x200.
 Shift+F9 to Shift+F12 change that in the cockpit, through 640x350 and 640x400
 up to 640x480, which asks for more cycles than most computers can emulate.
 The port then lowers the speed, so the sound stays whole and only the number
-of pictures suffers. With `--native`, filling the game's polygons returns
+of pictures suffers. With the new graphics, filling the game's polygons returns
 at once, and a thread of its own draws the way from one picture to the next
 at the rate of the display. The options that lead straight into a flight
-are for the first two games; `--native`, `--stereo` and `--vr` work. How the
+are for the first two games; the new graphics, `--stereo` and `--vr` work. How the
 game works is in [docs/jetfighter3.md](docs/jetfighter3.md).
 
 ### JetFighter: Full Burn
@@ -133,7 +155,7 @@ The sequel of JetFighter III (1998) is on four CDs. Unpack all of them at once
 
 ```sh
 nix run .#unpack-jetfighter3 -- jffb1.bin jffb2.bin jffb3.bin jffb4.bin local/jffb
-nix run . -- --native local/jffb
+nix run . -- local/jffb
 ```
 
 A warning about an "Unexpected end of archive" is harmless if only the empty end of an
@@ -196,7 +218,8 @@ ctest --test-dir build
 JetFighter III, `src/prefetch.cpp` the 1991 decryptor, `src/vga.cpp` the
 display, `src/soundblaster.cpp` the sampled sound of JetFighter III,
 `src/gamepad.cpp` the gamepad layout, `src/sdl_host.cpp` the window, sound
-and input, `src/vr_headset.cpp` the headset.
+and input, `src/menu.cpp` the menu, `src/savestate.cpp` the savestates,
+`src/vr_headset.cpp` the headset.
 
 ## Windows, R36S and web browsers
 
@@ -222,8 +245,8 @@ CDs of Full Burn, of which the first is enough for a start.
 
 <https://jetfighter123.github.io> has all three; [Website](#website) tells how they get there.
 
-The R36S and web versions use the native view with OpenGL ES 3.0, unless
-`--original` or the page's other button asks for the original picture.
+The R36S and web versions draw with OpenGL ES 3.0. The page has a button that starts
+with the original picture.
 
 `src/jit.c` runs the games with exactly the cycles, sound and pictures of the
 interpreter. `nix develop .#arm -c tests/jit.sh` compares the two with random
@@ -255,7 +278,7 @@ site follows on its nightly run.
 
 ## Native 3D view
 
-`jetfighter123 --native local/jf2-105` draws the world of a flight with OpenGL
+`jetfighter123 local/jf2-105` draws the world of a flight with OpenGL
 3.3 at the window's resolution; the original's instruments stay on top. The view
 fills the window, whatever its shape, and follows when it is resized: a wide
 window shows more to the sides, a high one more sky. The instruments keep their

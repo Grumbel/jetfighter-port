@@ -52,13 +52,20 @@ struct MouseState {
     int motion_x = 0, motion_y = 0;
     int visibility = -1;
     unsigned buttons = 0;
-    struct {
+    struct Presses {
         unsigned presses = 0, press_x = 0, press_y = 0, releases = 0, release_x = 0, release_y = 0;
+        template <class Io> void state(Io &io) {
+            io(presses, press_x, press_y, releases, release_x, release_y);
+        }
     } history[3];
     // The routine that a program wants called, for which of the events, and
     // what has happened since it was.
     std::uint16_t handler_segment = 0, handler_offset = 0, handler_events = 0;
     std::uint16_t events = 0;
+    template <class Io> void state(Io &io) {
+        io(x, y, min_x, max_x, min_y, max_y, motion_x, motion_y, visibility, buttons, history,
+           handler_segment, handler_offset, handler_events, events);
+    }
 };
 
 // A real-mode PC. cpu.c runs the guest instructions. Everything the guest
@@ -112,6 +119,12 @@ class Machine {
     std::vector<Vga::Layer> layers() const { return vga_.layers(); }
     std::vector<std::int16_t> take_audio(); // 48 kHz interleaved stereo
 
+    // All of the PC, to go on from there later. Between runs. The files that the program
+    // has open are opened again, but what is in them is not part of it. Loading ends all
+    // watches, and changes nothing if it throws.
+    std::vector<std::uint8_t> snapshot();
+    void restore(std::vector<std::uint8_t> state);
+
     std::vector<std::uint8_t> read(std::uint32_t address, std::size_t size) const;
     std::string describe_cpu() const;
     // Everything a program can use: conventional memory, and with a program in
@@ -139,6 +152,12 @@ class Machine {
     Vga &vga() { return vga_; }
 
   private:
+    // savestate.cpp
+    void state(StateIo &io);
+    void memory_state(StateIo &io, std::uint32_t size);
+    void handle_state(StateIo &io);
+    void remove_protected_cpu();
+
     // cpu and hardware, machine.cpp
     std::uint16_t reg(int id) const;
     void reg(int id, std::uint16_t value);
@@ -254,13 +273,15 @@ class Machine {
         bool device = false, open = false;
         std::uint16_t owner = 0;
         unsigned access = 0;
-        std::string name;
+        std::string name; // as Drive::resolve() has it
+        std::string cd;   // the label of the one it is on
     };
     struct Saved {
         std::array<std::uint16_t, 14> regs{};
         std::string program;
         std::uint16_t psp = 0;       // the parent's current PSP
         std::uint16_t child_psp = 0; // as created by EXEC
+        template <class Io> void state(Io &io) { io(regs, program, psp, child_psp); }
     };
     void int21();
     void dos_call(unsigned function);
@@ -314,6 +335,7 @@ class Machine {
     struct GuestCursor {
         std::uint32_t x = 0, y = 0, waiting_x = 0, waiting_y = 0, taken = 0;
         int scale = 1; // motion for a pixel
+        template <class Io> void state(Io &io) { io(x, y, waiting_x, waiting_y, taken, scale); }
     };
     std::optional<GuestCursor> guest_cursor_;
 

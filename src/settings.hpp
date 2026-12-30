@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+#include <filesystem>
+
+namespace jf2 {
+
+// What the menu of the port changes and keeps for the next start.
+struct Settings {
+    bool new_view = true; // draw the 3D view with OpenGL, and not show the original's
+
+    // As lines of "key=value". What a file does not have, or has wrong, stays as it is.
+    void load(const std::filesystem::path &path);
+    void save(const std::filesystem::path &path) const; // throws a runtime_error
+};
+
+} // namespace jf2

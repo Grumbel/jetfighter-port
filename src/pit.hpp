@@ -26,6 +26,11 @@ class Pit {
     // Mono speaker output since the last call. 48 kHz.
     std::vector<std::int16_t> take_audio() { return std::exchange(audio_, {}); }
 
+    template <class Io> void state(Io &io) {
+        io(channels_, pending_, control_, refresh_, audio_fraction_, audio_sum_, audio_ticks_,
+           audio_);
+    }
+
   private:
     struct Channel {
         std::uint32_t reload = 65536, remaining = 65536;
@@ -34,6 +39,10 @@ class Pit {
         bool high_write = false, high_read = false, latch_valid = false, terminal = false;
         bool one_shot() const { return mode != 2 && mode != 3; }
         std::uint16_t count() const;
+        template <class Io> void state(Io &io) {
+            io(reload, remaining, write, latched, access, mode, high_write, high_read, latch_valid,
+               terminal);
+        }
     };
     bool speaker_high() const;
     std::array<Channel, 3> channels_{};

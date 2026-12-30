@@ -10,6 +10,8 @@ let
   parts = [
     { name = "Nuked-OPL3"; url = "https://github.com/nukeykt/Nuked-OPL3"; src = ../third_party/nuked-opl3; files = [ "LICENSE" ]; }
     { name = "SDL3"; url = "https://libsdl.org"; src = pkgs.sdl3.src; files = [ "LICENSE.txt" ]; }
+    { name = "zlib"; url = "https://zlib.net"; src = pkgs.srcOnly pkgs.zlib; files = [ "LICENSE" ]; }
+    { name = "Fira Sans"; url = "https://github.com/mozilla/Fira"; src = ../third_party/fira-sans; files = [ "LICENSE" ]; }
     { name = "OpenXR loader"; url = "https://github.com/KhronosGroup/OpenXR-SDK-Source"; src = pkgs.openxr-loader.src; files = [ "LICENSE" "COPYING.adoc" ]; }
   ];
 in pkgs.runCommand "jetfighter123-notices" { } ''

@@ -47,6 +47,8 @@ let
     { file = "pool/main/a/alsa-lib/libasound2-dev_1.1.9-0ubuntu1_arm64.deb"; sha256 = "a13b54fda5f644cea292e7f9ec4cd7199f3ec78e77f7879a1fad1bd08df60d35"; }
     { file = "pool/main/a/alsa-lib/libasound2_1.1.9-0ubuntu1_arm64.deb"; sha256 = "67938b676ef5b4e08126fb8451ef9285348bda985124e31e801a80cde77a1063"; }
     { file = "pool/main/s/systemd/libudev-dev_242-7ubuntu3_arm64.deb"; sha256 = "2785dd52d59b7a590f5471b474fd8f09fd2ef5c79d889510b740e5ce95fc69fa"; }
+    { file = "pool/main/z/zlib/zlib1g-dev_1.2.11.dfsg-1ubuntu3_arm64.deb"; sha256 = "b719c443866abb74bbe31010de9a92a5f889f2c7b3b13b95e8637ab79e9bd919"; }
+    { file = "pool/main/z/zlib/zlib1g_1.2.11.dfsg-1ubuntu3_arm64.deb"; sha256 = "409aa5163b49fee4ece16744cc245c281d0e97c1114a6a199a5a9d48f93b6bf0"; }
     { file = "pool/main/s/systemd/libudev1_242-7ubuntu3_arm64.deb"; sha256 = "af9cb069b6900a330d6ccf82f9e346ab1d74d5d8df76f4a50b76f63602904610"; }
   ];
   fetchDeb = d: pkgs.fetchurl {
@@ -214,6 +216,8 @@ let
       "-DJF2_GLES=ON"
       "-DSDL3_INCLUDE_DIRS=${sdl3}/include"
       "-DSDL3_LIBRARIES=${sdl3}/lib/libSDL3.so"
+      # The one of the device. Its header is where the compiler looks anyway.
+      "-DZLIB_LIBRARIES=${sysroot}/usr/lib/${multiarch}/libz.so"
     ];
     # A device binary: no nix store RPATH, interpreter or shebangs.
     dontPatchELF = true;

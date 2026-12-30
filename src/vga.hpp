@@ -33,6 +33,9 @@ class Vga {
         unsigned width = 0, height = 0, pitch = 0, start = 0; // in bytes
         unsigned bank = 0;
         unsigned dac_bits = 6;
+        template <class Io> void state(Io &io) {
+            io(number, width, height, pitch, start, bank, dac_bits);
+        }
     };
     SvgaState &svga_state() { return svga_; }
     std::span<std::uint8_t> svga_memory() { return {vram_, svga_memory_size}; }
@@ -92,6 +95,13 @@ class Vga {
     std::vector<std::uint32_t> pixels(std::span<const std::uint8_t> text) const;
 
     static constexpr unsigned frame_us = 14286; // 70 Hz
+
+    // But for the memory of the VESA modes.
+    template <class Io> void state(Io &io) {
+        io(mode_, svga_, planes_, marks_, pixel_marks_, mark_latch_, layer_, latch_, seq_, gc_,
+           crtc_, attr_, dac_, font_, seq_index_, gc_index_, crtc_index_, attr_index_, dac_read_,
+           dac_write_, dac_component_, dac_mask_, misc_, cga_color_, attr_data_);
+    }
 
   private:
     std::uint32_t rgb(unsigned index) const;

@@ -4,21 +4,26 @@
 #include "flight_setup.hpp"
 #include "gamepad.hpp"
 #include "governor.hpp"
+#include "headset_wear.hpp"
 #include "jetfighter1.hpp"
 #include "jetfighter3.hpp"
 #include "machine.hpp"
 #include "platform.hpp"
 #include "png.hpp"
+#include "savestate.hpp"
 #include "scene_capture.hpp"
 #include "third_scene.hpp"
 #include "vr_headset.hpp"
 #ifdef JF2_SDL
 #include "chooser.hpp"
 #include "gl_presenter.hpp"
+#include "menu.hpp"
 #include "sdl_host.hpp"
+#include "settings.hpp"
 #include <SDL3/SDL.h>
 #endif
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
@@ -74,20 +79,27 @@ Without one of the first four, the game starts with its title and menus:
   --state-dir DIR       where the game's own writes go
                         (default $XDG_STATE_HOME/jetfighter123, on Windows
                         %LOCALAPPDATA%\jetfighter123)
-  --native              draw the 3D view with OpenGL 3.3 at the window's
-                        resolution instead of showing the original's
-  --original            show the original's, where a build has --native as default
+  --load-state FILE     go on from a savestate
+  --native              start with the 3D view drawn with OpenGL 3.3 at the window's
+                        resolution; without this and the next one the view is the
+                        one last chosen in the menu, at first this
+  --original            start with the 3D view of the original
   --gles                like --native with OpenGL ES 3.0, or 2.0 for the first two
                         games
   --stereo              the same for two eyes, side by side
   --vr                  the same on a headset, through OpenXR; Ctrl+R makes the
                         head's place and direction the seat's
-  --window-size WxH     size of the window at the start; --native fills any shape
-  --fullscreen          start in full screen (Alt+Enter toggles)
+  --no-opengl           a window without OpenGL, which has only the original's view
+  --window-size WxH     size of the window at the start; the view fills any shape
+  --fullscreen          start in full screen
   --square-pixels       do not stretch 320x200 to 4:3
   --mute                no sound
   --joystick NAME       use the first joystick whose name contains NAME, or
                         "none" (default: a gamepad, else the first joystick)
+
+In the window, F12 opens the menu of the port, as does the guide button of a gamepad
+or a press on both of its sticks: savestates, the view, the headset. Alt+F12 switches
+the view, and Alt+Enter toggles full screen. Ctrl+F12 is F12 for the game.
 
 Diagnostics:
   --headless            no window; run as fast as possible, fixed clock
@@ -101,6 +113,7 @@ Diagnostics:
                         percent joined by +, as in rb+up+lx=-50, or "none"
   --screenshot MS:FILE  write a PNG
   --native-shot MS:FILE write a PNG of what --native shows
+  --save-state MS:FILE  write a savestate
   --vr-head YAW,PITCH,ROLL[,MM[,FOV]]
                         --vr without a headset: both eyes side by side, the head
                         turned by degrees to the right, up and clockwise, eyes MM
@@ -125,11 +138,14 @@ struct Options {
     int width = 0, height = 0; // of the window
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
     bool program_set = false, state_set = false, full_burn = false;
+    std::optional<bool> native; // or what the settings say
 #ifdef JF2_GLES
-    bool native = true, gles = true;
+    bool gles = true;
 #else
-    bool native = false, gles = false;
+    bool gles = false;
 #endif
+    bool opengl = true, needs_opengl = false; // for the window
+    fs::path load_state;
     bool stereo = false, scene_stats = false, vr = false;
     std::optional<jf2::SimulatedHead> simulated_head;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
@@ -138,7 +154,7 @@ struct Options {
         bool down;
     };
     std::multimap<std::uint64_t, Mouse> mouse;
-    std::multimap<std::uint64_t, std::string> screenshots, native_shots, dumps;
+    std::multimap<std::uint64_t, std::string> screenshots, native_shots, dumps, savestates;
     std::multimap<std::uint64_t, jf2::Joystick> sticks;
     std::multimap<std::uint64_t, jf2::PadState> pads;
 };
@@ -271,19 +287,25 @@ Options parse(int argc, char **argv) {
         } else if (arg == "--fullscreen")
             options.fullscreen = true;
         else if (arg == "--native")
-            options.native = true;
+            options.native = options.needs_opengl = true;
         else if (arg == "--original")
             options.native = false;
+        else if (arg == "--no-opengl")
+            options.opengl = false;
         else if (arg == "--gles")
-            options.native = options.gles = true;
+            options.native = options.needs_opengl = options.gles = true;
         else if (arg == "--stereo")
-            options.native = options.stereo = true;
+            options.native = options.needs_opengl = options.stereo = true;
         else if (arg == "--vr")
-            options.native = options.vr = true;
+            options.native = options.needs_opengl = options.vr = true;
         else if (arg == "--vr-head") {
             options.simulated_head = head(value());
-            options.native = options.vr = true;
-        } else if (arg == "--scene-stats")
+            options.native = options.needs_opengl = options.vr = true;
+        } else if (arg == "--load-state")
+            options.load_state = value();
+        else if (arg == "--save-state")
+            options.savestates.insert(timed(value()));
+        else if (arg == "--scene-stats")
             options.scene_stats = true;
         else if (arg == "--native-shot")
             options.native_shots.insert(timed(value()));
@@ -367,6 +389,8 @@ Options parse(int argc, char **argv) {
     }
     if (options.vr && (options.gles || options.stereo))
         throw UsageError("--vr goes with neither --gles nor --stereo");
+    if (!options.opengl && options.needs_opengl)
+        throw UsageError("--no-opengl goes with neither --native, --gles, --stereo nor --vr");
     if (options.headless && !options.run_ms && !options.list_missions)
         throw UsageError("--headless needs --run-ms");
     if (options.state.empty()) {
@@ -571,6 +595,9 @@ class Session {
     // Runs the machine for one of its pictures. False when it has ended.
     bool step();
 #ifdef JF2_SDL
+    // Instead, while the menu is open. False to quit.
+    bool paused() const { return menu.open(); }
+    bool pause();
     void present(); // shows the last one
     // Waits until it is due, or gives up on time that is lost. busy is how long the
     // computer worked on so many steps.
@@ -587,9 +614,26 @@ class Session {
     jf2::Machine::Config prepare();
     void open_windows();
     void begin();
-    const jf2::Scene *shown() const {
+    void make_captures();
+    const jf2::Scene *captured() const {
         return third_capture ? third_capture->shown() : capture ? capture->shown() : nullptr;
     }
+    std::vector<std::uint8_t> save() { return machine.snapshot(); }
+    void load(const fs::path &path);
+    std::vector<std::uint32_t> image(); // of the machine, without holes
+    void write_state(const fs::path &path, std::vector<std::uint32_t> picture);
+#ifdef JF2_SDL
+    const jf2::Scene *shown() const { return native ? captured() : nullptr; }
+    void handle_requests();
+    void handle_headset();
+    void choose_view(bool of_opengl);
+    std::vector<std::uint32_t> snapshot(); // of the window, as for a savestate
+    void open_menu();
+    void open_slots(bool saving, std::size_t at = 0);
+    jf2::MenuPage graphics_page();
+    fs::path slot(std::size_t index) const;
+    std::string game_title() const;
+#endif
     Clock::time_point due() const { return origin + std::chrono::microseconds(machine.now_us()); }
 
     Options options;
@@ -611,14 +655,26 @@ class Session {
     std::unique_ptr<jf2::GlPresenter> offscreen;
     jf2::Governor governor;
     unsigned slowest, late = 0;
+    jf2::Settings settings;
+    jf2::Menu menu;
+    bool quit = false;
+    jf2::HeadsetMode headset = jf2::HeadsetMode::off;
+    bool headset_starts = false;        // and is not there yet
+    std::vector<std::uint32_t> picture; // of the moment when the menu opened, for a savestate
 #endif
+    // Scenes of JetFighter III leave holes in the machine's picture, which stay for a
+    // moment, or longer in its menu, when the scene is gone. This is what was there.
+    bool holes = false;
+    std::vector<std::uint32_t> backdrop;
+    bool native = false;           // show the scenes
+    std::uint32_t game_number = 0; // for savestates
     std::optional<jf2::SceneCapture> capture;
     std::optional<jf2::third::Capture> third_capture;
     std::uint64_t scenes = 0, last_scene = 0, imprecise = 0;
     jf2::Gamepad scripted;
     std::optional<jf2::PadState> pad;
     std::vector<std::int16_t> recording;
-    Clock::time_point origin;
+    Clock::time_point origin, began = Clock::now();
     std::uint64_t end = 0, frame = 0;
     bool starting = false;
 };
@@ -682,12 +738,19 @@ jf2::Machine::Config Session::prepare() {
 }
 
 void Session::open_windows() {
+    native = options.native.value_or(false);
 #ifdef JF2_SDL
-    if (!options.headless)
-        host = std::make_unique<jf2::SdlHost>(
-            jf2::HostOptions{options.fullscreen, options.mute, options.square, options.native,
-                             options.gles, options.stereo, options.vr, options.simulated_head,
-                             options.width, options.height, options.joystick, third});
+    if (!options.headless) {
+        settings.load(jf2::platform::config_directory() / "settings.conf");
+        host = std::make_unique<jf2::SdlHost>(jf2::HostOptions{
+            options.fullscreen, options.mute, options.square, options.opengl, options.needs_opengl,
+            options.gles, options.stereo, options.vr, options.simulated_head, options.width,
+            options.height, options.joystick});
+        native = host->presenter() && options.native.value_or(settings.new_view);
+        headset_starts = options.vr;
+        if (options.vr)
+            headset = jf2::HeadsetMode::on;
+    }
     if (!options.native_shots.empty()) {
         if (!host)
             video.emplace();
@@ -717,29 +780,126 @@ void Session::begin() {
         // The menu's exit code for a flight in VGA.
         machine.skip_program("JF2A.EXE", 0x93);
     }
-    if (options.native || options.scene_stats || !options.native_shots.empty() ||
-        options.flight_time) {
-        if (third)
-            third_capture.emplace(machine, options.full_burn || options.cd.empty() ? options.game
-                                                                                   : options.cd);
-        else
-            capture.emplace(machine);
-    }
-    if (third_capture)
-        third_capture->head_turns = options.vr;
+    make_captures();
     if (capture)
-        capture->flight_time = options.flight_time, capture->head_turns = options.vr;
+        capture->flight_time = options.flight_time;
+    const std::string program = drive.resolve(options.program);
+    for (const std::string &name : {program, std::string("JF3X.EXE")})
+        if (drive.exists(name))
+            game_number = jf2::checksum(drive.load(name), game_number);
+    if (!options.load_state.empty())
+        load(options.load_state);
     // The machine's clock is coarser than a microsecond and may stop one short.
     end = options.run_ms ? options.run_ms * 1000 - 1 : ~0ull;
-    origin = Clock::now();
+    origin = Clock::now() - std::chrono::microseconds(machine.now_us());
+}
+
+void Session::make_captures() {
+    if (!native && !options.scene_stats && options.native_shots.empty() && !options.flight_time)
+        return;
+    if (third && !third_capture)
+        third_capture.emplace(machine,
+                              options.full_burn || options.cd.empty() ? options.game : options.cd);
+    else if (!third && !capture)
+        capture.emplace(machine);
+}
+
+void Session::load(const fs::path &path) {
+    auto state = jf2::read_savestate(path, game_number);
+    // They know the machine as it was, and loading ends their watches.
+    capture.reset();
+    third_capture.reset();
+    try {
+        machine.restore(std::move(state));
+    } catch (...) {
+        make_captures();
+        throw;
+    }
+    make_captures();
+    starter.reset();
+    starting = false;
+    last_scene = 0;
+    frame = machine.now_us() / jf2::Vga::frame_us;
+    origin = Clock::now() - std::chrono::microseconds(machine.now_us());
+#ifdef JF2_SDL
+    if (host && host->presenter())
+        host->presenter()->forget();
+#endif
+    if (const auto info = jf2::read_save_info(path); info && third) {
+        holes = true;
+        backdrop = info->picture;
+    }
+}
+
+std::vector<std::uint32_t> Session::image() {
+    auto pixels = machine.pixels();
+    if (!holes)
+        return pixels;
+    constexpr std::uint8_t hole = jf2::third::Picture::world_color;
+    const auto colors = machine.vga().indices();
+    holes = !captured() && colors.size() == pixels.size() && !backdrop.empty() &&
+            std::ranges::count(colors, hole) > std::ptrdiff_t(colors.size() / 100);
+    if (!holes)
+        return pixels;
+    const std::size_t width = std::size_t(machine.width()), height = pixels.size() / width;
+    for (std::size_t i = 0; i < pixels.size(); ++i)
+        if (colors[i] == hole)
+            pixels[i] = backdrop[i / width * jf2::SaveInfo::height / height * jf2::SaveInfo::width +
+                                 i % width * jf2::SaveInfo::width / width];
+    return pixels;
+}
+
+// A part of the picture in the shape of a savestate's, without steps.
+std::vector<std::uint32_t> reduced(const std::vector<std::uint32_t> &from, int width, int height,
+                                   bool crop) {
+    constexpr int columns = jf2::SaveInfo::width, rows = jf2::SaveInfo::height;
+    std::vector<std::uint32_t> to(std::size_t(columns) * rows);
+    if (width < 1 || height < 1 || from.size() < std::size_t(width) * std::size_t(height))
+        return to;
+    const int w = crop ? std::max(1, std::min(width, height * columns / rows)) : width;
+    const int h = crop ? std::max(1, std::min(height, width * rows / columns)) : height;
+    const int left = (width - w) / 2, top = (height - h) / 2;
+    for (int row = 0; row < rows; ++row)
+        for (int column = 0; column < columns; ++column) {
+            const int x0 = left + column * w / columns, y0 = top + row * h / rows;
+            const int x1 = std::max(x0 + 1, left + (column + 1) * w / columns),
+                      y1 = std::max(y0 + 1, top + (row + 1) * h / rows);
+            unsigned sum[3]{}, count = 0;
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x, ++count)
+                    for (int k = 0; k < 3; ++k)
+                        sum[k] += from[std::size_t(y * width + x)] >> 8 * k & 255;
+            for (int k = 0; k < 3; ++k)
+                to[std::size_t(row * columns + column)] |= sum[k] / count << 8 * k;
+        }
+    return to;
+}
+
+void Session::write_state(const fs::path &path, std::vector<std::uint32_t> of_moment) {
+    jf2::write_savestate(path, game_number, std::int64_t(std::time(nullptr)), std::move(of_moment),
+                         save());
 }
 
 bool Session::step() {
     if (machine.exited() || machine.now_us() + 1 >= end)
         return false;
 #ifdef JF2_SDL
-    if (host && !host->poll(machine))
+    if (host && !host->poll(machine, menu))
         return false;
+    if (host)
+        handle_headset();
+    if (host && !starting)
+        handle_requests();
+    if (paused())
+        return true;
+    // Only for a headset does it matter what is behind the player.
+    const bool turns = host && !options.simulated_head
+                           ? host->presenter() && host->presenter()->in_headset()
+                           : options.vr;
+    if (third_capture)
+        third_capture->head_turns = turns;
+    if (capture)
+        capture->head_turns = turns;
 #endif
             const auto now = machine.now_us();
             starting = starter && starter->update(machine);
@@ -774,12 +934,26 @@ bool Session::step() {
             for (auto &[at, path] : options.native_shots)
                 if (at <= now && !path.empty()) {
                     int width = 0, height = 0;
-                    offscreen->draw(machine, shown());
+                    offscreen->draw(machine, image(), captured());
                     const auto picture = offscreen->pixels(width, height);
                     write_file(path, jf2::encode_png(unsigned(width), unsigned(height), picture));
                     path.clear();
                 }
 #endif
+            for (auto &[at, path] : options.savestates)
+                if (at <= now && !path.empty()) {
+                    auto picture = reduced(image(), machine.width(), machine.height(), false);
+#ifdef JF2_SDL
+                    if (offscreen) {
+                        int width = 0, height = 0;
+                        offscreen->draw(machine, image(), captured());
+                        const auto drawn = offscreen->pixels(width, height);
+                        picture = reduced(drawn, width, height, true);
+                    }
+#endif
+                    write_state(path, std::move(picture));
+                    path.clear();
+                }
             for (auto &[at, path] : options.dumps)
                 if (at <= now && !path.empty()) {
                     write_file(path, machine.memory());
@@ -802,7 +976,7 @@ bool Session::step() {
                 capture->update();
             if (third_capture)
                 third_capture->update();
-            const jf2::Scene *scene = shown();
+            const jf2::Scene *scene = captured();
             if (options.scene_stats && scene && scene->number != last_scene) {
                 last_scene = scene->number;
                 imprecise += scene->stats.camera_error >= 0.03;
@@ -841,7 +1015,228 @@ bool Session::step() {
 #ifdef JF2_SDL
 void Session::present() {
     if (host && !starting)
-        host->present(machine, shown(), due());
+        host->present(machine, image(), shown(), due());
+}
+
+void Session::handle_headset() {
+    if (!host->presenter())
+        return;
+    const auto news = host->presenter()->headset_news();
+    if (!news)
+        return;
+    if (news->failed && options.vr && headset_starts)
+        throw std::runtime_error(news->text);
+    headset_starts = false;
+    headset = news->mode;
+    if (!paused())
+        return;
+    if (menu.title() == "GRAPHICS")
+        menu.replace(graphics_page());
+    // The first of the reasons fits into the line. The log has all of it.
+    std::string text = news->text;
+    if (text.size() > 64)
+        text.resize(std::min(text.size(), text.find_first_of(";,")));
+    menu.message = text.substr(0, 70);
+}
+
+void Session::handle_requests() {
+    switch (host->request()) {
+    case jf2::SdlHost::Request::menu:
+        open_menu();
+        break;
+    case jf2::SdlHost::Request::view:
+        choose_view(!native);
+        break;
+    case jf2::SdlHost::Request::none:
+        break;
+    }
+}
+
+void Session::choose_view(bool of_opengl) {
+    if (!host->presenter() || of_opengl == native)
+        return;
+    native = of_opengl;
+    if (third && !native) {
+        // It keeps the game from drawing the world.
+        holes = true;
+        backdrop = paused() ? picture : snapshot();
+        third_capture.reset();
+    }
+    make_captures();
+    if (third)
+        host->presenter()->forget();
+    else if (paused()) // else it is soon shown anyway
+        present();
+    settings.new_view = native;
+    try {
+        settings.save(jf2::platform::config_directory() / "settings.conf");
+    } catch (const std::exception &error) {
+        std::cerr << "jetfighter123: " << error.what() << '\n';
+        menu.message = "The settings cannot be saved";
+    }
+}
+
+std::string Session::game_title() const {
+    return options.full_burn ? "JETFIGHTER: FULL BURN"
+           : third           ? "JETFIGHTER III"
+           : drive.resolve(options.program).find("JF.EXE") != std::string::npos ? "JETFIGHTER"
+                                                                                : "JETFIGHTER II";
+}
+
+std::vector<std::uint32_t> Session::snapshot() {
+    int width = 0, height = 0;
+    const auto window = host->snapshot(width, height);
+    return window.empty() ? reduced(image(), machine.width(), machine.height(), false)
+                          : reduced(window, width, height, host->presenter());
+}
+
+void Session::open_menu() {
+    using jf2::MenuItem;
+    host->release(machine);
+    picture = snapshot();
+    jf2::MenuPage page{game_title(), {}};
+    page.items.push_back({.text = "Continue", .select = [this] { menu.close(); }});
+    page.items.push_back({.text = "Load state", .select = [this] { open_slots(false); }});
+    page.items.push_back({.text = "Save state", .select = [this] { open_slots(true); }});
+    page.items.push_back({.text = "Graphics", .select = [this] { menu.push(graphics_page()); }});
+    page.items.push_back({.text = "Full screen",
+                          .value = [this] { return host->fullscreen() ? "on" : "off"; },
+                          .change = [this](int) { host->fullscreen(!host->fullscreen()); }});
+    page.items.push_back(
+        {.text = "About", .select = [this] {
+             jf2::MenuPage about{"ABOUT", {}};
+             about.items.push_back({.text = "JetFighter123", .value = [] { return JF2_VERSION; }});
+             about.items.push_back({.text = "License", .value = [] { return "GPL-3.0-or-later"; }});
+             about.items.push_back({.text = "Back", .select = [this] { menu.pop(); }});
+             about.at = 2;
+             menu.push(std::move(about));
+         }});
+    page.items.push_back({.text = "Quit", .select = [this] { quit = true; }});
+    menu.push(std::move(page));
+}
+
+jf2::MenuPage Session::graphics_page() {
+    using jf2::HeadsetMode;
+    jf2::MenuPage page{"GRAPHICS", {}};
+    if (!host->presenter()) {
+        page.items.push_back({.text = "3D view", .value = [] { return "original (no OpenGL)"; }});
+        page.items.push_back({.text = "Back", .select = [this] { menu.pop(); }});
+        return page;
+    }
+    page.items.push_back({.text = "3D view",
+                          .value = [this] { return native ? "OpenGL" : "original"; },
+                          .change = [this](int) { choose_view(!native); }});
+    if (!options.gles && (jf2::VrHeadset::supported() || options.simulated_head)) {
+        page.items.push_back({.text = "VR headset",
+                              .value =
+                                  [this] {
+                                      return headset == HeadsetMode::off  ? "off"
+                                             : headset == HeadsetMode::on ? "on"
+                                                                          : "auto";
+                                  },
+                              .change =
+                                  [this](int step) {
+                                      headset = HeadsetMode((int(headset) + step + 3) % 3);
+                                      menu.message = headset == HeadsetMode::off
+                                                         ? ""
+                                                         : "Starting the headset ...";
+                                      host->presenter()->headset(headset);
+                                  }});
+        if (headset != HeadsetMode::off)
+            page.items.push_back({.text = "Recenter the headset (Ctrl+R)", .select = [this] {
+                                      host->presenter()->recenter();
+                                      menu.message = "The seat is where your head is now";
+                                  }});
+    }
+    page.items.push_back({.text = "Back", .select = [this] { menu.pop(); }});
+    return page;
+}
+
+// Those of each game, and of each of its versions, are apart.
+fs::path Session::slot(std::size_t index) const {
+    std::string name = drive.resolve(options.program);
+    name = name.substr(name.find_last_of("\\:") + 1);
+    name = name.substr(0, name.find('.'));
+    std::ranges::transform(name, name.begin(), [](char c) { return char(std::tolower(c)); });
+    char number[16];
+    std::snprintf(number, sizeof number, "-%08x", unsigned(game_number));
+    return options.state / "savestates" / (name + number) /
+           ("slot-" + std::to_string(index + 1) + ".state");
+}
+
+void Session::open_slots(bool saving, std::size_t at) {
+    constexpr std::size_t slots = 10;
+    jf2::MenuPage page{saving ? "SAVE STATE" : "LOAD STATE", {}};
+    for (std::size_t i = 0; i < slots; ++i) {
+        auto info = jf2::read_save_info(slot(i));
+        std::string note = "empty";
+        if (info && !info->problem.empty())
+            note = "not usable";
+        else if (info) {
+            const std::tm when = jf2::platform::local_time(std::time_t(info->time));
+            char text[32];
+            std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", &when);
+            note = text;
+        }
+        const std::string name = "Slot " + std::to_string(i + 1);
+        jf2::MenuItem item{.text = name, .value = [note] { return note; }};
+        if (info)
+            item.picture = std::move(info->picture);
+        const auto attempt = [this](const auto &action) {
+            try {
+                action();
+                return true;
+            } catch (const std::exception &error) {
+                std::cerr << "jetfighter123: " << error.what() << '\n';
+                std::string text = error.what();
+                if (!text.empty())
+                    text[0] = char(std::toupper(text[0]));
+                menu.message = text.substr(0, 70);
+                return false;
+            }
+        };
+        if (saving)
+            item.select = [this, i, name, attempt, used = info.has_value()] {
+                const std::string question = name + " is in use. Select again to replace it.";
+                if (used && menu.answered != question) {
+                    menu.message = question;
+                    return;
+                }
+                if (attempt([&] { write_state(slot(i), picture); })) {
+                    menu.pop();
+                    open_slots(true, i);
+                    menu.message = name + " saved";
+                }
+            };
+        else if (info)
+            item.select = [this, i, attempt] {
+                if (attempt([&] { load(slot(i)); }))
+                    menu.close();
+            };
+        page.items.push_back(std::move(item));
+    }
+    page.at = at;
+    menu.push(std::move(page));
+}
+
+bool Session::pause() {
+    if (!host->poll(machine, menu) || quit)
+        return false;
+    host->request(); // no second menu
+    handle_headset();
+    if (!paused()) {
+        host->show_menu(nullptr);
+        host->release(machine);
+        machine.take_audio();
+        origin = Clock::now() - std::chrono::microseconds(machine.now_us());
+        return true;
+    }
+    menu.help = host->menu_help();
+    host->show_menu(menu.draw());
+#ifndef __EMSCRIPTEN__
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+#endif
+    return true;
 }
 
 void Session::pace(std::chrono::duration<double, std::micro> busy, unsigned steps) {
@@ -880,7 +1275,7 @@ int Session::finish() {
     if (!options.wav.empty())
         write_wav(options.wav, recording);
     if (options.headless) {
-        const double wall = std::chrono::duration<double>(Clock::now() - origin).count();
+        const double wall = std::chrono::duration<double>(Clock::now() - began).count();
         std::cerr << "ran " << double(machine.now_us()) / 1e6 << " s in " << wall << " s, mode "
                   << std::hex << machine.video_mode() << std::dec << ", " << machine.describe_cpu()
                   << '\n';
@@ -898,15 +1293,27 @@ void browser_turn(void *user) {
     try {
         const auto begin = Session::Clock::now();
         const auto worked = [&] { return Session::Clock::now() - begin; };
+        if (session->paused()) {
+            if (session->pause())
+                return;
+            session->finish();
+            emscripten_cancel_main_loop();
+            delete session;
+            game_ended(0);
+            return;
+        }
         // The machine shows 70 pictures a second, and one that is too slow for that
         // must leave time to the page.
         unsigned steps = 0;
         bool running = true;
-        while (running && session->behind() && worked() < std::chrono::milliseconds(30)) {
+        while (running && !session->paused() && session->behind() &&
+               worked() < std::chrono::milliseconds(30)) {
             running = session->step();
             ++steps;
         }
         if (running) {
+            if (session->paused())
+                return;
             if (steps || session->moves_smoothly())
                 session->present();
             if (steps)
@@ -945,9 +1352,18 @@ int run(Options options) {
     Session session(std::move(options));
     for (;;) {
         [[maybe_unused]] const auto begin = Session::Clock::now();
+#ifdef JF2_SDL
+        if (session.paused()) {
+            if (!session.pause())
+                break;
+            continue;
+        }
+#endif
         if (!session.step())
             break;
 #ifdef JF2_SDL
+        if (session.paused())
+            continue;
         session.present();
         session.pace(Session::Clock::now() - begin, 1);
 #endif
@@ -964,6 +1380,8 @@ int main(int argc, char **argv) {
             std::cout << usage;
             return 0;
         }
+    if (argc == 2 && std::string_view(argv[1]) == jf2::openvr_wear_option)
+        return jf2::report_headset_wear();
     try {
         return run(parse(argc, argv));
     } catch (const UsageError &error) {

@@ -280,7 +280,7 @@ void Machine::start(std::string_view program, std::string_view tail) {
     reset_arena();
     handles_.resize(5);
     for (auto &entry : handles_)
-        entry = {-1, true, true, 0, 2, "CON"};
+        entry = {-1, true, true, 0, 2, "CON", ""};
     execute(program, tail, 0);
 }
 
@@ -364,7 +364,16 @@ unsigned Machine::new_handle(int fd, std::string name, unsigned access) {
     }
     if (number >= handles_.size())
         handles_.resize(number + 1);
-    handles_[number] = {fd, false, true, psp_, access, std::move(name)};
+    // The current directory may change, and so may the CD in a drive.
+    name = drive_.resolve(name);
+    const unsigned drive = drive_.has_directories() ? drive_.drive_of(name) : 2;
+    handles_[number] = {fd,
+                        false,
+                        true,
+                        psp_,
+                        access,
+                        std::move(name),
+                        drive_.is_cd(drive) ? drive_.label(drive) : ""};
     return unsigned(number);
 }
 

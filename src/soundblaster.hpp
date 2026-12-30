@@ -29,11 +29,20 @@ class SoundBlaster {
     // Interleaved stereo generated since the previous call.
     std::vector<std::int16_t> take_audio();
 
+    template <class Io> void state(Io &io) {
+        io(channels_, high_byte_, mixer_, mixer_index_, reset_, test_, command_, answers_, rate_,
+           size_, block_, left_, playing_, paused_, repeat_, wide_, stereo_, signed_, interrupt_,
+           wide_interrupt_, tick_fraction_, phase_, previous_, current_, audio_);
+    }
+
   private:
     struct Channel {
         std::uint16_t base_address = 0, base_count = 0, address = 0, count = 0;
         std::uint8_t page = 0, mode = 0;
         bool masked = true;
+        template <class Io> void state(Io &io) {
+            io(base_address, base_count, address, count, page, mode, masked);
+        }
     };
     void reset();
     void command();

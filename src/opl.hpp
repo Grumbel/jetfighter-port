@@ -9,6 +9,7 @@
 struct _opl3_chip;
 
 namespace jf2 {
+class StateIo;
 
 // AdLib at 388h: status timers for detection, synthesis by Nuked OPL3.
 class Opl {
@@ -21,6 +22,8 @@ class Opl {
     void out(std::uint16_t port, std::uint8_t value, std::uint64_t now_us);
     // Interleaved stereo generated from the previous call up to now.
     std::vector<std::int16_t> take_audio(std::uint64_t now_us);
+
+    void state(StateIo &io);
 
   private:
     void render(std::uint64_t now_us);

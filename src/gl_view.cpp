@@ -69,6 +69,23 @@ void main() {
     COLOR = color;
 }
 )";
+const char *overlay_vertex_source = R"(
+IN vec2 a_position;
+uniform mat4 u_place;
+uniform vec2 u_extent;
+OUT vec2 v_place;
+void main() {
+    v_place = vec2(a_position.x, -a_position.y) * u_extent * 0.5 + 0.5;
+    gl_Position = u_place * vec4(a_position, 0.0, 1.0);
+}
+)";
+const char *overlay_fragment_source = R"(
+IN vec2 v_place;
+uniform sampler2D u_picture;
+void main() {
+    COLOR = SAMPLE(u_picture, v_place);
+}
+)";
 } // namespace
 
 struct GlView::Gl : GlFunctions {
@@ -134,7 +151,9 @@ GlView::~GlView() {
         gl_->DeleteVertexArrays(1, &array_);
     gl_->DeleteProgram(program_);
     gl_->DeleteProgram(picture_program_);
+    gl_->DeleteProgram(overlay_program_);
     gl_->DeleteTextures(1, &texture_);
+    gl_->DeleteTextures(1, &overlay_);
     delete gl_;
 }
 
@@ -310,6 +329,10 @@ void GlView::draw_picture(int x, int y, int width, int height,
     gl_->BindTexture(GL_TEXTURE_2D, texture_);
     gl_->TexImage2D(GL_TEXTURE_2D, 0, int(GL_RGBA), columns, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                     texels_.data());
+    draw_corners();
+}
+
+void GlView::draw_corners() {
     if (array_)
         gl_->BindVertexArray(array_);
     static constexpr float corners[] = {-1, -1, 1, -1, -1, 1, 1, 1};
@@ -320,6 +343,51 @@ void GlView::draw_picture(int x, int y, int width, int height,
     for (unsigned i = 1; i < 4; ++i)
         gl_->DisableVertexAttribArray(i);
     gl_->DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+void GlView::upload_overlay(std::span<const std::uint32_t> pixels, int columns, int rows) {
+    const std::size_t count = std::size_t(columns) * std::size_t(rows);
+    if (pixels.size() < count)
+        throw std::invalid_argument("the picture is too small");
+    texels_.resize(count * 4);
+    for (std::size_t i = 0; i < count; ++i)
+        for (unsigned k = 0; k < 4; ++k) // red, green, blue, alpha
+            texels_[4 * i + k] = std::uint8_t(pixels[i] >> (k < 3 ? 16 - 8 * k : 24));
+    if (!overlay_program_) {
+        constexpr const char *attributes[] = {"a_position"};
+        overlay_program_ = link(overlay_vertex_source, overlay_fragment_source, attributes);
+        u_overlay_place_ = gl_->GetUniformLocation(overlay_program_, "u_place");
+        u_overlay_extent_ = gl_->GetUniformLocation(overlay_program_, "u_extent");
+        gl_->GenTextures(1, &overlay_);
+    }
+    gl_->ActiveTexture(GL_TEXTURE0);
+    gl_->BindTexture(GL_TEXTURE_2D, overlay_);
+    for (const unsigned filter : {GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER})
+        gl_->TexParameteri(GL_TEXTURE_2D, filter, int(GL_LINEAR));
+    for (const unsigned wrap : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T})
+        gl_->TexParameteri(GL_TEXTURE_2D, wrap, int(GL_CLAMP_TO_EDGE));
+    gl_->TexImage2D(GL_TEXTURE_2D, 0, int(GL_RGBA), columns, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                    texels_.data());
+}
+
+void GlView::draw_overlay(int x, int y, int width, int height, float across, float down,
+                          const Mat4 &place) {
+    if (!overlay_program_)
+        return;
+    gl_->Viewport(x, y, width, height);
+    gl_->Enable(GL_SCISSOR_TEST);
+    gl_->Scissor(x, y, width, height);
+    gl_->Disable(GL_DEPTH_TEST);
+    gl_->Enable(GL_BLEND);
+    gl_->BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    gl_->UseProgram(overlay_program_);
+    gl_->UniformMatrix4fv(u_overlay_place_, 1, 0, place.data());
+    const float extent[] = {across, down};
+    gl_->Uniform2fv(u_overlay_extent_, 1, extent);
+    gl_->ActiveTexture(GL_TEXTURE0);
+    gl_->BindTexture(GL_TEXTURE_2D, overlay_);
+    draw_corners();
+    gl_->Disable(GL_BLEND);
 }
 
 std::vector<std::uint32_t> GlView::read_pixels(int width, int height) {

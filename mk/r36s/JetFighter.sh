@@ -26,6 +26,7 @@ cd "$GAMEDIR" || exit 1
 # one to play, and without any it shows where to put one.
 mkdir -p "$GAMEDIR/conf"
 export XDG_STATE_HOME="$GAMEDIR/conf"
+export XDG_CONFIG_HOME="$GAMEDIR/conf"
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-kmsdrm}"
 export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"

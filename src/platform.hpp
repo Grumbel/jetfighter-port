@@ -36,5 +36,7 @@ int open_file(const std::filesystem::path &path, Open how);
 
 // Where the games' own writes go, or an empty path if the environment does not tell.
 std::filesystem::path state_directory();
+// The same for the settings of the port.
+std::filesystem::path config_directory();
 
 } // namespace jf2::platform

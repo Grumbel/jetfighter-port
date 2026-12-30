@@ -3,6 +3,7 @@
 
 #include "drive.hpp"
 #include "platform.hpp"
+#include "state_io.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -47,6 +48,13 @@ DirEntry describe(const fs::path &path) {
     entry.time = (when.tm_hour << 11) | (when.tm_min << 5) | (when.tm_sec / 2);
     entry.date = (std::max(0, when.tm_year - 80) << 9) | ((when.tm_mon + 1) << 5) | when.tm_mday;
     return entry;
+}
+
+// Whether a program can know a file by this name. The state directory also has some
+// that are the port's own.
+bool is_dos_name(std::string_view name) {
+    const auto dot = std::min(name.rfind('.'), name.size());
+    return dot <= 8 && name.size() - dot <= 4;
 }
 
 } // namespace
@@ -328,7 +336,8 @@ std::vector<DirEntry> Drive::list(std::string_view dos_pattern) const {
                 continue;
             for (const auto &item : fs::directory_iterator(place)) {
                 const auto name = upper(item.path().filename().string());
-                if (!wildcard_match(files, name) || removed_.contains(directory + '\\' + name))
+                if (!wildcard_match(files, name) || removed_.contains(directory + '\\' + name) ||
+                    (&place == &places[0] && !state_.empty() && rest && !is_dos_name(name)))
                     continue;
                 auto entry = describe(item.path());
                 if (item.is_directory())
@@ -352,6 +361,24 @@ std::vector<DirEntry> Drive::list(std::string_view dos_pattern) const {
     for (auto &[name, entry] : found)
         result.push_back(std::move(entry));
     return result;
+}
+
+void Drive::state(StateIo &io) {
+    std::vector<std::string> labels; // of the CDs, in the order of their drives
+    for (const Cd &cd : cds_)
+        labels.push_back(cd.label);
+    io(current_, directories_, removed_, labels);
+    if (!io.loading())
+        return;
+    if (labels.size() != cds_.size() || directories_.size() != (tree_ ? 1 + cds_.size() : 0))
+        throw std::runtime_error("the savestate is from a game with other CDs");
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        const auto cd = std::find_if(cds_.begin() + std::ptrdiff_t(i), cds_.end(),
+                                     [&](const Cd &c) { return c.label == labels[i]; });
+        if (cd == cds_.end())
+            throw std::runtime_error("the savestate is from a game with other CDs");
+        std::iter_swap(cds_.begin() + std::ptrdiff_t(i), cd);
+    }
 }
 
 int Drive::open(std::string_view dos_path, unsigned access) {

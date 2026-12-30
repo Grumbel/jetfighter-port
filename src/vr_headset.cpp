@@ -2,15 +2,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "vr_headset.hpp"
+#include "headset_wear.hpp"
+#include "platform.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #ifdef JF2_OPENXR
@@ -187,8 +191,7 @@ struct VrHeadset::Impl {
     std::optional<SimulatedHead> simulated;
     std::string description;
     Seat seat;
-    // Also used by the thread that reads the keyboard.
-    std::atomic<bool> recenter = false;
+    bool recenter = false, follows_wearer = false;
     int samples = 0;
 
     struct Eye {
@@ -260,7 +263,17 @@ struct VrHeadset::Impl {
     XrSession session = XR_NULL_HANDLE;
     XrSpace space = XR_NULL_HANDLE;
     XrEnvironmentBlendMode blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    std::atomic<bool> running = false, exit_requested = false;
+    bool running = false, exit_requested = false;
+    XrSessionState session_state = XR_SESSION_STATE_UNKNOWN;
+    std::optional<HeadsetWear> wear;   // of SteamVR
+    std::optional<bool> user_presence; // of others that tell
+
+    bool worn() {
+        if (const auto known = wear->worn())
+            return *known;
+        return user_presence.value_or(session_state == XR_SESSION_STATE_VISIBLE ||
+                                      session_state == XR_SESSION_STATE_FOCUSED);
+    }
     XrTime display_time = 0;
     std::array<XrView, 2> views{};
 
@@ -318,6 +331,9 @@ struct VrHeadset::Impl {
                                          "window uses; try SDL_VIDEODRIVER=x11");
         }
 #endif
+        const bool knows_presence = has(XR_EXT_USER_PRESENCE_EXTENSION_NAME);
+        if (knows_presence)
+            enabled.push_back(XR_EXT_USER_PRESENCE_EXTENSION_NAME);
         XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
         std::snprintf(create.applicationInfo.applicationName, XR_MAX_APPLICATION_NAME_SIZE,
                       "JetFighter");
@@ -325,7 +341,10 @@ struct VrHeadset::Impl {
         create.applicationInfo.apiVersion = XR_API_VERSION_1_0;
         create.enabledExtensionCount = std::uint32_t(enabled.size());
         create.enabledExtensionNames = enabled.data();
-        check(xrCreateInstance(&create, &instance), "cannot start the runtime");
+        const XrResult created = xrCreateInstance(&create, &instance);
+        if (created == XR_ERROR_RUNTIME_FAILURE || created == XR_ERROR_RUNTIME_UNAVAILABLE)
+            throw std::runtime_error("the OpenXR runtime is not running");
+        check(created, "cannot start the runtime");
         XrInstanceProperties runtime{XR_TYPE_INSTANCE_PROPERTIES};
         xrGetInstanceProperties(instance, &runtime);
 
@@ -337,8 +356,13 @@ struct VrHeadset::Impl {
             throw std::runtime_error(std::string("no headset is connected to ") +
                                      runtime.runtimeName);
         check(found, "headset");
+        XrSystemUserPresencePropertiesEXT presence{XR_TYPE_SYSTEM_USER_PRESENCE_PROPERTIES_EXT};
         XrSystemProperties properties{XR_TYPE_SYSTEM_PROPERTIES};
+        if (knows_presence)
+            properties.next = &presence;
         xrGetSystemProperties(instance, system, &properties);
+        if (knows_presence && presence.supportsUserPresence)
+            user_presence = true; // until it tells otherwise
 
         // Has to be asked before there may be a session.
         PFN_xrGetOpenGLGraphicsRequirementsKHR requirements = nullptr;
@@ -403,16 +427,32 @@ struct VrHeadset::Impl {
         description = std::string(runtime.runtimeName) + ", " + properties.systemName + ", " +
                       std::to_string(eyes[0].width) + "x" + std::to_string(eyes[0].height) +
                       " per eye, " + platform;
+        wear.emplace(runtime.runtimeName);
     }
 
     void poll() {
         XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
-        for (; xrPollEvent(instance, &event) == XR_SUCCESS; event = {XR_TYPE_EVENT_DATA_BUFFER}) {
+        for (;; event = {XR_TYPE_EVENT_DATA_BUFFER}) {
+            const XrResult result = xrPollEvent(instance, &event);
+            exit_requested |= XR_FAILED(result); // it has crashed or was ended
+            if (result != XR_SUCCESS)
+                break;
             if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
                 exit_requested = true;
+            // The player has recentered with the means of the runtime.
+            if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING &&
+                reinterpret_cast<const XrEventDataReferenceSpaceChangePending &>(event)
+                        .referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) {
+                seat = {};
+                recenter = false;
+            }
+            if (event.type == XR_TYPE_EVENT_DATA_USER_PRESENCE_CHANGED_EXT)
+                user_presence = reinterpret_cast<const XrEventDataUserPresenceChangedEXT &>(event)
+                                    .isUserPresent;
             if (event.type != XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED)
                 continue;
-            switch (reinterpret_cast<const XrEventDataSessionStateChanged &>(event).state) {
+            session_state = reinterpret_cast<const XrEventDataSessionStateChanged &>(event).state;
+            switch (session_state) {
             case XR_SESSION_STATE_READY: {
                 XrSessionBeginInfo start{XR_TYPE_SESSION_BEGIN_INFO};
                 start.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -443,8 +483,10 @@ struct VrHeadset::Impl {
         XrFrameState state{XR_TYPE_FRAME_STATE};
         XrFrameBeginInfo start{XR_TYPE_FRAME_BEGIN_INFO};
         if (XR_FAILED(xrWaitFrame(session, &wait, &state)) ||
-            XR_FAILED(xrBeginFrame(session, &start)))
+            XR_FAILED(xrBeginFrame(session, &start))) {
+            running = false; // no longer paced; poll() tells whether this is the end
             return false;
+        }
         display_time = state.predictedDisplayTime;
         XrViewLocateInfo where{XR_TYPE_VIEW_LOCATE_INFO};
         where.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -453,7 +495,7 @@ struct VrHeadset::Impl {
         XrViewState known{XR_TYPE_VIEW_STATE};
         views = {{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};
         std::uint32_t count = 0;
-        if (!state.shouldRender ||
+        if (!state.shouldRender || (follows_wearer && !worn()) ||
             XR_FAILED(xrLocateViews(session, &where, &known, 2, &count, views.data())) ||
             count != 2 || !(known.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) {
             finish(false);
@@ -467,7 +509,7 @@ struct VrHeadset::Impl {
         if (!placed)
             for (Vec3 &p : places)
                 p = p - middle + seat.origin;
-        if (recenter.exchange(false)) {
+        if (std::exchange(recenter, false)) {
             seat.look_ahead(turned[0]);
             if (placed)
                 seat.origin = middle;
@@ -536,8 +578,39 @@ bool VrHeadset::supported() {
 }
 
 void VrHeadset::prepare_video() {
+#ifndef _WIN32
     // SteamVR takes GLX contexts only. SDL_VIDEODRIVER still has its say.
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+#endif
+}
+
+bool VrHeadset::configured() {
+#if !defined(JF2_OPENXR)
+    return false;
+#elif defined(_WIN32)
+    return true;
+#else
+    if (std::getenv("XR_RUNTIME_JSON"))
+        return true;
+    // Where the loader looks, see the specification of OpenXR's loader.
+    std::vector<std::filesystem::path> places{platform::config_directory().parent_path(),
+                                              "/etc/xdg", "/etc", "/usr/local/etc"};
+    if (const char *const system = std::getenv("XDG_CONFIG_DIRS")) {
+        const std::string list = system;
+        for (std::size_t from = 0, to; from < list.size(); from = to + 1) {
+            to = std::min(list.find(':', from), list.size());
+            places.emplace_back(list.substr(from, to - from));
+        }
+    }
+    std::error_code ignored;
+    return std::ranges::any_of(places, [&](const std::filesystem::path &place) {
+        for (const char *const name :
+             {"active_runtime.json", "active_runtime.x86_64.json", "active_runtime.aarch64.json"})
+            if (std::filesystem::exists(place / "openxr/1" / name, ignored))
+                return true;
+        return false;
+    });
+#endif
 }
 
 VrHeadset::VrHeadset(GlLoader loader, const std::optional<SimulatedHead> &simulated)
@@ -661,6 +734,8 @@ bool VrHeadset::exit_requested() const {
     return false;
 #endif
 }
+
+void VrHeadset::follow_wearer(bool follow) { impl_->follows_wearer = follow; }
 
 void VrHeadset::recenter() { impl_->recenter = true; }
 

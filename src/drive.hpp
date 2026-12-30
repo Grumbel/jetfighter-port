@@ -14,6 +14,8 @@
 
 namespace jf2 {
 
+class StateIo;
+
 struct DosError : std::runtime_error {
     DosError(unsigned dos_code, const std::string &what)
         : std::runtime_error(what), code(dos_code) {}
@@ -25,6 +27,7 @@ struct DirEntry {
     std::uint8_t attributes = 0x20;
     std::uint32_t size = 0;
     std::uint16_t time = 0, date = 0;
+    template <class Io> void state(Io &io) { io(name, attributes, size, time, date); }
 };
 
 // The guest's drives. The game directory is only ever read; files opened for
@@ -76,6 +79,9 @@ class Drive {
     std::vector<DirEntry> list(std::string_view pattern) const;
     void remove(std::string_view dos_path);
     void rename(std::string_view from, std::string_view to);
+
+    // What the program knows of the drives, but not their files.
+    void state(StateIo &io);
 
     // Host file descriptors, owned by the caller.
     int open(std::string_view dos_path, unsigned access);

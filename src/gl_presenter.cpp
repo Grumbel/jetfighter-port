@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace jf2 {
 namespace {
@@ -42,6 +43,7 @@ constexpr double tan_side = 128.0 / 168;
 double row_tangent(const Scene &scene) { return 128.0 / 252 / (scene.rows / 2.0); }
 constexpr double panel_distance = 0.7, tub_behind = 0.6;
 constexpr double screen_distance = 2, screen_width = 2.2;
+constexpr double menu_distance = 1.5, menu_width = 1.6;
 
 // Takes a picture's corners to a rectangle with this middle; right and up
 // lead from there to its edges.
@@ -79,11 +81,12 @@ struct Frame {
     int columns = 0, rows = 0;
     Palette palette{};
     std::shared_ptr<const Scene> scene;
+    unsigned generation = 0; // see GlPresenter::forget()
 
     Frame() = default;
-    Frame(Machine &machine, std::shared_ptr<const Scene> of)
-        : time(double(machine.now_us()) / 1e6), image(machine.pixels()), columns(machine.width()),
-          rows(machine.height()), scene(std::move(of)) {
+    Frame(Machine &machine, std::vector<std::uint32_t> of_machine, std::shared_ptr<const Scene> of)
+        : time(double(machine.now_us()) / 1e6), image(std::move(of_machine)),
+          columns(machine.width()), rows(machine.height()), scene(std::move(of)) {
         if (!scene)
             return;
         if (scene->third) {
@@ -120,17 +123,31 @@ struct GlPresenter::Impl {
     std::map<std::uint32_t, std::shared_ptr<const Overlay>> live_overlays;
     GlLoader loader;
     std::unique_ptr<VrHeadset> headset;
+    std::atomic<bool> in_headset = false;                   // what was shown last
+    std::shared_ptr<const MenuPicture> menu, uploaded_menu; // of the thread
+    bool with_menu = true;
     std::atomic<bool> in_flight = false; // what was shown last
 
     // ---- the presentation thread, see show() ----
     std::thread thread;
     std::mutex mutex; // of what follows
-    std::condition_variable changed;
+    std::condition_variable changed, answered;
     std::shared_ptr<const Frame> newest;
+    unsigned generation = 0;
+    std::shared_ptr<const MenuPicture> newest_menu;
+    bool redraw = false;
+    HeadsetMode wanted = HeadsetMode::off;
+    std::optional<HeadsetNews> news;
+    bool recenter = false;
+    enum class Snapshot { none, wanted, ready } snapshot = Snapshot::none;
+    std::vector<std::uint32_t> snapshot_pixels;
+    int snapshot_width = 0, snapshot_height = 0;
     bool stop = false;
     int width = 0, height = 0;      // SDL wants to be asked for them by the main thread
     double refresh = usual_refresh; // of the display, per second
     std::exception_ptr failure;
+
+    HeadsetMode mode = HeadsetMode::off; // of the thread
 
     // ---- the way between the scenes of JetFighter III, also of that thread ----
     std::shared_ptr<const Frame> frame;
@@ -233,6 +250,15 @@ struct GlPresenter::Impl {
         std::array<EyeView, 2> eyes;
         if (!headset->begin(eyes))
             return false;
+        const auto finish_eye = [&](int i, const EyeView &eye, const Mat4 &seat) {
+            if (upload_menu()) {
+                const double half = menu_width / 2;
+                view->draw_overlay(0, 0, eye.width, eye.height, 1, 1,
+                                   multiply(seat, rectangle({0, 0, menu_distance}, {-half, 0, 0},
+                                                            {0, half * 3 / 4, 0})));
+            }
+            headset->end_eye(i);
+        };
         const Scene *scene = frame.scene.get();
         const auto &image = frame.image;
         const int columns = frame.columns, rows = frame.rows;
@@ -273,7 +299,7 @@ struct GlPresenter::Impl {
                 picture(image, {}, columns, rows, seat,
                         rectangle({0, 0, screen_distance}, {-half, 0, 0},
                                   {0, half / (options.square_pixels ? 1.6 : 4.0 / 3), 0}));
-                headset->end_eye(i);
+                finish_eye(i, eye, seat);
                 continue;
             }
             const auto to_world = [&](const Vec3 &v) {
@@ -299,7 +325,7 @@ struct GlPresenter::Impl {
                 picture(image, display, columns, rows, infinity, quad);
                 textured->draw_overlay(0, 0, eye.width, eye.height, scene->third->overlay, false,
                                        true, hud_place);
-                headset->end_eye(i);
+                finish_eye(i, eye, seat);
                 continue;
             }
             // The middle of the view is that of its rows, not of the picture.
@@ -316,7 +342,7 @@ struct GlPresenter::Impl {
             if (scene->in_seat)
                 tub(*scene, image, panel, columns, rows, seat, picture);
             picture(image, panel, columns, rows, seat, screen(panel_distance));
-            headset->end_eye(i);
+            finish_eye(i, eye, seat);
         }
         headset->end();
         headset->mirror(width, height);
@@ -363,6 +389,10 @@ struct GlPresenter::Impl {
 
     void take(std::shared_ptr<const Frame> latest) {
         frame = std::move(latest);
+        if (!scenes.empty() && scenes.back()->generation != frame->generation) {
+            scenes.clear();
+            timeline.clear();
+        }
         if (!frame->scene || !frame->scene->third) {
             scenes.clear();
             timeline.clear();
@@ -387,6 +417,86 @@ struct GlPresenter::Impl {
         draw(*scenes[choice.to], w, h, scenes[choice.from]->scene.get(), choice.part);
     }
 
+    // False if there is no menu to draw.
+    bool upload_menu() {
+        if (!menu || !with_menu)
+            return false;
+        if (uploaded_menu != menu)
+            view->upload_overlay(menu->pixels, MenuPicture::width, MenuPicture::height);
+        uploaded_menu = menu;
+        return true;
+    }
+
+    // The menu in the middle of a window or one half of it. Its edges fill the rest.
+    static Rectangle menu_place(int width, int height) {
+        Rectangle r;
+        r.width = std::min(width, height * MenuPicture::width / MenuPicture::height);
+        r.height = std::min(height, width * MenuPicture::height / MenuPicture::width);
+        r.x = (width - r.width) / 2;
+        r.y = (height - r.height) / 2;
+        return r;
+    }
+
+    static std::string sentence(std::string text) {
+        if (!text.empty() && text[0] >= 'a' && text[0] <= 'z')
+            text[0] = char(text[0] - 'a' + 'A');
+        return text;
+    }
+
+    // Starts or ends the headset. The lock is open while that takes its time.
+    void change_headset(std::unique_lock<std::mutex> &lock) {
+        const HeadsetMode target = wanted;
+        lock.unlock();
+        HeadsetNews result{target, false, "VR headset off"};
+        try {
+            if (target == HeadsetMode::off)
+                headset.reset();
+            else {
+                if (options.gles)
+                    throw std::runtime_error("a headset needs desktop OpenGL");
+                if (!headset)
+                    headset = std::make_unique<VrHeadset>(loader, options.simulated_head);
+                headset->follow_wearer(target == HeadsetMode::automatic);
+                result.text = headset->description();
+            }
+        } catch (const std::exception &error) {
+            headset.reset();
+            result = {HeadsetMode::off, true, sentence(error.what())};
+        }
+        SDL_Log("Headset: %s", result.text.c_str());
+        in_headset = false;
+        lock.lock();
+        mode = result.mode;
+        if (wanted == target)
+            wanted = mode;
+        news = std::move(result);
+    }
+
+    // After a picture: whether the runtime wants the headset back.
+    void check_headset() {
+        if (!headset || !headset->exit_requested())
+            return;
+        SDL_Log("Headset: ended by the runtime");
+        headset.reset();
+        in_headset = false;
+        const std::lock_guard lock(mutex);
+        mode = wanted = HeadsetMode::off;
+        news = HeadsetNews{mode, false, "The headset's runtime has ended it"};
+    }
+
+    void answer_snapshot(int w, int h) {
+        with_menu = false;
+        draw_now(w, h);
+        with_menu = true;
+        auto pixels = view->read_pixels(w, h);
+        const std::lock_guard lock(mutex);
+        snapshot_pixels = std::move(pixels);
+        snapshot_width = w;
+        snapshot_height = h;
+        snapshot = Snapshot::ready;
+        answered.notify_all();
+    }
+
     // Draws as often as the headset or else the display wants while something moves
     // between two scenes, otherwise once per new frame. If GL falls behind, it picks
     // up the latest one without blocking the machine.
@@ -400,25 +510,42 @@ struct GlPresenter::Impl {
             for (;;) {
                 const bool paced = headset && headset->paced();
                 int w = 0, h = 0;
+                bool asked = false;
                 {
                     std::unique_lock lock(mutex);
+                    const auto due = [&] {
+                        return stop || newest != frame || redraw || wanted != mode ||
+                               snapshot == Snapshot::wanted;
+                    };
                     if (!paced && moves)
                         changed.wait_until(lock, next, [&] { return stop; });
+                    else if (!paced && headset) // to notice when it wants to start
+                        changed.wait_for(lock, std::chrono::milliseconds(50), due);
                     else if (!paced)
-                        changed.wait(lock, [&] { return stop || newest != frame; });
+                        changed.wait(lock, due);
+                    if (!stop && wanted != mode)
+                        change_headset(lock);
                     if (stop)
                         break;
                     if (frame != newest)
                         take(newest);
+                    menu = newest_menu;
+                    redraw = false;
+                    asked = snapshot == Snapshot::wanted;
+                    if (std::exchange(recenter, false) && headset)
+                        headset->recenter();
                     w = width;
                     h = height;
                     next = third::next_picture(next, Clock::now(),
                                                std::chrono::duration_cast<Clock::duration>(
                                                    std::chrono::duration<double>(1 / refresh)));
                 }
+                if (asked)
+                    answer_snapshot(w, h);
                 const auto start = Clock::now();
                 draw_now(w, h);
                 SDL_GL_SwapWindow(window);
+                check_headset();
                 if (paced) {
                     ++pictures;
                     worn += Clock::now() - start;
@@ -430,7 +557,9 @@ struct GlPresenter::Impl {
         } catch (...) {
             const std::lock_guard lock(mutex);
             failure = std::current_exception();
+            answered.notify_all();
         }
+        headset.reset(); // needs the context
         SDL_GL_MakeCurrent(window, nullptr);
     }
 
@@ -465,7 +594,8 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
         return;
     in_flight = scene != nullptr;
     const third::Moment moment = scene ? moment_of(from, *scene, part) : third::Moment{};
-    if (headset && draw_headset(frame, moment, width, height))
+    in_headset = headset && draw_headset(frame, moment, width, height);
+    if (in_headset)
         return;
     view->clear(0, 0, width, height, {0, 0, 0});
     const auto &image = frame.image;
@@ -507,6 +637,11 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
         view->draw_picture(r.x, r.y, r.width, r.height, image, hole, frame.columns, frame.rows);
         if (scene && scene->third)
             textured->draw_overlay(r.x, r.y, r.width, r.height, scene->third->overlay, false, true);
+        if (upload_menu()) {
+            const Rectangle place = menu_place(full, height);
+            view->draw_overlay(left, 0, full, height, float(full) / float(place.width),
+                               float(height) / float(place.height));
+        }
     }
 }
 
@@ -544,46 +679,120 @@ GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_un
     s.loader = loader;
     s.view = std::make_unique<GlView>(loader, options.gles);
     if (options.vr) {
-        s.headset = std::make_unique<VrHeadset>(loader, options.simulated_head);
-        SDL_Log("Headset: %s", s.headset->description().c_str());
+        s.headset =
+            std::make_unique<VrHeadset>(loader, options.simulated_head.value_or(SimulatedHead{}));
     }
 }
 
 GlPresenter::~GlPresenter() = default;
 
-VrHeadset *GlPresenter::headset() const { return impl_->headset.get(); }
+void GlPresenter::forget() { ++impl_->generation; }
+
+void GlPresenter::show_menu(std::shared_ptr<const MenuPicture> menu) {
+    Impl &s = *impl_;
+    int width = 0, height = 0;
+    s.size(width, height);
+    {
+        const std::lock_guard lock(s.mutex);
+        if (s.failure)
+            std::rethrow_exception(s.failure);
+        if (s.newest_menu == menu && s.width == width && s.height == height)
+            return;
+        s.newest_menu = std::move(menu);
+        s.width = width;
+        s.height = height;
+        s.redraw = true;
+    }
+#ifdef __EMSCRIPTEN__
+    s.menu = s.newest_menu;
+    if (s.frame) {
+        s.draw_now(width, height);
+        SDL_GL_SwapWindow(s.window);
+    }
+#endif
+    s.changed.notify_all();
+}
+
+std::vector<std::uint32_t> GlPresenter::snapshot(int &width, int &height) {
+    Impl &s = *impl_;
+#ifdef __EMSCRIPTEN__
+    if (!s.frame)
+        return {};
+    s.answer_snapshot(s.width, s.height);
+#endif
+    std::unique_lock lock(s.mutex);
+    if (s.snapshot != Impl::Snapshot::ready) {
+        if (!s.thread.joinable())
+            return {};
+        s.snapshot = Impl::Snapshot::wanted;
+        s.changed.notify_all();
+        s.answered.wait_for(lock, std::chrono::seconds(1),
+                            [&] { return s.snapshot == Impl::Snapshot::ready || s.failure; });
+    }
+    const bool ready = s.snapshot == Impl::Snapshot::ready;
+    s.snapshot = Impl::Snapshot::none;
+    if (!ready)
+        return {};
+    width = s.snapshot_width;
+    height = s.snapshot_height;
+    return std::move(s.snapshot_pixels);
+}
+
+void GlPresenter::headset(HeadsetMode mode) {
+    {
+        const std::lock_guard lock(impl_->mutex);
+        impl_->wanted = mode;
+    }
+    impl_->changed.notify_all();
+}
+
+std::optional<GlPresenter::HeadsetNews> GlPresenter::headset_news() {
+    const std::lock_guard lock(impl_->mutex);
+    return std::exchange(impl_->news, {});
+}
+
+bool GlPresenter::in_headset() const { return impl_->in_headset; }
+
+void GlPresenter::recenter() {
+    const std::lock_guard lock(impl_->mutex);
+    impl_->recenter = true;
+}
 
 SDL_Window *GlPresenter::window() const { return impl_->window; }
 
-void GlPresenter::locate(float &x, float &y) const {
+void GlPresenter::locate(float &x, float &y, bool of_menu) const {
     int width = 0, height = 0;
     SDL_GetWindowSize(impl_->window, &width, &height);
-    const Rectangle r = impl_->picture(width, height);
+    const Rectangle r = of_menu ? Impl::menu_place(width, height) : impl_->picture(width, height);
     x = (x - float(r.x)) / float(std::max(r.width, 1));
     y = (y - float(height - r.y - r.height)) / float(std::max(r.height, 1));
 }
 
-void GlPresenter::draw(Machine &machine, const Scene *scene) {
+void GlPresenter::draw(Machine &machine, std::vector<std::uint32_t> image, const Scene *scene) {
     // Another presenter may have been here, or have left no context at all.
     if (!SDL_GL_MakeCurrent(impl_->window, impl_->context))
         fail("OpenGL context");
     int width = 0, height = 0;
     impl_->size(width, height);
     // The scene stays the caller's.
-    impl_->draw({machine, std::shared_ptr<const Scene>(std::shared_ptr<void>{}, scene)}, width,
-                height);
+    impl_->draw(
+        {machine, std::move(image), std::shared_ptr<const Scene>(std::shared_ptr<void>{}, scene)},
+        width, height);
 }
 
-void GlPresenter::show(Machine &machine, const Scene *scene, Clock::time_point due) {
+void GlPresenter::show(Machine &machine, std::vector<std::uint32_t> image, const Scene *scene,
+                       Clock::time_point due) {
     Impl &s = *impl_;
     // The game soon draws over its scene, so the thread gets a copy.
     std::shared_ptr<const Scene> copy;
-    if (scene && s.newest && s.newest->scene && s.newest->scene->number == scene->number)
+    if (scene && s.newest && s.newest->scene && s.newest->scene->number == scene->number &&
+        s.newest->generation == s.generation)
         copy = s.newest->scene;
     else if (scene)
         copy = std::make_shared<Scene>(*scene);
-    auto frame = std::make_shared<Frame>(machine, std::move(copy));
+    auto frame = std::make_shared<Frame>(machine, std::move(image), std::move(copy));
     frame->due = due;
+    frame->generation = s.generation;
     const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(s.window));
     {
         const std::lock_guard lock(s.mutex);
@@ -606,8 +815,6 @@ void GlPresenter::show(Machine &machine, const Scene *scene, Clock::time_point d
         s.thread = std::thread([&s] { s.run(); });
     }
 }
-
-void GlPresenter::swap() { SDL_GL_SwapWindow(impl_->window); }
 
 std::vector<std::uint32_t> GlPresenter::pixels(int &width, int &height) {
     impl_->size(width, height);

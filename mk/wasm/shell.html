@@ -317,6 +317,7 @@
     var Module = {
       preRun: [function () {
         ENV.XDG_STATE_HOME = '/data/state';
+        ENV.XDG_CONFIG_HOME = '/data/config';
         FS.mkdirTree('/data');
         FS.mount(FS.filesystems.IDBFS, { autoPersist: true }, '/data');
         addRunDependency('saves');

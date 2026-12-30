@@ -3,7 +3,6 @@
 
 #include "sdl_host.hpp"
 #include "gamepad.hpp"
-#include "gl_presenter.hpp"
 #include "machine.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -11,6 +10,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace jf2 {
@@ -165,7 +165,6 @@ struct SdlHost::Impl {
     SDL_Renderer *renderer = nullptr;
     SDL_Texture *texture = nullptr;
     std::unique_ptr<GlPresenter> native; // in place of the two above
-    bool threaded = false;
     SDL_AudioStream *audio = nullptr;
     SDL_Joystick *joystick = nullptr;
     SDL_Gamepad *gamepad = nullptr; // set as well when it is a known gamepad
@@ -173,7 +172,13 @@ struct SdlHost::Impl {
     std::string joystick_name;
     std::set<std::uint16_t> held;
     int width = 0, height = 0;
-    bool fullscreen = false, square = false;
+    bool square = false;
+    Request request = Request::none;
+    // The button that closes the menu is not one for the game.
+    bool pad_must_rest = false, centered = true, both_sticks = false;
+    std::vector<std::uint32_t> image; // without OpenGL: what is shown, and the menu
+    SDL_Texture *menu_texture = nullptr;
+    std::shared_ptr<const MenuPicture> menu, uploaded_menu;
 
     void close_joystick() {
         SDL_CloseGamepad(gamepad);
@@ -253,10 +258,140 @@ struct SdlHost::Impl {
         SDL_PutAudioStreamData(audio, samples.data(), int(samples.size_bytes()));
     }
 
+    void toggle_fullscreen() {
+        SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+    }
+
+    // Without OpenGL.
+    void draw() {
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        checked(SDL_RenderClear(renderer));
+        checked(SDL_RenderTexture(renderer, texture, nullptr, nullptr));
+        if (menu) {
+            if (!menu_texture) {
+                menu_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                                 SDL_TEXTUREACCESS_STREAMING, MenuPicture::width,
+                                                 MenuPicture::height);
+                checked(menu_texture);
+                SDL_SetTextureBlendMode(menu_texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+            }
+            if (uploaded_menu != menu)
+                checked(SDL_UpdateTexture(menu_texture, nullptr, menu->pixels.data(),
+                                          MenuPicture::width * 4));
+            uploaded_menu = menu;
+            const SDL_FRect place = menu_place();
+            checked(SDL_RenderTexture(renderer, menu_texture, nullptr, &place));
+        }
+        checked(SDL_RenderPresent(renderer));
+    }
+    SDL_FRect menu_place() const { // the picture is 960 wide
+        const float height = square ? 600 : 720, width = height * 4 / 3;
+        return {(960 - width) / 2, 0, width, height};
+    }
+
+    // An event for the menu, whose page may be gone after it.
+    void navigate(Menu &m, SDL_Event &event) {
+        using Key = Menu::Key;
+        const auto place = [&](float x, float y) {
+            if (native)
+                native->locate(x, y, true);
+            else {
+                SDL_RenderCoordinatesFromWindow(renderer, x, y, &x, &y);
+                const SDL_FRect r = menu_place();
+                x = (x - r.x) / r.w;
+                y = (y - r.y) / r.h;
+            }
+            return std::pair(double(x) * MenuPicture::width, double(y) * MenuPicture::height);
+        };
+        switch (event.type) {
+        case SDL_EVENT_KEY_DOWN:
+            switch (event.key.scancode) {
+            case SDL_SCANCODE_UP:
+            case SDL_SCANCODE_KP_8:
+                return m.key(Key::up);
+            case SDL_SCANCODE_DOWN:
+            case SDL_SCANCODE_KP_2:
+                return m.key(Key::down);
+            case SDL_SCANCODE_LEFT:
+            case SDL_SCANCODE_KP_4:
+                return m.key(Key::left);
+            case SDL_SCANCODE_RIGHT:
+            case SDL_SCANCODE_KP_6:
+                return m.key(Key::right);
+            default:
+                break;
+            }
+            if (event.key.repeat)
+                return;
+            switch (event.key.scancode) {
+            case SDL_SCANCODE_RETURN:
+            case SDL_SCANCODE_KP_ENTER:
+            case SDL_SCANCODE_SPACE:
+                return m.key(Key::select);
+            case SDL_SCANCODE_ESCAPE:
+            case SDL_SCANCODE_BACKSPACE:
+                return m.key(Key::back);
+            case SDL_SCANCODE_DELETE:
+                return m.key(Key::clear);
+            case SDL_SCANCODE_F12:
+                return m.close();
+            default:
+                return;
+            }
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            switch (event.gbutton.button) {
+            case SDL_GAMEPAD_BUTTON_DPAD_UP:
+                return m.key(Key::up);
+            case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+                return m.key(Key::down);
+            case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+                return m.key(Key::left);
+            case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+                return m.key(Key::right);
+            case SDL_GAMEPAD_BUTTON_SOUTH:
+                return m.key(Key::select);
+            case SDL_GAMEPAD_BUTTON_EAST:
+                return m.key(Key::back);
+            case SDL_GAMEPAD_BUTTON_NORTH:
+                return m.key(Key::clear);
+            case SDL_GAMEPAD_BUTTON_START:
+            case SDL_GAMEPAD_BUTTON_GUIDE:
+                return m.close();
+            default:
+                return;
+            }
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+            if (event.gaxis.axis != SDL_GAMEPAD_AXIS_LEFTY)
+                return;
+            const int value = event.gaxis.value;
+            if (std::abs(value) < 12000)
+                centered = true;
+            else if (std::abs(value) > 20000 && std::exchange(centered, false))
+                m.key(value < 0 ? Key::up : Key::down);
+            return;
+        }
+        case SDL_EVENT_MOUSE_MOTION: {
+            const auto [x, y] = place(event.motion.x, event.motion.y);
+            return m.point(x, y);
+        }
+        case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+            const auto [x, y] = place(event.button.x, event.button.y);
+            if (event.button.button == SDL_BUTTON_LEFT)
+                m.click(x, y);
+            else if (event.button.button == SDL_BUTTON_RIGHT)
+                m.key(Key::back);
+            return;
+        }
+        default:
+            return;
+        }
+    }
+
     ~Impl() {
         close_joystick();
         SDL_DestroyAudioStream(audio);
         SDL_DestroyTexture(texture);
+        SDL_DestroyTexture(menu_texture);
         SDL_DestroyRenderer(renderer);
         if (native)
             native.reset(); // owns the window
@@ -270,22 +405,18 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     // Leave SIGINT to the OS so that Ctrl-C works whatever the guest does.
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetAppMetadata("JetFighter", nullptr, nullptr);
-    if (options.vr)
+    // The menu can start a headset later, when it is too late to choose the driver.
+    if (options.opengl && (options.vr || VrHeadset::configured()))
         VrHeadset::prepare_video();
+    // The keyboard is in the window, but the player looks at the headset.
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
     impl_->square = options.square_pixels;
     impl_->joystick_name = options.joystick;
-    impl_->fullscreen = options.fullscreen;
-    if (options.native) {
-#ifdef JF2_GLES // Such processors are slow, but have several cores.
-        impl_->threaded = true;
-#else
-        impl_->threaded = options.threaded || options.vr;
-#endif
+    if (options.opengl) {
         GlPresenterOptions gl;
         gl.gles = options.gles;
         gl.stereo = options.stereo;
-        gl.vr = options.vr;
         gl.simulated_head = options.simulated_head;
         gl.fullscreen = options.fullscreen;
         gl.square_pixels = options.square_pixels;
@@ -293,9 +424,18 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
         gl.height = options.height                            ? options.height
                     : options.square_pixels || options.stereo ? 600
                                                               : 720;
-        impl_->native = std::make_unique<GlPresenter>(gl);
-        impl_->window = impl_->native->window();
-    } else
+        try {
+            impl_->native = std::make_unique<GlPresenter>(gl);
+            impl_->window = impl_->native->window();
+        } catch (const std::exception &error) {
+            if (options.needs_opengl)
+                throw;
+            SDL_Log("Without OpenGL: %s", error.what());
+        }
+        if (impl_->native && options.vr)
+            impl_->native->headset(HeadsetMode::on);
+    }
+    if (!impl_->native)
         checked(SDL_CreateWindowAndRenderer("JetFighter", options.width ? options.width : 960,
                                             options.height          ? options.height
                                             : options.square_pixels ? 600
@@ -317,7 +457,35 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
 
 SdlHost::~SdlHost() = default;
 
-bool SdlHost::poll(Machine &machine) {
+GlPresenter *SdlHost::presenter() const { return impl_->native.get(); }
+
+SdlHost::Request SdlHost::request() { return std::exchange(impl_->request, Request::none); }
+
+bool SdlHost::fullscreen() const {
+    return SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_FULLSCREEN;
+}
+
+void SdlHost::fullscreen(bool on) { SDL_SetWindowFullscreen(impl_->window, on); }
+
+std::string SdlHost::menu_help() const {
+    return impl_->gamepad ? "D-pad: choose      A: select      B: back"
+                          : "Arrows: choose      Enter: select      Esc: back";
+}
+
+void SdlHost::release(Machine &machine) {
+    auto &s = *impl_;
+    for (const auto code : s.held)
+        machine.key(code, false);
+    s.held.clear();
+    for (unsigned button = 0; button < 3; ++button)
+        machine.mouse_button(button, false);
+    s.player.release(machine);
+    s.pad_must_rest = true;
+    if (s.audio)
+        SDL_ClearAudioStream(s.audio);
+}
+
+bool SdlHost::poll(Machine &machine, Menu &menu) {
     auto &s = *impl_;
     auto release_all = [&] {
         for (auto code : s.held)
@@ -326,25 +494,45 @@ bool SdlHost::poll(Machine &machine) {
     };
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_KEY_DOWN) {
+            const SDL_Scancode key = event.key.scancode;
+            const bool alt = event.key.mod & SDL_KMOD_ALT, shift = event.key.mod & SDL_KMOD_SHIFT,
+                       ctrl = event.key.mod & SDL_KMOD_CTRL;
+            if (key == SDL_SCANCODE_RETURN && alt) {
+                if (!event.key.repeat)
+                    s.toggle_fullscreen();
+                continue;
+            }
+            if (key == SDL_SCANCODE_R && ctrl && s.native && s.native->in_headset()) {
+                s.native->recenter();
+                continue;
+            }
+            // JetFighter III has a view on F12 and a resolution on Shift+F12. The first
+            // is Ctrl+F12 here, of which the game gets to see only the F12.
+            if (!menu.open() && key == SDL_SCANCODE_F12 && !shift && !ctrl) {
+                if (!event.key.repeat)
+                    s.request = alt ? Request::view : Request::menu;
+                continue;
+            }
+            if (!menu.open() && key == SDL_SCANCODE_F12 && ctrl)
+                for (const std::uint16_t code : {0x1d, 0xe01d})
+                    if (s.held.erase(code))
+                        machine.key(code, false);
+        }
+        if (menu.open()) {
+            s.navigate(menu, event);
+            if (event.type != SDL_EVENT_QUIT && event.type != SDL_EVENT_JOYSTICK_ADDED &&
+                event.type != SDL_EVENT_JOYSTICK_REMOVED)
+                continue;
+        }
         switch (event.type) {
         case SDL_EVENT_QUIT:
             return false;
         case SDL_EVENT_KEY_DOWN:
-            if (event.key.scancode == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_ALT)) {
-                if (!event.key.repeat) {
-                    s.fullscreen = !s.fullscreen;
-                    SDL_SetWindowFullscreen(s.window, s.fullscreen);
-                }
-                break;
-            }
-            if (VrHeadset *headset = s.native ? s.native->headset() : nullptr;
-                headset && event.key.scancode == SDL_SCANCODE_R &&
-                (event.key.mod & SDL_KMOD_CTRL)) {
-                headset->recenter();
-                break;
-            }
-            // Repeats pass through: PC keyboards repeat make codes as well.
-            if (const auto code = scancode(event.key.scancode)) {
+            // Repeats pass through: PC keyboards repeat make codes as well. But not of
+            // a key that went down in the menu.
+            if (const auto code = scancode(event.key.scancode);
+                code && (!event.key.repeat || s.held.contains(code))) {
                 machine.key(code, true);
                 s.held.insert(code);
             }
@@ -385,6 +573,10 @@ bool SdlHost::poll(Machine &machine) {
             }
             break;
         }
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)
+                s.request = Request::menu;
+            break;
         case SDL_EVENT_JOYSTICK_ADDED:
             if (!s.joystick)
                 s.choose_joystick();
@@ -395,10 +587,18 @@ bool SdlHost::poll(Machine &machine) {
             break;
         }
     }
-    if (s.native && s.native->headset() && s.native->headset()->exit_requested())
-        return false;
+    if (menu.open())
+        return true;
     if (s.gamepad) {
-        s.player.update(machine, s.read_gamepad(), Vga::frame_us / 1e6);
+        const PadState state = s.read_gamepad();
+        // Some pads have no guide button.
+        const bool both = state[Pad::left_stick] && state[Pad::right_stick];
+        if (both && !std::exchange(s.both_sticks, both))
+            s.request = Request::menu;
+        s.both_sticks = both;
+        s.pad_must_rest &= std::ranges::count(state.buttons, true) != 0;
+        if (!s.pad_must_rest)
+            s.player.update(machine, state, Vga::frame_us / 1e6);
     } else {
         s.player.release(machine);
         if (s.joystick)
@@ -412,19 +612,14 @@ void SdlHost::play(std::span<const std::int16_t> audio) {
         impl_->play(audio);
 }
 
-void SdlHost::present(Machine &machine, const Scene *scene,
+void SdlHost::present(Machine &machine, std::vector<std::uint32_t> image, const Scene *scene,
                       std::chrono::steady_clock::time_point due) {
     auto &s = *impl_;
     if (s.native) {
-        if (s.threaded) {
-            s.native->show(machine, scene, due);
-            return;
-        }
-        s.native->draw(machine, scene);
-        s.native->swap();
+        s.native->show(machine, std::move(image), scene, due);
         return;
     }
-    const auto image = machine.pixels();
+    s.image = std::move(image);
     if (!s.texture || s.width != machine.width() || s.height != machine.height()) {
         SDL_DestroyTexture(s.texture);
         s.width = machine.width();
@@ -437,11 +632,28 @@ void SdlHost::present(Machine &machine, const Scene *scene,
         checked(SDL_SetRenderLogicalPresentation(s.renderer, 960, s.square ? 600 : 720,
                                                  SDL_LOGICAL_PRESENTATION_LETTERBOX));
     }
-    checked(SDL_UpdateTexture(s.texture, nullptr, image.data(), s.width * 4));
-    SDL_SetRenderDrawColor(s.renderer, 0, 0, 0, 255);
-    checked(SDL_RenderClear(s.renderer));
-    checked(SDL_RenderTexture(s.renderer, s.texture, nullptr, nullptr));
-    checked(SDL_RenderPresent(s.renderer));
+    checked(SDL_UpdateTexture(s.texture, nullptr, s.image.data(), s.width * 4));
+    s.draw();
+}
+
+void SdlHost::show_menu(std::shared_ptr<const MenuPicture> menu) {
+    auto &s = *impl_;
+    if (s.native) {
+        s.native->show_menu(std::move(menu));
+        return;
+    }
+    s.menu = std::move(menu);
+    if (s.menu && s.texture)
+        s.draw();
+}
+
+std::vector<std::uint32_t> SdlHost::snapshot(int &width, int &height) {
+    auto &s = *impl_;
+    if (s.native)
+        return s.native->snapshot(width, height);
+    width = s.width;
+    height = s.height;
+    return s.image;
 }
 
 } // namespace jf2

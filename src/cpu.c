@@ -2526,6 +2526,59 @@ uc_err uc_reg_write(uc_engine *uc, int reg, const void *value)
     return UC_ERR_OK;
 }
 
+void uc_save(const uc_engine *uc, uc_state *state) {
+    memset(state, 0, sizeof *state);
+    memcpy(state->r, uc->r, sizeof state->r);
+    memcpy(state->base, uc->base, sizeof state->base);
+    memcpy(state->debug, uc->debug, sizeof state->debug);
+    memcpy(state->selector, uc->selector, sizeof state->selector);
+    state->result = uc->result;
+    state->carries = uc->carries;
+    state->other_flags = uc->other_flags;
+    state->stack_mask = uc->stack_mask;
+    state->eip = uc->eip;
+    state->gdt = uc->gdt;
+    state->gdt_limit = uc->gdt_limit;
+    state->ldt = uc->ldt;
+    state->ldt_limit = uc->ldt_limit;
+    for (int i = 0; i < 8; ++i) {
+        state->real[i] = uc->st[i].value;
+        state->integer[i] = uc->st[i].integer;
+        state->exact[i] = uc->st[i].exact;
+    }
+    state->top = uc->top;
+    state->empty = uc->empty;
+    state->control = uc->control;
+    state->status = uc->status;
+    state->small = uc->small;
+}
+
+void uc_restore(uc_engine *uc, const uc_state *state) {
+    memcpy(uc->r, state->r, sizeof state->r);
+    memcpy(uc->base, state->base, sizeof state->base);
+    memcpy(uc->debug, state->debug, sizeof state->debug);
+    memcpy(uc->selector, state->selector, sizeof state->selector);
+    uc->result = state->result;
+    uc->carries = state->carries;
+    uc->other_flags = state->other_flags;
+    uc->stack_mask = state->stack_mask;
+    uc->eip = state->eip;
+    uc->gdt = state->gdt;
+    uc->gdt_limit = state->gdt_limit;
+    uc->ldt = state->ldt;
+    uc->ldt_limit = state->ldt_limit;
+    for (int i = 0; i < 8; ++i) {
+        uc->st[i].value = state->real[i];
+        uc->st[i].integer = state->integer[i];
+        uc->st[i].exact = state->exact[i];
+    }
+    uc->top = state->top & 7;
+    uc->empty = state->empty;
+    uc->control = state->control;
+    uc->status = state->status;
+    uc->small = state->small;
+}
+
 uc_err uc_hook_add(uc_engine *uc, uc_hook *hook, int type, void *callback, void *user,
                    uint64_t begin, uint64_t end, ...)
 {

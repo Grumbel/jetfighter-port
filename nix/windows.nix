@@ -60,7 +60,7 @@ let
     inherit version;
     src = source;
     nativeBuildInputs = [ pkgs.cmake ];
-    buildInputs = [ sdl3 crossPkgs.windows.mcfgthreads openxrLoader ];
+    buildInputs = [ sdl3 crossPkgs.zlib crossPkgs.windows.mcfgthreads openxrLoader ];
     cmakeFlags = [
       "-DCMAKE_BUILD_TYPE=Release"
       "-DBUILD_TESTING=OFF"
@@ -76,7 +76,7 @@ let
     cp ${game}/bin/jetfighter123.exe $out/
     objdump=${cc}/bin/${cc.targetPrefix}objdump
     # SDL3.dll is in sdl3's "out" output; the default output is "lib".
-    roots="${sdl3.out} ${sdl3.dev} ${crossPkgs.windows.mcfgthreads} ${openxrLoader} ${cc.cc.lib} ${cc.cc}"
+    roots="${sdl3.out} ${sdl3.dev} ${crossPkgs.zlib} ${crossPkgs.windows.mcfgthreads} ${openxrLoader} ${cc.cc.lib} ${cc.cc}"
     system_dll() {
       local n
       n=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
@@ -125,14 +125,15 @@ let
     Full Burn a folder with those of its CDs in CD1 to CD4. A folder can
     also be dragged onto jetfighter123.exe, or given on the command line.
 
-    Alt+Enter switches to full screen. --native draws the 3D view with
-    OpenGL at the resolution of the window, and --vr shows it in a headset
-    through OpenXR. jetfighter123.exe --help lists all options.
+    F12, or both sticks of a gamepad pressed, opens the menu: savestates,
+    new or original graphics, a VR headset (OpenXR), full screen.
+    Alt+F12 switches the graphics, and Alt+Enter full screen. Ctrl+F12 is
+    F12 for the game. jetfighter123.exe --help lists all options.
 
-    What the games write is kept in %LOCALAPPDATA%\jetfighter123. The
-    folder of a game is never changed.
+    What the games write and the savestates are kept in
+    %LOCALAPPDATA%\jetfighter123. The folder of a game is never changed.
 
-    Windows 10 (1903) or newer. --native and --vr need OpenGL 3.3.
+    Windows 10 (1903) or newer. The new graphics and VR need OpenGL 3.3.
 
     JetFighter123 is licensed under GPL-3.0-or-later, see COPYING.txt.
     The licenses of the libraries are in the folder licenses.

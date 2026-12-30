@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "menu.hpp"
 #include "scene_capture.hpp"
 #include "vr_headset.hpp"
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 struct SDL_Window;
@@ -15,12 +17,18 @@ struct SDL_Window;
 namespace jf2 {
 class Machine;
 
+enum class HeadsetMode {
+    off,
+    on,
+    automatic, // while somebody wears it
+};
+
 struct GlPresenterOptions {
     bool gles = false, hidden = false, fullscreen = false, square_pixels = false;
     int width = 960, height = 720;
     bool stereo = false;                         // side by side, for crossed or parallel viewing
-    bool vr = false;                             // on a headset; desktop OpenGL only
-    std::optional<SimulatedHead> simulated_head; // instead of a real one, with vr
+    bool vr = false;                             // on a simulated headset, for draw()
+    std::optional<SimulatedHead> simulated_head; // instead of a real one
 };
 
 // Shows the machine's picture with OpenGL. Where the picture is the 3D view
@@ -38,21 +46,38 @@ class GlPresenter {
     GlPresenter &operator=(const GlPresenter &) = delete;
 
     SDL_Window *window() const;
-    // scene may be null.
-    void draw(Machine &machine, const Scene *scene);
-    void swap();
-    // In place of these two: hands the picture to a thread that draws the newest
+    // image is the machine's picture. scene may be null.
+    void draw(Machine &machine, std::vector<std::uint32_t> image, const Scene *scene);
+    // In place of that, and to the window: hands the picture to a thread that draws the newest
     // one, repeatedly if the headset wants it. The first call starts it, and
     // from then on nothing else may draw. due is when the machine's clock and that of
     // the world agree. Between the scenes of JetFighter III, it shows the way from one
     // to the next at the rate of the display.
-    void show(Machine &machine, const Scene *scene, std::chrono::steady_clock::time_point due);
-    // Null without vr.
-    VrHeadset *headset() const;
+    void show(Machine &machine, std::vector<std::uint32_t> image, const Scene *scene,
+              std::chrono::steady_clock::time_point due);
+    // For show(): what it gets from now on has nothing to do with what was before.
+    void forget();
+    // Over what is shown, or nothing. Also to be called while only the window changes.
+    void show_menu(std::shared_ptr<const MenuPicture> menu);
+    // What the window shows but for the menu. Empty if that takes too long.
+    std::vector<std::uint32_t> snapshot(int &width, int &height);
+
+    // The headset, with show(). It is started and ended by the thread, which reports
+    // what came of it. Needs desktop OpenGL.
+    struct HeadsetNews {
+        HeadsetMode mode; // from now on
+        bool failed;
+        std::string text; // the headset, or what is wrong
+    };
+    void headset(HeadsetMode mode);
+    std::optional<HeadsetNews> headset_news();
+    bool in_headset() const; // the last picture went there
+    void recenter();         // where the head is and looks now is the seat
+
     // What draw() made, XRGB8888.
     std::vector<std::uint32_t> pixels(int &width, int &height);
-    // From window coordinates to 0..1 across the picture.
-    void locate(float &x, float &y) const;
+    // From window coordinates to 0..1 across the picture, or that of the menu.
+    void locate(float &x, float &y, bool of_menu = false) const;
 
   private:
     struct Impl;

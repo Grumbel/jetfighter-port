@@ -28,6 +28,8 @@ class VrHeadset {
     // To be called before the window is made: chooses the video driver whose
     // contexts most runtimes accept.
     static void prepare_video();
+    // Whether this computer seems to have an OpenXR runtime, without starting it.
+    static bool configured();
     // Throws if there is no headset.
     VrHeadset(GlLoader loader, const std::optional<SimulatedHead> &simulated);
     ~VrHeadset();
@@ -35,19 +37,20 @@ class VrHeadset {
     VrHeadset &operator=(const VrHeadset &) = delete;
 
     std::string description() const;
+    // Whether begin() returns false also while nobody wears the headset.
+    void follow_wearer(bool follow);
     // Waits for the headset's next picture. False if it wants none now.
     bool begin(std::array<EyeView, 2> &eyes);
     void begin_eye(int eye);
     void end_eye(int eye);
     void end();
+    bool exit_requested() const; // by the runtime
     // Into the window: the middle of the left eye's picture, or both of a
     // simulated headset.
     void mirror(int width, int height);
 
-    // These may be called from any thread.
-    bool paced() const;          // begin() waits for the display
-    bool exit_requested() const; // by the runtime
-    void recenter();             // where the head is and looks now is the seat
+    bool paced() const; // begin() waits for the display
+    void recenter();    // where the head is and looks now is the seat
 
   private:
     struct Impl;

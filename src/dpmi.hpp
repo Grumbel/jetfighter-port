@@ -33,10 +33,14 @@ struct Dpmi {
         std::uint32_t edi = 0, esi = 0, ebp = 0, ebx = 0, edx = 0, ecx = 0, eax = 0, esp = 0;
         std::uint32_t eip = 0, eflags = 0;
         std::uint16_t cs = 0, ds = 0, es = 0, fs = 0, gs = 0, ss = 0;
+        template <class Io> void state(Io &io) {
+            io(edi, esi, ebp, ebx, edx, ecx, eax, esp, eip, eflags, cs, ds, es, fs, gs, ss);
+        }
     };
     struct Address {
         std::uint16_t selector = 0;
         std::uint32_t offset = 0;
+        template <class Io> void state(Io &io) { io(selector, offset); }
     };
     // What to return to from code that the host called.
     struct Frame {
@@ -51,10 +55,12 @@ struct Dpmi {
         Registers real, wide;      // before the call
         std::uint32_t address = 0; // of the register structure
         bool on_stack = false;     // the caller's flags are in an INT frame
+        template <class Io> void state(Io &io) { io(kind, real, wide, address, on_stack); }
     };
     struct Callback {
         bool used = false;
         Address procedure, registers;
+        template <class Io> void state(Io &io) { io(used, procedure, registers); }
     };
 
     uc_engine *uc = nullptr;
@@ -71,6 +77,11 @@ struct Dpmi {
     std::array<Callback, 16> callbacks{};
     std::vector<Frame> frames;
     unsigned stacks_used = 0; // locked stacks
+
+    template <class Io> void state(Io &io) { // but for the CPU
+        io(client, active, wide, psp, environment, interrupts, exceptions, hooked, selectors,
+           blocks, dos_blocks, callbacks, frames, stacks_used);
+    }
 };
 
 } // namespace jf2

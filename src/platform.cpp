@@ -119,21 +119,31 @@ int open_file(const fs::path &path, Open how) {
 #endif
 }
 
-fs::path state_directory() {
+namespace {
+fs::path user_directory(const char *xdg, const char *windows, const char *below_home) {
     const auto variable = [](const char *name) -> const char * {
         const char *const value = std::getenv(name);
         return value && *value ? value : nullptr;
     };
-    if (const char *const state = variable("XDG_STATE_HOME"))
-        return fs::path(state) / "jetfighter123";
+    if (const char *const directory = variable(xdg))
+        return fs::path(directory) / "jetfighter123";
 #ifdef _WIN32
-    if (const char *const local = variable("LOCALAPPDATA"))
-        return fs::path(local) / "jetfighter123";
+    (void)below_home;
+    if (const char *const directory = variable(windows))
+        return fs::path(directory) / "jetfighter123";
 #else
+    (void)windows;
     if (const char *const home = variable("HOME"))
-        return fs::path(home) / ".local/state/jetfighter123";
+        return fs::path(home) / below_home / "jetfighter123";
 #endif
     return {};
 }
+} // namespace
+
+fs::path state_directory() {
+    return user_directory("XDG_STATE_HOME", "LOCALAPPDATA", ".local/state");
+}
+
+fs::path config_directory() { return user_directory("XDG_CONFIG_HOME", "APPDATA", ".config"); }
 
 } // namespace jf2::platform

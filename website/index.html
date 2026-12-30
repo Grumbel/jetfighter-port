@@ -97,7 +97,7 @@ footer {
 <h1 id="top">JetFighter<span>123</span></h1>
 <p class="lede">The JetFighter flight simulators of the nineties, with an OpenGL renderer and VR support.</p>
 <p>JetFighter123 runs the original DOS programs of <em>JetFighter: The Adventure</em>, <em>JetFighter II: Advanced Tactical Fighter</em>, <em>JetFighter III</em> (1996) and <em>JetFighter: Full Burn</em> (1998). It emulates the processor and stands in for DOS, the graphics card and the sound cards, so flight model, enemies and missions are those of the original games. DOSBox is not needed.</p>
-<p>The native view draws the world of a flight itself, at the resolution of the window and across its whole width, with the original's instruments on top. The original picture is there as well.</p>
+<p>The native view draws the world of a flight itself, at the resolution of the window and across its whole width, with the original's instruments on top. The original picture is there as well: <code>F12</code> opens a menu that switches between them, and that saves and loads the state of the game at any moment.</p>
 <p>You need your own copy of a game, unpacked. No game data is included.</p>
 
 <h2 id="download">Download</h2>
@@ -114,11 +114,11 @@ footer {
 
 <details open>
   <summary>Windows</summary>
-  <p>Extract the ZIP, copy the folder of a game into it (the one with <code>JF.EXE</code>, <code>JF2.EXE</code> or <code>JF3.EXE</code>), and start <code>jetfighter123.exe</code>. With several games it asks which one to play. Dragging a game's folder onto <code>jetfighter123.exe</code> also works. Start it with <code>--native</code> for the native view. Needs Windows 10 (1903) or newer, and OpenGL 3.3 for the native view and VR. What the games save goes to <code>%LOCALAPPDATA%\jetfighter123</code>.</p>
+  <p>Extract the ZIP, copy the folder of a game into it (the one with <code>JF.EXE</code>, <code>JF2.EXE</code> or <code>JF3.EXE</code>), and start <code>jetfighter123.exe</code>. With several games it asks which one to play. Dragging a game's folder onto <code>jetfighter123.exe</code> also works. Needs Windows 10 (1903) or newer, and OpenGL 3.3 for the native view and VR. What the games save goes to <code>%LOCALAPPDATA%\jetfighter123</code>.</p>
 </details>
 <details>
   <summary>R36S, ArkOS and other PortMaster handhelds</summary>
-  <p>Put the zip in <code>ports/PortMaster/autoinstall/</code> and start PortMaster once, or extract it into <code>/roms/ports/</code>. Copy the folder of each game into <code>ports/jetfighter123/games/</code>. Start opens the menu of a flight, and Select+Start quits. Saves are in <code>jetfighter123/conf/</code>.</p>
+  <p>Put the zip in <code>ports/PortMaster/autoinstall/</code> and start PortMaster once, or extract it into <code>/roms/ports/</code>. Copy the folder of each game into <code>ports/jetfighter123/games/</code>. Start opens the menu of a flight, both sticks pressed that of the port, and Select+Start quits. Saves are in <code>jetfighter123/conf/</code>.</p>
 </details>
 <details>
   <summary>Browser</summary>
@@ -127,7 +127,7 @@ footer {
 <details>
   <summary>Linux</summary>
   <p>Run it with Nix:</p>
-  <pre>nix run github:jetfighter123/jetfighter123 -- --native GAME_DIRECTORY</pre>
+  <pre>nix run github:jetfighter123/jetfighter123 -- GAME_DIRECTORY</pre>
   <p>Or build it with CMake, SDL3 and the OpenXR loader. <code>--help</code> lists the options.</p>
 </details>
 
@@ -141,7 +141,7 @@ footer {
 <p>JetFighter III and Full Burn need the files of their CDs. The first CD of Full Burn is enough for the American training missions and the first third of that campaign. The <a href="https://github.com/jetfighter123/jetfighter123#jetfighter-iii">README</a> tells how to unpack the images.</p>
 
 <h2>VR</h2>
-<p>On Linux and Windows, <code>--vr</code> shows a flight in a headset through OpenXR, with SteamVR, Monado or WiVRn. The instrument panel is in front of the seat, and you can look around freely. <code>Ctrl</code>+<code>R</code> recenters the view.</p>
+<p>On Linux and Windows, a flight can be seen in a headset through OpenXR, with SteamVR, Monado or WiVRn. The menu (<code>F12</code>, Graphics) switches it on and off, or automatically when the headset is put on; <code>--vr</code> starts with it. The instrument panel is in front of the seat, and you can look around freely. <code>Ctrl</code>+<code>R</code> recenters the view.</p>
 
 <h2>Controls</h2>
 <p>The keys are those of the original games: the numeric keypad steers, <code>1</code> to <code>0</code> set the throttle, <code>Esc</code> opens the menu of a flight. Joysticks and gamepads work without setup. On a gamepad, the left stick flies, the right stick is throttle and rudder, A fires, and X and Y choose weapon and target. The game's own folder is never changed.</p>

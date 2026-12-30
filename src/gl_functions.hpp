@@ -28,7 +28,8 @@ inline constexpr unsigned GL_TRIANGLE_STRIP = 5, GL_TEXTURE_2D = 0xde1, GL_NEARE
 inline constexpr unsigned GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801;
 inline constexpr unsigned GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803;
 inline constexpr unsigned GL_CLAMP_TO_EDGE = 0x812f, GL_TEXTURE0 = 0x84c0;
-inline constexpr unsigned GL_BLEND = 0xbe2, GL_SRC_ALPHA = 0x302, GL_ONE_MINUS_SRC_ALPHA = 0x303;
+inline constexpr unsigned GL_BLEND = 0xbe2, GL_ONE = 1, GL_SRC_ALPHA = 0x302,
+                          GL_ONE_MINUS_SRC_ALPHA = 0x303;
 inline constexpr unsigned GL_CULL_FACE = 0xb44, GL_CW = 0x900, GL_REPEAT = 0x2901;
 inline constexpr unsigned GL_LINEAR = 0x2601, GL_LINEAR_MIPMAP_LINEAR = 0x2703;
 inline constexpr unsigned GL_TEXTURE_MAX_ANISOTROPY = 0x84fe, GL_FRONT_AND_BACK = 0x408;

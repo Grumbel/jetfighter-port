@@ -124,7 +124,7 @@
             inherit version;
             src = source;
             nativeBuildInputs = [ pkgs.cmake ];
-            buildInputs = [ pkgs.sdl3 pkgs.openxr-loader ];
+            buildInputs = [ pkgs.sdl3 pkgs.zlib pkgs.openxr-loader pkgs.openvr ];
             # SteamVR's runtime loads these by name and does not know the
             # store; src/vr_headset.cpp loads them first.
             postFixup = ''

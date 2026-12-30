@@ -15,6 +15,22 @@ what the game does.
 "Keypad" means the numeric keypad. The top-row digits are the throttle,
 so the two are not interchangeable in flight.
 
+## The port
+
+These keys work in all games.
+
+| Key | Action |
+| --- | --- |
+| `F12` | Menu: savestates, graphics, headset, full screen, quit |
+| `Alt`+`F12` | Switch between new and original graphics |
+| `Alt`+`Enter` | Full screen on / off |
+| `Ctrl`+`F12` | `F12` for the game, which is REMOTE CONTROL in JetFighter III and Full Burn |
+
+On a gamepad, the guide button or a press on both sticks at once opens the menu.
+Arrow keys, d-pad or left stick move in it, Left and Right change a value, `Enter` or A
+selects, `Esc` or B goes back, `Delete` removes a savestate, and `F12` or Start closes
+it. The mouse works as well. The game stands still meanwhile.
+
 ## Flight
 
 | Key | Action | Source |
@@ -31,7 +47,7 @@ so the two are not interchangeable in flight.
 | `W` | Wing sweep (F-14 only), `Shift`+`W` overrides | *game* |
 | `Shift`+`O` | Landscape Traversal Mode on / off: cross the map faster. Not available in the Adventure | p. 192 |
 | `Ctrl`+`E` | Eject | *game* |
-| `Ctrl`+`R` | With `--vr` only: recenter the headset | the port |
+| `Ctrl`+`R` | While a headset is in use: recenter it | the port |
 
 ## Throttle
 

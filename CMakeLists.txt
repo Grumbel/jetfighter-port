@@ -36,6 +36,12 @@ endif()
 include(CTest)
 include(GNUInstallDirs)
 
+# For savestates. Cross builds without packages pass the directory and the library (nix/).
+if(NOT ZLIB_LIBRARIES)
+  find_package(ZLIB REQUIRED)
+  set(ZLIB_LIBRARIES ZLIB::ZLIB)
+endif()
+
 add_library(nuked_opl3 STATIC third_party/nuked-opl3/opl3.c)
 target_include_directories(nuked_opl3 SYSTEM PUBLIC third_party/nuked-opl3)
 
@@ -53,12 +59,12 @@ add_library(jf2_machine STATIC
   src/bios.cpp src/dos.cpp src/dpmi.cpp src/drive.cpp src/flight_setup.cpp src/game_search.cpp
   src/gamepad.cpp
   src/jetfighter1.cpp src/jetfighter3.cpp src/keyboard.cpp src/machine.cpp
-  src/opl.cpp src/pit.cpp src/platform.cpp src/png.cpp src/prefetch.cpp src/simulator.cpp src/soundblaster.cpp
-  src/vga.cpp)
+  src/opl.cpp src/pit.cpp src/platform.cpp src/png.cpp src/prefetch.cpp src/savestate.cpp src/simulator.cpp
+  src/soundblaster.cpp src/vga.cpp)
 target_include_directories(jf2_machine PUBLIC src)
-target_include_directories(jf2_machine SYSTEM PRIVATE third_party/font8x8)
+target_include_directories(jf2_machine SYSTEM PRIVATE third_party/font8x8 ${ZLIB_INCLUDE_DIRS})
 target_compile_options(jf2_machine PRIVATE -Wall -Wextra)
-target_link_libraries(jf2_machine PUBLIC jf2_cpu PRIVATE nuked_opl3)
+target_link_libraries(jf2_machine PUBLIC jf2_cpu PRIVATE nuked_opl3 ${ZLIB_LIBRARIES})
 
 # The 3D models, read by native code. Rendering needs no GL at build time.
 add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp src/scene_capture.cpp
@@ -67,7 +73,8 @@ add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp src/scene_ca
 target_compile_options(jf2_models PRIVATE -Wall -Wextra)
 target_link_libraries(jf2_models PUBLIC jf2_machine)
 
-add_executable(jetfighter123 src/main.cpp)
+add_executable(jetfighter123 src/main.cpp src/headset_wear.cpp)
+target_compile_definitions(jetfighter123 PRIVATE JF2_VERSION="${PROJECT_VERSION}")
 target_compile_options(jetfighter123 PRIVATE -Wall -Wextra)
 target_link_libraries(jetfighter123 PRIVATE jf2_models)
 if(JF2_WITH_SDL)
@@ -77,9 +84,8 @@ if(JF2_WITH_SDL)
     set(SDL3_LIBRARIES SDL3::SDL3)
   endif()
   find_package(Threads REQUIRED)
-  target_sources(jetfighter123 PRIVATE src/chooser.cpp src/sdl_host.cpp src/gl_presenter.cpp src/gl_view.cpp
-    src/textured_view.cpp
-    src/vr_headset.cpp)
+  target_sources(jetfighter123 PRIVATE src/chooser.cpp src/gl_presenter.cpp src/gl_view.cpp
+    src/menu.cpp src/sdl_host.cpp src/settings.cpp src/textured_view.cpp src/vr_headset.cpp)
   target_compile_definitions(jetfighter123 PRIVATE JF2_SDL)
   if(JF2_GLES)
     target_compile_definitions(jetfighter123 PRIVATE JF2_GLES)
@@ -103,6 +109,15 @@ if(JF2_WITH_SDL)
     find_package(OpenXR CONFIG REQUIRED)
     target_compile_definitions(jetfighter123 PRIVATE JF2_OPENXR)
     target_link_libraries(jetfighter123 PRIVATE OpenXR::openxr_loader ${CMAKE_DL_LIBS})
+    # Whether a headset is worn, where SteamVR's OpenXR does not tell.
+    find_path(OPENVR_INCLUDE_DIR NAMES openvr/openvr.h)
+    find_library(OPENVR_LIBRARY NAMES openvr_api)
+    if(OPENVR_INCLUDE_DIR AND OPENVR_LIBRARY)
+      target_include_directories(jetfighter123 SYSTEM PRIVATE ${OPENVR_INCLUDE_DIR})
+      target_compile_definitions(jetfighter123 PRIVATE JF2_OPENVR)
+      target_link_libraries(jetfighter123 PRIVATE ${OPENVR_LIBRARY})
+    endif()
+    message(STATUS "OpenVR proximity: ${OPENVR_LIBRARY}")
   endif()
   message(STATUS "OpenXR (--vr): ${JF2_WITH_OPENXR}")
 endif()
