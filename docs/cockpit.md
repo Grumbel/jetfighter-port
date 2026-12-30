@@ -130,6 +130,10 @@ instruments are exchanged (`cockpit::Panel`).
 - **Looking around.** The cockpit is fixed to the aircraft, whichever way the game's own view keys
   look. The game does not draw instruments out of its picture; they keep what they showed last.
   In the window the seat is left out, as it would hide the view behind.
+- **Field of view.** In the window it is 60 to 120 degrees (FIELD OF VIEW on the GRAPHICS page,
+  `--fov`), measured across a shape of 16:9. World, cockpit and head-up display change together,
+  around the point straight ahead. 90 is the original's; below that the displays are partly out
+  of view. A headset has its own.
 - **Head-up display.** Its symbols stay the game's, infinitely far away. The frame of the glass is the
   model's, as wide as that in JetFighter II.
 

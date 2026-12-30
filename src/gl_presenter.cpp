@@ -18,6 +18,7 @@
 #include <deque>
 #include <exception>
 #include <mutex>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -124,7 +125,7 @@ struct GlPresenter::Impl {
     std::unique_ptr<TexturedView> textured; // for JetFighter III
     std::unique_ptr<CockpitView> cockpit;   // for the first two games
     std::atomic<cockpit::Use> cockpit_use = cockpit::Use::headset;
-    std::atomic<int> g_forces = 1, vr_g_forces = 0;
+    std::atomic<int> g_forces = 1, vr_g_forces = 0, fov = 90;
     PilotMotion pilot; // as of what is drawn now
     unsigned pilot_generation = 0;
     std::optional<third::Palette> texture_palette;
@@ -795,6 +796,8 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
     const auto &image = frame.image;
     const int eyes = options.stereo ? 2 : 1;
     const bool modelled = with_cockpit(frame, false);
+    // By how much more than the original's the window shows.
+    const double wider = modelled ? std::tan(fov * std::numbers::pi / 360) : 1;
     if (modelled)
         prepare_cockpit(frame);
     if (scene) {
@@ -818,12 +821,13 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
             const Vec3 at = moment.eye + to_world(from_seat.position) * (1 / unit(*scene));
             GlView::Options look;
             // An original pixel is not square, but has this area.
-            look.point_scale = float(std::sqrt(rows / view_rows * r.width / 320.0));
-            look.line_width = std::max(1.0f, float(rows / view_rows / 2));
+            look.point_scale = float(std::sqrt(rows / view_rows * r.width / 320.0) / wider);
+            look.line_width = std::max(1.0f, float(rows / view_rows / 2 / wider));
             // The original's view keeps its place and scale; the picture goes on
             // from there to the edges of the window.
             const double middle_x = r.x + r.width / 2.0, middle_y = r.y + r.height - rows / 2.0;
-            const double across = 2 * scene->tan_side / r.width, upward = 2 * scene->tan_up / rows;
+            const double across = 2 * scene->tan_side / r.width * wider,
+                         upward = 2 * scene->tan_up / rows * wider;
             draw_world(*scene, left, 0, full, height,
                        projection((left - middle_x) * across, (left + full - middle_x) * across,
                                   -middle_y * upward, (height - middle_y) * upward, 0.05),
@@ -835,7 +839,8 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
                 const auto unzoomed = [&](double of_rows) {
                     const double shown = r.height * of_rows / picture_rows;
                     const double middle = r.y + r.height - shown / 2.0;
-                    const double wide = 2 * tan_side / r.width, high = 2 * 128.0 / 252 / shown;
+                    const double wide = 2 * tan_side / r.width * wider,
+                                 high = 2 * 128.0 / 252 / shown * wider;
                     return projection((left - middle_x) * wide, (left + full - middle_x) * wide,
                                       -middle * high, (height - middle) * high, 0.05);
                 };
@@ -871,6 +876,7 @@ GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_un
     s.cockpit_use = options.cockpit;
     s.g_forces = options.g_forces;
     s.vr_g_forces = options.vr_g_forces;
+    s.fov = options.fov;
     if (options.vr && options.gles)
         throw std::runtime_error("a headset needs desktop OpenGL");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
@@ -967,6 +973,8 @@ void GlPresenter::g_forces(int window, int headset) {
     impl_->g_forces = window;
     impl_->vr_g_forces = headset;
 }
+
+void GlPresenter::fov(int degrees) { impl_->fov = degrees; }
 
 void GlPresenter::headset(HeadsetMode mode) {
     {

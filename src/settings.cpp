@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "settings.hpp"
+#include <charconv>
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 namespace jf2 {
 
@@ -21,7 +23,13 @@ void Settings::load(const std::filesystem::path &path) {
             g_forces = line.back() - '0';
         else if (line == "vr_g_forces=0" || line == "vr_g_forces=1" || line == "vr_g_forces=2")
             vr_g_forces = line.back() - '0';
-        else
+        else if (line.starts_with("fov=")) {
+            int degrees = 0;
+            const char *end = line.data() + line.size();
+            const auto [rest, error] = std::from_chars(line.data() + 4, end, degrees);
+            if (error == std::errc{} && rest == end && degrees >= least_fov && degrees <= most_fov)
+                fov = degrees;
+        } else
             controls.read(line);
     }
 }
@@ -31,7 +39,7 @@ void Settings::save(const std::filesystem::path &path) const {
     std::filesystem::create_directories(path.parent_path(), error);
     std::ofstream out(path);
     out << "new_view=" << new_view << "\ncockpit=" << int(cockpit) << "\ng_forces=" << g_forces
-        << "\nvr_g_forces=" << vr_g_forces << '\n'
+        << "\nvr_g_forces=" << vr_g_forces << "\nfov=" << fov << '\n'
         << controls.write();
     if (!out.flush())
         throw std::runtime_error("cannot write " + path.string());

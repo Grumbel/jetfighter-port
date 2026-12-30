@@ -263,16 +263,22 @@ void controls() {
     settings.cockpit = jf2::cockpit::Use::always;
     settings.g_forces = 2;
     settings.vr_g_forces = 1;
+    settings.fov = 110;
     settings.controls = c;
     settings.save(box.root / "conf" / "settings.conf");
     jf2::Settings read;
     read.load(box.root / "conf" / "settings.conf");
     expect(!read.new_view && read.cockpit == settings.cockpit && read.g_forces == 2 &&
-               read.vr_g_forces == 1 &&
+               read.vr_g_forces == 1 && read.fov == 110 &&
                read.controls.write() == c.write() && read.controls.invert_pitch &&
                read.controls.keys(Action::map) == Keys{0x47} &&
                !read.controls.button(Action::flare),
            "the settings keep the controls");
+    for (const char *wrong : {"fov=59", "fov=121", "fov=", "fov=80x"}) {
+        std::ofstream(box.root / "wrong.conf") << wrong << '\n';
+        read.load(box.root / "wrong.conf");
+        expect(read.fov == 110, "a wrong field of view is left out");
+    }
     c.key(Action::fire, {});
     c.key(Action::flare, {});
     expect(c.keys(Action::fire) == Keys{0x39} && c.keys(Action::flare) == Keys{0x21},

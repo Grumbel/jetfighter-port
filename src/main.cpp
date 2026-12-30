@@ -95,6 +95,8 @@ Without one of the first four, the game starts with its title and menus:
                         this it is as chosen in the menu. Not in JetFighter III
   --g-forces LEVEL      how much the pilot's head moves in that model: "off",
                         "normal" or "strong", in the window and on a headset
+  --fov DEGREES         field of view of the window with that model, 60 to 120
+                        (default 90), measured across a shape of 16:9
   --no-opengl           a window without OpenGL, which has only the original's view
   --window-size WxH     size of the window at the start; the view fills any shape
   --fullscreen          start in full screen
@@ -147,6 +149,7 @@ struct Options {
     std::optional<bool> native; // or what the settings say
     std::optional<jf2::cockpit::Use> cockpit; // the same
     std::optional<int> g_forces;              // the same, 0 to 2
+    std::optional<int> fov;                   // the same
 #ifdef JF2_GLES
     bool gles = true;
 #else
@@ -312,6 +315,11 @@ Options parse(int argc, char **argv) {
             options.cockpit = where == "never"     ? Use::never
                               : where == "headset" ? Use::headset
                                                    : Use::always;
+        } else if (arg == "--fov") {
+            const auto degrees = number(value());
+            if (degrees < jf2::Settings::least_fov || degrees > jf2::Settings::most_fov)
+                throw UsageError("--fov is from 60 to 120 degrees");
+            options.fov = int(degrees);
         } else if (arg == "--g-forces") {
             const std::string level = value();
             if (level != "off" && level != "normal" && level != "strong")
@@ -681,7 +689,7 @@ class Session {
     unsigned slowest, late = 0;
     jf2::Settings settings;
     jf2::cockpit::Use cockpit = jf2::cockpit::Use::headset;
-    int g_forces = 1, vr_g_forces = 0;
+    int g_forces = 1, vr_g_forces = 0, fov = 90;
     jf2::Menu menu;
     bool quit = false;
     jf2::HeadsetMode headset = jf2::HeadsetMode::off;
@@ -772,10 +780,11 @@ void Session::open_windows() {
         cockpit = options.cockpit.value_or(settings.cockpit);
         g_forces = options.g_forces.value_or(settings.g_forces);
         vr_g_forces = options.g_forces.value_or(settings.vr_g_forces);
+        fov = options.fov.value_or(settings.fov);
         host = std::make_unique<jf2::SdlHost>(jf2::HostOptions{
             options.fullscreen, options.mute, options.square, options.opengl, options.needs_opengl,
             options.gles, options.stereo, options.vr, options.simulated_head, options.width,
-            options.height, cockpit, g_forces, vr_g_forces, options.joystick});
+            options.height, cockpit, g_forces, vr_g_forces, fov, options.joystick});
         native = host->presenter() && options.native.value_or(settings.new_view);
         headset_starts = options.vr;
         if (options.vr)
@@ -795,6 +804,7 @@ void Session::open_windows() {
         gl.cockpit = options.cockpit.value_or(cockpit);
         gl.g_forces = options.g_forces.value_or(g_forces);
         gl.vr_g_forces = options.g_forces.value_or(vr_g_forces);
+        gl.fov = options.fov.value_or(fov);
         gl.width = options.width ? options.width : options.stereo || options.vr ? 1920 : 960;
         gl.height = options.height ? options.height : options.vr ? 960 : options.square ? 600 : 720;
         offscreen = std::make_unique<jf2::GlPresenter>(gl);
@@ -1205,6 +1215,22 @@ jf2::MenuPage Session::graphics_page() {
                                  }};
     };
     if (!third) {
+        page.items.push_back({.text = "Field of view",
+                              .value = [this] { return std::to_string(fov) + " degrees"; },
+                              .change =
+                                  [this](int step) {
+                                      using jf2::Settings;
+                                      fov = (fov + 5) / 10 * 10 + 10 * step;
+                                      if (fov > Settings::most_fov)
+                                          fov = Settings::least_fov;
+                                      else if (fov < Settings::least_fov)
+                                          fov = Settings::most_fov;
+                                      settings.fov = fov;
+                                      host->presenter()->fov(fov);
+                                      if (paused())
+                                          present();
+                                      save_settings();
+                                  }});
         page.items.push_back(forces("G-forces and shaking", g_forces, settings.g_forces,
                                     {"off", "normal", "strong"}));
         if (headsets)

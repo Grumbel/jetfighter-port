@@ -89,14 +89,14 @@ boxes show the controls and how the game is played.
 - **Graphics**: the 3D view, `OpenGL` or `original`, the
   [3D cockpit](docs/cockpit.md#the-3d-cockpit) of the first two games, `headset only`, `on` or
   `off`, how much [g-forces and shaking](docs/cockpit.md#g-forces-and-shaking) move the
-  pilot's head in it, and the VR headset, `off`, `on` or `auto`; see [docs/vr.md](docs/vr.md).
+  pilot's head in it, its field of view in the window (60 to 120 degrees), and the VR headset, `off`, `on` or `auto`; see [docs/vr.md](docs/vr.md).
   `Alt`+`F12` switches the view directly.
 - **Controls**: which buttons of the gamepad and which keys do what in a flight; see
   [docs/keys.md](docs/keys.md#other-keys-and-buttons).
 - **Full screen**, as `Alt`+`Enter`.
 
 The choices of the view, the cockpit and the controls are kept in `$XDG_CONFIG_HOME/jetfighter123/settings.conf`;
-`--native`, `--original`, `--cockpit` and `--g-forces` override it for one run. The headset is off at each start,
+`--native`, `--original`, `--cockpit`, `--g-forces` and `--fov` override it for one run. The headset is off at each start,
 unless `--vr` is given. JetFighter III has a view of its own on `F12`; it gets that key
 with `Ctrl`+`F12`. The menu is not there while an option such as `--free-flight` is still
 pressing the keys to a flight.
