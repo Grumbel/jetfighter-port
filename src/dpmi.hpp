@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "cpu.h"
 #include <array>
 #include <cstdint>
 #include <map>
-#include <unicorn/unicorn.h>
 #include <vector>
 
 namespace jf2 {
@@ -14,8 +14,8 @@ namespace jf2 {
 // extenders, CauseWay for its menus and another for the simulator; both ask for
 // a DPMI host. Machine is that host, see dpmi.cpp.
 //
-// Protected mode runs on a CPU of its own, because Unicorn's 16-bit one keeps
-// only 16 bits of EIP when it starts. Both see the same memory, and only one runs.
+// Protected mode runs on a CPU of its own, so that each keeps its registers. Both
+// see the same memory, and only one runs.
 struct Dpmi {
     // Linear addresses above the 1M of real mode.
     static constexpr std::uint32_t ldt = 0x110000, ldt_size = 0x10000;
@@ -65,11 +65,6 @@ struct Dpmi {
     std::array<Address, 256> interrupts{};
     std::array<Address, 32> exceptions{};
     std::array<bool, 256> hooked{};
-    // The CPU state as Unicorn keeps it, and where in it the exception stands
-    // that Unicorn takes to be still in delivery.
-    uc_context *context = nullptr;
-    std::size_t pending_exception = 0;
-    bool probing = false;
     std::vector<bool> selectors;
     std::map<std::uint32_t, std::uint32_t> blocks; // memory in use, by address
     std::map<std::uint16_t, std::uint16_t> dos_blocks; // selector to segment

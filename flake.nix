@@ -84,8 +84,8 @@
             text = builtins.readFile ./tools/unpack-jetfighter3.sh;
             meta.description = "Unpack the CD images of JetFighter III or Full Burn";
           };
-          # Runs the original JetFighter I, II and III program files on Unicorn
-          # (with DPMI for JetFighter III), with SDL3 and OpenGL in place of DOS
+          # Runs the original JetFighter I, II and III program files on its own
+          # CPU (with DPMI for JetFighter III), with SDL3 and OpenGL in place of DOS
           # and the PC hardware. Game files are a runtime argument.
           jetfighter123 = pkgs.stdenv.mkDerivation {
             pname = "jetfighter123";
@@ -99,8 +99,8 @@
                 ./third_party
               ];
             };
-            nativeBuildInputs = [ pkgs.cmake pkgs.pkg-config ];
-            buildInputs = [ pkgs.sdl3 pkgs.unicorn pkgs.openxr-loader ];
+            nativeBuildInputs = [ pkgs.cmake ];
+            buildInputs = [ pkgs.sdl3 pkgs.openxr-loader ];
             # SteamVR's runtime loads these by name and does not know the
             # store; src/vr_headset.cpp loads them first.
             postFixup = ''
@@ -243,6 +243,10 @@
       devShells = eachSystem (system:
         let pkgs = import nixpkgs { inherit system; };
         in {
+          # For tests/cpu.sh, which compares src/cpu.c with Unicorn.
+          unicorn = pkgs.mkShell {
+            packages = [ pkgs.pkg-config pkgs.unicorn ];
+          };
           default = pkgs.mkShell {
             inputsFrom = [ self.packages.${system}.jetfighter123 ];
             packages = [

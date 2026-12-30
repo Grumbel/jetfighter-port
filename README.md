@@ -7,8 +7,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 Linux port of Velocity's *JetFighter: The Adventure* (1992) and *JetFighter
 II: Advanced Tactical Fighter*, and of Mission Studios' *JetFighter III*
-(1996) and *JetFighter: Full Burn* (1998). `jetfighter123` runs the original program files on an emulated CPU
-(Unicorn). DOS, the BIOS and the PC hardware are host code and SDL3.
+(1996) and *JetFighter: Full Burn* (1998). `jetfighter123` runs the original
+program files on an emulated CPU (`src/cpu.c`, an interpreter that comes from
+Papyrus Legends). DOS, the BIOS and the PC hardware are host code and SDL3.
 The programs of the last two run in 32-bit protected mode, so the port is a DPMI
 host as well.
 

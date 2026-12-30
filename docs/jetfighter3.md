@@ -35,17 +35,18 @@ Between the two programs, `JF3X10.DAT` describes the flight and `JF3.RES` its re
 ## What the port provides
 
 **DPMI host** (`src/dpmi.cpp`). Both extenders can run on one. Real mode is one
-Unicorn engine and protected mode another, with the same memory, because
-Unicorn cuts EIP to 16 bits in an engine opened for 16-bit code. Things
-that cost time to find:
+instance of the CPU (`src/cpu.c`) and protected mode another, with the same memory.
+Things that cost time to find:
 
 * CauseWay looks for a DPMI host only if the environment variable `CAUSEWAY`
   says `DPMI`. `JF3.EXE` sets it to `NOVM`; the port puts `DPMI` in front.
 * The simulator's extender uses a DPMI host only if INT 2Fh/1600h reports Windows.
 * Its interrupt vectors all point into a table of `PUSH CS; POP SS`. The second
   instruction faults, and the handler of exception 13 gets the number of the
-  interrupt from EIP. Unicorn never notes the end of an exception, so that the next
-  would be a double fault: `Machine::clear_pending_exception`.
+  interrupt from EIP.
+* The menus depend on the pace of the CPU: a repeated string instruction counts as
+  one instruction, however long it is. With one for each step, loading takes so much
+  longer that the clicks of the tests come too early.
 * CauseWay takes a program for damaged if a relocated pointer is outside of it.
   Pointers up to megabytes before the program are normal, so memory begins at 16M.
 

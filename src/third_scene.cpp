@@ -10,7 +10,6 @@
 #include <cmath>
 #include <cstring>
 #include <numbers>
-#include <unicorn/unicorn.h>
 
 namespace jf2::third {
 namespace {

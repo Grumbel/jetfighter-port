@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "cpu.h"
 #include "drive.hpp"
 #include "machine.hpp"
 #include "model_data.hpp"
@@ -12,11 +13,10 @@
 #include <iostream>
 #include <map>
 #include <stdexcept>
-#include <unicorn/unicorn.h>
 
 // Without arguments: the decoder on small models written here. With a game
 // directory: every model from many sides, by the native decoder and by the
-// original code in Unicorn, which must draw the same.
+// original code on the CPU of the port, which must draw the same.
 
 namespace {
 
@@ -172,7 +172,7 @@ class Original {
         turn_window_patterns(lights);
         std::ranges::copy(lights, memory_.begin() + cs() * 16 + 0x8b7c);
         check(uc_open(UC_ARCH_X86, UC_MODE_16, &uc_));
-        check(uc_mem_map(uc_, 0, 0x110000, UC_PROT_ALL));
+        check(uc_mem_map_ptr(uc_, 0, ram_.size(), UC_PROT_ALL, ram_.data()));
         for (const unsigned entry : {0xad44u, 0xad45u, 0x9f8bu, 0x9f90u, 0x9f96u, 0x9f9bu, 0x9fb4u,
                                      0x9efau, 0x9e3du, 0xa09bu, 0xa1c1u, 0x2fu}) {
             uc_hook hook;
@@ -435,6 +435,7 @@ class Original {
     }
 
     uc_engine *uc_ = nullptr;
+    std::vector<std::uint8_t> ram_ = std::vector<std::uint8_t>(0x110000);
     std::vector<std::uint8_t> memory_;
     unsigned ds_ = 0;
     bool flat_ = false;

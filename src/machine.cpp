@@ -38,9 +38,7 @@ Machine::Machine(Drive &drive, Config config)
         blaster_.emplace(memory_);
     try {
         check(uc_open(UC_ARCH_X86, UC_MODE_16, &uc_));
-        check(uc_mem_map_ptr(uc_, 0, 0xa0000, UC_PROT_ALL, memory_));
-        map_graphics(uc_);
-        check(uc_mem_map_ptr(uc_, 0xb0000, memory_size - 0xb0000, UC_PROT_ALL, memory_ + 0xb0000));
+        map_memory(uc_, memory_size);
         add_hooks(uc_, false);
         install_rom();
     } catch (...) {
@@ -55,12 +53,13 @@ Machine::~Machine() {
     for (auto &entry : handles_)
         close_handle(entry);
     if (dpmi_)
-        uc_context_free(dpmi_->context), uc_close(dpmi_->uc);
+        uc_close(dpmi_->uc);
     uc_close(uc_);
     ::munmap(memory_, Dpmi::memory_end);
 }
 
-void Machine::map_graphics(uc_engine *uc) {
+void Machine::map_memory(uc_engine *uc, std::uint32_t size) {
+    check(uc_mem_map_ptr(uc, 0, size, UC_PROT_ALL, memory_));
     check(uc_mmio_map(
         uc, 0xa0000, 0x10000,
         [](uc_engine *, std::uint64_t offset, unsigned size, void *self) -> std::uint64_t {
@@ -91,12 +90,13 @@ void Machine::add_hooks(uc_engine *uc, bool of_protected) {
                                   m.guarded([&] { m.on_interrupt(n); });
                               };
     check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void *>(on_int), this, 1, 0));
-    check(uc_hook_add(uc, &hook, UC_HOOK_BLOCK,
-                      reinterpret_cast<void *>(
-                          +[](uc_engine *, std::uint64_t address, std::uint32_t size, void *self) {
-                              static_cast<Machine *>(self)->on_block(address, size);
-                          }),
-                      this, 1, 0));
+    uc_set_clock(
+        uc, &cycles_, &budget_,
+        [](void *self) -> std::uint64_t {
+            const auto &m = *static_cast<Machine *>(self);
+            return m.clock_ * m.config_.cycles_per_ms * 1000 / Pit::frequency + m.cycles_;
+        },
+        this);
     check(uc_hook_add(uc, &hook, UC_HOOK_INSN_INVALID,
                       reinterpret_cast<void *>(+[](uc_engine *, void *self) -> bool {
                           auto &m = *static_cast<Machine *>(self);
@@ -131,11 +131,11 @@ void Machine::add_hooks(uc_engine *uc, bool of_protected) {
 
 void Machine::check(uc_err error) const {
     if (error != UC_ERR_OK)
-        throw std::runtime_error(std::string("Unicorn: ") + uc_strerror(error));
+        throw std::runtime_error(std::string("CPU: ") + uc_strerror(error));
 }
 
 template <class F> void Machine::guarded(F &&function) {
-    // Exceptions must not unwind through Unicorn's C frames.
+    // Exceptions must not unwind through the C frames of the CPU.
     try {
         function();
     } catch (const std::exception &error) {
@@ -177,10 +177,6 @@ void Machine::write(std::uint32_t address, std::span<const std::uint8_t> data) {
     if (data.empty())
         return;
     check(uc_mem_write(uc_, address, data.data(), data.size()));
-    // Unicorn drops translated code where it is told of the write, so tell the
-    // other CPU as well. Graphics memory must see it only once.
-    if (dpmi_ && dpmi_->client && (address + data.size() <= 0xa0000 || address >= 0xb0000))
-        check(uc_mem_write(dpmi_->uc, address, data.data(), data.size()));
 }
 std::uint8_t Machine::peek8(std::uint32_t address) const {
     std::uint8_t value = 0;
@@ -363,32 +359,6 @@ void Machine::sync() {
         blaster_->advance(ticks);
 }
 
-void Machine::on_block(std::uint64_t address, std::uint32_t size) {
-    if ((stop_requested_ || cycles_ >= budget_) && !block_interrupt_shadow()) {
-        uc_emu_stop(running());
-        return;
-    }
-    last_block_ = std::uint32_t(address);
-    last_size_ = size;
-    // Average real-mode instruction length, close enough for pacing.
-    cycles_ += (size + 2) / 3;
-}
-
-bool Machine::block_interrupt_shadow() const {
-    // An IRQ must not separate a load of SS from the following load of SP.
-    // Unicorn ends the translation block at such a load.
-    if (last_size_ < 1 || last_size_ > 0x1000)
-        return false;
-    std::uint8_t tail[4]{};
-    const unsigned count = std::min<std::uint32_t>(4, last_size_);
-    if (uc_mem_read(running(), last_block_ + last_size_ - count, tail + 4 - count, count) !=
-        UC_ERR_OK)
-        return false;
-    return tail[3] == 0x17 || (tail[2] == 0x8e && (tail[3] & 0xf8) == 0xd0) ||
-           (tail[1] == 0x8e && (tail[2] & 0xf8) == 0x50) || (tail[0] == 0x8e && tail[1] == 0x16) ||
-           (tail[0] == 0x8e && (tail[1] & 0xf8) == 0x90);
-}
-
 bool Machine::interrupts_enabled() const {
     return (in_protected() ? wide_reg(UC_X86_REG_EFLAGS) : reg(UC_X86_REG_FLAGS)) & flag_interrupt;
 }
@@ -456,7 +426,7 @@ void Machine::run_until(std::uint64_t target_us) {
             ticks = std::min(ticks, again);
         ticks = std::max<std::uint64_t>(ticks, 1);
         budget_ = std::max<std::uint64_t>(1, (ticks * rate + Pit::frequency - 1) / Pit::frequency);
-        stop_requested_ = idle_ = false;
+        idle_ = false;
         const bool wide = in_protected();
         const std::uint32_t begin =
             wide ? wide_reg(UC_X86_REG_EIP) : linear(reg(UC_X86_REG_CS), reg(UC_X86_REG_IP));
@@ -519,16 +489,8 @@ void Machine::on_interrupt(unsigned number) {
 bool Machine::on_invalid() {
     const auto cs = reg(UC_X86_REG_CS), ip = reg(UC_X86_REG_IP);
     const auto code = read(linear(cs, ip), 3);
-    // Unicorn reports a software INT 6 here as well.
-    if (cs == rom)
-        throw std::runtime_error("unhandled invalid opcode");
-    if (code[0] == 0xcd && code[1] == 6) {
-        reg(UC_X86_REG_IP, ip + 2);
-        deliver(6);
-        return true;
-    }
     // MOV to and from the 386/486 test registers. JetFighter II reads TR6
-    // and TR7 as part of its processor checks; QEMU does not have them.
+    // and TR7 as part of its processor checks; the CPU does not have them.
     if (code[0] == 0x0f && (code[1] == 0x24 || code[1] == 0x26) && code[2] >= 0xc0) {
         constexpr int ids[]{UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EBX,
                             UC_X86_REG_ESP, UC_X86_REG_EBP, UC_X86_REG_ESI, UC_X86_REG_EDI};
@@ -555,7 +517,7 @@ void Machine::wait_and_retry() {
     // Run the stub's INT again once something has had a chance to happen.
     reg(UC_X86_REG_IP, reg(UC_X86_REG_IP) - 2);
     reg(UC_X86_REG_FLAGS, reg(UC_X86_REG_FLAGS) | flag_interrupt);
-    idle_ = stop_requested_ = true;
+    idle_ = true;
     uc_emu_stop(uc_);
 }
 
@@ -565,6 +527,8 @@ void Machine::host_service(unsigned number) {
         std::cerr << "jetfighter: divide error at " << describe_cpu() << '\n';
         terminate(255, 0);
         break;
+    case 0x06:
+        throw std::runtime_error("unhandled invalid opcode");
     case 0x08:
         bios_timer();
         break;
@@ -596,7 +560,7 @@ void Machine::host_service(unsigned number) {
         int21();
         break;
     case 0x28: // DOS idle
-        idle_ = stop_requested_ = true;
+        idle_ = true;
         uc_emu_stop(uc_);
         break;
     case 0x2f:
@@ -704,14 +668,14 @@ void Machine::port_out8(std::uint16_t port, std::uint8_t value) {
         pit_.out(port, value);
         // The next timer edge may have moved closer than the current slice.
         if (port == 0x40) {
-            stop_requested_ = true;
+            uc_emu_stop(running());
         }
         return;
     }
     if (blaster_) {
         if (SoundBlaster::handles_port(port)) {
             blaster_->out(port, value);
-            stop_requested_ = true; // the end of a block may have moved closer
+            uc_emu_stop(running()); // the end of a block may have moved closer
             return;
         }
         if (port >= SoundBlaster::base && port < SoundBlaster::base + 10) {
@@ -731,7 +695,7 @@ void Machine::port_out8(std::uint16_t port, std::uint8_t value) {
         else if ((value & 0xf8) == 0x60)
             pic_service_ &= ~(1 << (value & 7));
         if (pit_.pending() || keyboard_full_ || !scancodes_.empty())
-            stop_requested_ = true;
+            uc_emu_stop(running());
         return;
     case 0x21:
         pic_mask_ = value;
@@ -817,8 +781,6 @@ std::unique_ptr<Machine::Watch> Machine::add_watch(std::uint32_t address,
                 entry.machine->guarded(entry.callback);
         }),
         &w, address, address));
-    // Code that was already translated does not know about the watch.
-    check(uc_ctl_flush_tb(uc));
     return added;
 }
 
@@ -846,10 +808,8 @@ void Machine::change_cds() {
 }
 
 void Machine::clear_watches() {
-    for (const auto &w : watches_) {
+    for (const auto &w : watches_)
         check(uc_hook_del(w->uc, w->hook));
-        check(uc_ctl_flush_tb(w->uc));
-    }
     watches_.clear();
 }
 

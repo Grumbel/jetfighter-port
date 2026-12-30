@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "cpu.h"
 #include "dpmi.hpp"
 #include "drive.hpp"
 #include "keyboard.hpp"
@@ -22,7 +23,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unicorn/unicorn.h>
 #include <vector>
 
 namespace jf2 {
@@ -60,7 +60,7 @@ struct MouseState {
     std::uint16_t events = 0;
 };
 
-// A real-mode PC. Unicorn runs the guest instructions. Everything the guest
+// A real-mode PC. cpu.c runs the guest instructions. Everything the guest
 // expects from DOS, the BIOS and the hardware is implemented by the host.
 //
 // Every interrupt vector starts out pointing at a small stub in segment
@@ -131,8 +131,8 @@ class Machine {
     void watch(std::uint32_t address, std::function<void()> callback);
     void clear_watches();
     void poke16(std::uint32_t address, std::uint16_t value);
-    std::uint16_t cpu_register(int unicorn_id) const { return reg(unicorn_id); }
-    std::uint32_t wide_register(int unicorn_id) const { return wide_reg(unicorn_id); }
+    std::uint16_t cpu_register(int id) const { return reg(id); }
+    std::uint32_t wide_register(int id) const { return wide_reg(id); }
     // In a protected-mode instruction watch, resume at another offset in CS.
     void resume_at(std::uint32_t offset) { wide_reg(UC_X86_REG_EIP, offset); }
     Vga &vga() { return vga_; }
@@ -153,7 +153,7 @@ class Machine {
     }
     void check(uc_err error) const;
     void add_hooks(uc_engine *uc, bool of_protected);
-    void map_graphics(uc_engine *uc);
+    void map_memory(uc_engine *uc, std::uint32_t size);
     // Which CPU runs now.
     bool in_protected() const { return dpmi_ && dpmi_->active; }
     uc_engine *running() const { return in_protected() ? dpmi_->uc : uc_; }
@@ -165,9 +165,7 @@ class Machine {
     std::uint8_t port_in8(std::uint16_t port);
     void port_out8(std::uint16_t port, std::uint8_t value);
     void on_interrupt(unsigned number);
-    void on_block(std::uint64_t address, std::uint32_t size);
     bool on_invalid();
-    bool block_interrupt_shadow() const;
     void poll_interrupts();
     bool interrupts_enabled() const;
     void log_once(const std::string &message);
@@ -202,8 +200,6 @@ class Machine {
     std::uint16_t stack_window(std::uint16_t segment);
     void install_protected_rom();
     void create_protected_cpu();
-    void find_pending_exception();
-    void clear_pending_exception();
     void enter_protected();
     void leave_protected();
     void switch_mode(bool to_protected);
@@ -320,11 +316,10 @@ class Machine {
     std::optional<GuestCursor> guest_cursor_;
 
     std::uint64_t clock_ = 0;          // PIT ticks, synchronized
-    std::uint64_t cycles_ = 0;         // executed since the last sync
+    std::uint64_t cycles_ = 0;         // executed since the last sync, counted by the CPU
     std::uint64_t cycle_fraction_ = 0; // cycles * frequency not yet a tick
     std::uint64_t budget_ = 0;
-    bool stop_requested_ = false, idle_ = false;
-    std::uint32_t last_block_ = 0, last_size_ = 0;
+    bool idle_ = false;
     std::string failure_;
     std::set<std::string> logged_;
 

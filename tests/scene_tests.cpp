@@ -222,8 +222,9 @@ void compare(const Scene &scene, Totals &totals, bool first) {
         const auto e = first ? extent(scene, list, p) : std::nullopt;
         return usual_limit + (e ? 0.015 * std::max(160 - e->left, e->right - 160) : 0);
     };
-    const auto visible = [&](const std::optional<Point> &p) {
-        return p && p->x > 4 && p->x < 316 && p->y > 4 && p->y < scene.rows - 4;
+    const auto visible = [&](const std::optional<Point> &p, double margin = 4) {
+        return p && p->x > margin && p->x < 320 - margin && p->y > margin &&
+               p->y < scene.rows - margin;
     };
     const auto seen = [&](const Scene::Part &part) {
         for (std::size_t k = part.original_first; k < part.original_end; ++k)
@@ -281,7 +282,8 @@ void compare(const Scene &scene, Totals &totals, bool first) {
         for (std::size_t k = part.first; k < end; ++k) {
             const Primitive &p = scene.list.primitives[k];
             const auto at = project(scene, scene.list, p);
-            if (!visible(at))
+            // The original may have a point so much farther out, and leave it out there.
+            if (!visible(at, p.kind == Primitive::point ? 4 + usual_limit : 4))
                 continue;
             ++totals.native;
             const double d = nearest(scene, scene.original, part.original_first, original_end, p,

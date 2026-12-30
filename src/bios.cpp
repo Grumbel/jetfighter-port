@@ -532,7 +532,7 @@ void Machine::vesa() {
 void Machine::int2f() {
     const auto ax = reg(UC_X86_REG_AX);
     if (ax == 0x1680) {
-        idle_ = stop_requested_ = true;
+        idle_ = true;
         uc_emu_stop(uc_);
         return;
     }

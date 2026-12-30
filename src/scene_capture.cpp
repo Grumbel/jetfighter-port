@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
-#include <unicorn/unicorn.h>
 
 // docs/model_format.md, "A running flight", describes the variables and code
 // addresses. Comments give them for JetFighter II v1.05wp, Simulator has those

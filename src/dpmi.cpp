@@ -31,11 +31,9 @@ enum Trap : unsigned {
     irq_return, // where interrupt handlers in protected mode return to
     fault_return,
     callback_return,
-    ring3,                         // reached once, when the CPU is set up
     save_state,                    // nothing to save: a far return
     first_callback,                // real mode calls these
     set_window = Vga::svga_number, // the function that VESA mode information names
-    bad_selector,                  // loads a selector that is not there
 };
 
 constexpr unsigned first_selector = 16; // below are the host's
@@ -186,17 +184,13 @@ void Machine::install_protected_rom() {
         stub(traps + n * trap_size, trap_number, 0xcb);
     poke8(rom * 16u + traps + save_state * trap_size, 0xcb);
     stub(traps + set_window * trap_size, trap_number, 0xcb);
-    poke8(rom * 16u + traps + bad_selector * trap_size, 0x8e); // MOV DS, AX
-    poke8(rom * 16u + traps + bad_selector * trap_size + 1, 0xd8);
 }
 
 void Machine::create_protected_cpu() {
     dpmi_ = std::make_unique<Dpmi>();
     check(uc_open(UC_ARCH_X86, UC_MODE_32, &dpmi_->uc));
     uc_engine *const uc = dpmi_->uc;
-    check(uc_mem_map_ptr(uc, 0, 0xa0000, UC_PROT_ALL, memory_));
-    map_graphics(uc);
-    check(uc_mem_map_ptr(uc, 0xb0000, Dpmi::memory_end - 0xb0000, UC_PROT_ALL, memory_ + 0xb0000));
+    map_memory(uc, Dpmi::memory_end);
     check(uc_mem_map_ptr(uc, Dpmi::frame_buffer, Vga::svga_memory_size, UC_PROT_ALL,
                          vga_.svga_memory().data()));
     add_hooks(uc, true);
@@ -218,57 +212,7 @@ void Machine::create_protected_cpu() {
     };
     fixed(rom_selector, rom * 16u, 0xffff, code_rights);
     fixed(stack_selector, 0, 0xffffffff, data_rights);
-    // The CPU begins in ring 0. Only a return to ring 3 gets it there. Its stack
-    // segment has 16 bits at first.
-    const std::uint32_t esp = real_stack - 0x100;
-    const std::uint32_t frame[]{traps + ring3 * trap_size, rom_selector, 0x3202, esp,
-                                stack_selector};
-    check(uc_mem_write(uc, esp, frame, sizeof frame));
-    wide_reg(UC_X86_REG_ESP, esp);
-    const auto status = uc_emu_start(uc, rom * 16u + handlers + 2, 0xffffffff, 0, 0); // an IRET
-    if (!failure_.empty())
-        throw std::runtime_error(failure_);
-    check(status);
-    find_pending_exception();
     change_cds();
-}
-
-// Unicorn hands exceptions to a hook and never notes that they were delivered, so
-// that the second one becomes a double fault. The mark is in the saved state
-// of the CPU: the one number that a first fault turns from -1 into 13.
-void Machine::find_pending_exception() {
-    auto &d = *dpmi_;
-    const std::size_t size = uc_context_size(d.uc);
-    check(uc_context_alloc(d.uc, &d.context));
-    auto state = [&] {
-        check(uc_context_save(d.uc, d.context));
-        const auto *bytes = reinterpret_cast<const std::uint8_t *>(d.context);
-        return std::vector<std::uint8_t>(bytes, bytes + size);
-    };
-    const auto before = state();
-    wide_reg(UC_X86_REG_EAX, Dpmi::ldt_size - 1); // a selector without a descriptor
-    d.probing = true;
-    check(uc_emu_start(d.uc, traps + bad_selector * trap_size, 0xffffffff, 0, 0));
-    d.probing = false;
-    const auto after = state();
-    unsigned found = 0;
-    for (std::size_t at = 0; at + 4 <= size; at += 4) {
-        std::int32_t was, is;
-        std::memcpy(&was, &before[at], 4);
-        std::memcpy(&is, &after[at], 4);
-        if (was == -1 && is == 13)
-            d.pending_exception = at, ++found;
-    }
-    if (found != 1)
-        throw std::runtime_error("this version of Unicorn keeps its exceptions elsewhere");
-    clear_pending_exception();
-}
-
-void Machine::clear_pending_exception() {
-    auto &d = *dpmi_;
-    check(uc_context_save(d.uc, d.context));
-    std::memset(reinterpret_cast<std::uint8_t *>(d.context) + d.pending_exception, 0xff, 4);
-    check(uc_context_restore(d.uc, d.context));
 }
 
 // From the entry point that INT 2Fh/1687h names, called in real mode.
@@ -311,7 +255,6 @@ void Machine::enter_protected() {
     r.eflags = (r.eflags & 0xffff & ~(nested_flag | 1)) | 0x3002;
     if (d.environment)
         poke16(psp_ * 16u + 0x2c, new_segment(d.environment * 16u, 0xffff, data_rights, false));
-    check(uc_ctl_flush_tb(d.uc)); // this memory held other programs before
     registers(true, r);
     switch_mode(true);
     if (config_.trace)
@@ -321,7 +264,6 @@ void Machine::enter_protected() {
 void Machine::switch_mode(bool to_protected) {
     uc_emu_stop(dpmi_->active ? dpmi_->uc : uc_);
     dpmi_->active = to_protected;
-    stop_requested_ = true;
 }
 
 void Machine::leave_protected() {
@@ -333,7 +275,7 @@ void Machine::leave_protected() {
     if (dpmi_->active)
         switch_mode(false);
     else
-        uc_emu_stop(uc_), stop_requested_ = true;
+        uc_emu_stop(uc_);
 }
 
 // ---------------------------------------------------------------- calls between the modes
@@ -364,8 +306,6 @@ void Machine::call_real(Registers r, std::uint16_t segment, std::uint16_t offset
     r.eip = offset;
     if (with_flags && segment == rom && serve_directly(r, offset))
         return;
-    if (segment != rom)
-        check(uc_ctl_flush_tb(uc_)); // protected mode may have written that code
     registers(false, r);
     switch_mode(false);
 }
@@ -614,7 +554,6 @@ bool Machine::real_trap(unsigned number) {
         r.cs = std::uint16_t(r.esi), r.eip = dpmi_->wide ? r.edi : r.edi & 0xffff;
         r.fs = r.gs = 0;
         r.eflags = (r.eflags & ~nested_flag) | 0x3002;
-        check(uc_ctl_flush_tb(dpmi_->uc)); // real mode may have written that code
         registers(true, r);
         switch_mode(true);
     } else if (trap == set_window) {
@@ -635,9 +574,6 @@ void Machine::protected_trap(std::uint32_t offset) {
         throw std::runtime_error("exception " + std::to_string(number) + " in protected mode");
     }
     switch ((offset - traps) / trap_size) {
-    case ring3:
-        uc_emu_stop(dpmi_->uc);
-        break;
     case irq_return:
         protected_returned(false);
         break;
@@ -650,7 +586,6 @@ void Machine::protected_trap(std::uint32_t offset) {
         r.esp = r.ebx & 0xffff;
         r.cs = std::uint16_t(r.esi), r.eip = r.edi & 0xffff;
         r.fs = r.gs = 0;
-        check(uc_ctl_flush_tb(uc_));
         registers(false, r);
         switch_mode(false);
         break;
@@ -675,10 +610,6 @@ void Machine::protected_trap(std::uint32_t offset) {
 }
 
 void Machine::on_protected_interrupt(unsigned number) {
-    if (dpmi_->probing) {
-        uc_emu_stop(dpmi_->uc);
-        return;
-    }
     const Registers r = registers(true);
     if (r.cs == rom_selector) {
         if (number == trap_number) {
@@ -711,7 +642,6 @@ void Machine::protected_fault(unsigned number) {
             protected_interrupt(1);
         return;
     }
-    clear_pending_exception();
     if (config_.trace)
         std::cerr << "exception " << number << ' ' << describe_cpu() << '\n';
     const auto target = d.exceptions[number & 31];

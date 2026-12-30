@@ -142,7 +142,7 @@ value `0xCD`. The decrypted program begins at `PSP:0100` with `E9 4D 1B`,
 which is `jmp 0x1C50`. The flight code is not the 10KB stub. The stub
 decompresses `VDATA.DAT`.
 
-The port does not run the guest in that CPU mode. Unicorn follows the
+The port does not run the guest in that CPU mode. Its CPU follows the
 486 rule and would invalidate the queue, so the stub would never finish.
 `src/prefetch.cpp` runs the stub once, in a private machine, and the DOS
 loader (`execute` and overlay load) writes the plaintext in its place.
@@ -384,8 +384,8 @@ around `VDATA.DAT`. These facts come from an instruction trace under
 * INT 1Ch has to arrive through the guest's vector when the BIOS timer
   handler raises it. The port first answered it in the host, so the
   hooked handler never ran, and the wrapper stopped with error 2.
-* The simulator later executes `MOV EBX,TR6` (`0F 24 F3`). QEMU, and so
-  Unicorn, has no test registers; the port emulates them as plain
+* The simulator later executes `MOV EBX,TR6` (`0F 24 F3`). The CPU,
+  like QEMU, has no test registers; `Machine` emulates them as plain
   storage. This fits the old DOSBox report about `TRx` opcodes.
 
 Under the port, v1.05wp did not show the video card menu: the title was

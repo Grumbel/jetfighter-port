@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "cpu.h"
 #include "prefetch.hpp"
 #include <array>
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#include <unicorn/unicorn.h>
 
 namespace jf2 {
 namespace {
@@ -557,14 +557,15 @@ decrypt_prefetch_stub(std::span<const std::uint8_t> image) {
 
     uc_engine *cpu = nullptr;
     if (uc_open(UC_ARCH_X86, UC_MODE_16, &cpu) != UC_ERR_OK)
-        throw std::runtime_error("Unicorn: cannot open a prefetch CPU");
+        throw std::runtime_error("cannot open a prefetch CPU");
     struct Close {
         uc_engine *cpu;
         ~Close() { uc_close(cpu); }
     } close{cpu};
 
-    if (uc_mem_map(cpu, 0, 0x110000, UC_PROT_ALL) != UC_ERR_OK)
-        throw std::runtime_error("Unicorn: cannot map the prefetch machine");
+    std::vector<std::uint8_t> ram(0x110000);
+    if (uc_mem_map_ptr(cpu, 0, ram.size(), UC_PROT_ALL, ram.data()) != UC_ERR_OK)
+        throw std::runtime_error("cannot map the prefetch machine");
     Guest guest;
     guest.cpu = cpu;
 
@@ -704,7 +705,6 @@ decrypt_prefetch_stub(std::span<const std::uint8_t> image) {
                 uc_mem_write(cpu, start, raw.data(), raw.size());
             guest.ignore_writes = false;
             guest.writes.clear();
-            uc_ctl_flush_tb(cpu);
             const auto status = uc_emu_start(cpu, start, 0xffffffff, 0, 1);
             if (status != UC_ERR_OK)
                 throw std::runtime_error(std::string("prefetch stub stopped: ") +

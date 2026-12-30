@@ -338,7 +338,6 @@ void Machine::terminate(std::uint8_t code, unsigned reason, std::uint16_t keep) 
     if (parents_.empty()) {
         exited_ = true;
         exit_code_ = code;
-        stop_requested_ = true;
         uc_emu_stop(uc_);
         return;
     }

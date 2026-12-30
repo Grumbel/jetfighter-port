@@ -14,11 +14,16 @@ endif()
 option(JF2_WITH_SDL "Build the SDL3 window, sound and input" ON)
 include(CTest)
 include(GNUInstallDirs)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(UNICORN REQUIRED IMPORTED_TARGET unicorn)
 
 add_library(nuked_opl3 STATIC third_party/nuked-opl3/opl3.c)
 target_include_directories(nuked_opl3 SYSTEM PUBLIC third_party/nuked-opl3)
+
+# Compilers may not fuse the FPU's operations, so that it calculates the same everywhere.
+add_library(jf2_cpu STATIC src/cpu.c)
+set_target_properties(jf2_cpu PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
+target_compile_options(jf2_cpu PRIVATE -Wall -Wextra -ffp-contract=off)
+target_link_libraries(jf2_cpu PRIVATE m)
+target_include_directories(jf2_cpu PUBLIC src)
 
 add_library(jf2_machine STATIC
   src/bios.cpp src/dos.cpp src/dpmi.cpp src/drive.cpp src/flight_setup.cpp src/gamepad.cpp
@@ -28,7 +33,7 @@ add_library(jf2_machine STATIC
 target_include_directories(jf2_machine PUBLIC src)
 target_include_directories(jf2_machine SYSTEM PRIVATE third_party/font8x8)
 target_compile_options(jf2_machine PRIVATE -Wall -Wextra)
-target_link_libraries(jf2_machine PUBLIC PkgConfig::UNICORN PRIVATE nuked_opl3)
+target_link_libraries(jf2_machine PUBLIC jf2_cpu PRIVATE nuked_opl3)
 
 # The 3D models, read by native code. Rendering needs no GL at build time.
 add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp src/scene_capture.cpp
