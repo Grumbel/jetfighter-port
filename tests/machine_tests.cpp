@@ -261,11 +261,14 @@ void controls() {
     jf2::Settings settings;
     settings.new_view = false;
     settings.cockpit = jf2::cockpit::Use::always;
+    settings.g_forces = 2;
+    settings.vr_g_forces = 1;
     settings.controls = c;
     settings.save(box.root / "conf" / "settings.conf");
     jf2::Settings read;
     read.load(box.root / "conf" / "settings.conf");
-    expect(!read.new_view && read.cockpit == settings.cockpit &&
+    expect(!read.new_view && read.cockpit == settings.cockpit && read.g_forces == 2 &&
+               read.vr_g_forces == 1 &&
                read.controls.write() == c.write() && read.controls.invert_pitch &&
                read.controls.keys(Action::map) == Keys{0x47} &&
                !read.controls.button(Action::flare),

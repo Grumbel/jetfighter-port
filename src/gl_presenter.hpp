@@ -31,6 +31,7 @@ struct GlPresenterOptions {
     bool vr = false;                             // on a simulated headset, for draw()
     std::optional<SimulatedHead> simulated_head; // instead of a real one
     cockpit::Use cockpit = cockpit::Use::headset; // of the first two games
+    int g_forces = 1, vr_g_forces = 0;            // see g_forces()
 };
 
 // Shows the machine's picture with OpenGL. Where the picture is the 3D view
@@ -66,6 +67,9 @@ class GlPresenter {
     std::vector<std::uint32_t> snapshot(int &width, int &height);
 
     void cockpit(cockpit::Use use); // from the next picture on
+    // How much the pilot's head moves in that cockpit, in the window and on a headset:
+    // 0 not at all, 1 normally, 2 strongly. See pilot_motion.hpp.
+    void g_forces(int window, int headset);
 
     // The headset, with show(). It is started and ended by the thread, which reports
     // what came of it. Needs desktop OpenGL.

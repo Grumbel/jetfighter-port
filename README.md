@@ -88,14 +88,15 @@ boxes show the controls and how the game is played.
   savestate and stays as it is.
 - **Graphics**: the 3D view, `OpenGL` or `original`, the
   [3D cockpit](docs/cockpit.md#the-3d-cockpit) of the first two games, `headset only`, `on` or
-  `off`, and the VR headset, `off`, `on` or `auto`; see [docs/vr.md](docs/vr.md).
+  `off`, how much [g-forces and shaking](docs/cockpit.md#g-forces-and-shaking) move the
+  pilot's head in it, and the VR headset, `off`, `on` or `auto`; see [docs/vr.md](docs/vr.md).
   `Alt`+`F12` switches the view directly.
 - **Controls**: which buttons of the gamepad and which keys do what in a flight; see
   [docs/keys.md](docs/keys.md#other-keys-and-buttons).
 - **Full screen**, as `Alt`+`Enter`.
 
 The choices of the view, the cockpit and the controls are kept in `$XDG_CONFIG_HOME/jetfighter123/settings.conf`;
-`--native`, `--original` and `--cockpit` override it for one run. The headset is off at each start,
+`--native`, `--original`, `--cockpit` and `--g-forces` override it for one run. The headset is off at each start,
 unless `--vr` is given. JetFighter III has a view of its own on `F12`; it gets that key
 with `Ctrl`+`F12`. The menu is not there while an option such as `--free-flight` is still
 pressing the keys to a flight.
@@ -344,7 +345,7 @@ The formats of the earlier games are described in
 `src/world_state.cpp` reads the world of a running flight,
 `src/model_data.cpp` reads the files, `src/model_draw.cpp` turns a model into
 polygons and lines, `src/gl_view.cpp` draws them. `src/cockpit.cpp` is the model of the
-cockpit. `src/third_scene.cpp` reads
+cockpit, `src/pilot_motion.hpp` moves the pilot's head in it. `src/third_scene.cpp` reads
 a flight of JetFighter III, `src/textured_view.cpp` draws it, and
 `src/third_motion.cpp` moves between its pictures. With
 `cmake -DJF2_GAME_DIR=$PWD/local/jf2-105`, `ctest` also compares every model

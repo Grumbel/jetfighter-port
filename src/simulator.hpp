@@ -56,6 +56,8 @@ struct Simulator {
     unsigned ground_steps, sweep, briefed, menu_shown, hook, turned, sines, panned, time;
     unsigned throttle;     // in percent, a byte
     unsigned cockpit_kind; // 2: with another panel. 0: there is only one
+    unsigned step_shift;   // a byte: the lower, the smaller the steps of a turn
+    unsigned turn_load;    // what a turn adds to the load
 
     // ---- in data ----
     unsigned base;   // of the model being drawn

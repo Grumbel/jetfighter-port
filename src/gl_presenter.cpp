@@ -5,6 +5,7 @@
 #include "cockpit_view.hpp"
 #include "gl_view.hpp"
 #include "machine.hpp"
+#include "pilot_motion.hpp"
 #include "textured_view.hpp"
 #include "third_motion.hpp"
 #include "third_scene.hpp"
@@ -123,6 +124,9 @@ struct GlPresenter::Impl {
     std::unique_ptr<TexturedView> textured; // for JetFighter III
     std::unique_ptr<CockpitView> cockpit;   // for the first two games
     std::atomic<cockpit::Use> cockpit_use = cockpit::Use::headset;
+    std::atomic<int> g_forces = 1, vr_g_forces = 0;
+    PilotMotion pilot; // as of what is drawn now
+    unsigned pilot_generation = 0;
     std::optional<third::Palette> texture_palette;
     std::shared_ptr<const third::Picture> uploaded;
     std::map<std::uint32_t, std::shared_ptr<const TextureImage>> live; // the same
@@ -306,6 +310,43 @@ struct GlPresenter::Impl {
                (row >= 0 && column >= scene.panel[std::size_t(row)][0] &&
                 column <= scene.panel[std::size_t(row)][1]);
     }
+    // To be called for each picture. time is the machine's. True if the head moves on
+    // without a new frame.
+    bool move_pilot(const Frame &frame, double time) {
+        const bool on_headset = in_headset;
+        const bool felt =
+            with_cockpit(frame, on_headset) && (on_headset ? vr_g_forces : g_forces) > 0;
+        if (!felt || std::exchange(pilot_generation, frame.generation) != frame.generation)
+            pilot.forget();
+        if (!felt)
+            return false;
+        pilot.update(frame.scene->cockpit.flight, time, !menu);
+        return !pilot.calm();
+    }
+    // Moves an eye, in the axes of the scene's camera, with the pilot's head. Those of the
+    // head are the aircraft's. On a headset it never turns.
+    void shake_eye(const Scene &scene, bool on_headset, EyeView &eye) const {
+        const int level = on_headset ? vr_g_forces : g_forces;
+        if (!level)
+            return;
+        const PilotMotion::Pose pose = pilot.pose(on_headset ? 0.5 * level : level);
+        eye.position = eye.position + from_aircraft(scene, pose.position);
+        if (on_headset)
+            return;
+        const Quaternion head = head_turned(pose.yaw, pose.pitch, pose.roll);
+        const auto turned = [&](const Vec3 &v) { // of the camera
+            const Vec3 a = to_aircraft(scene, v);
+            const Vec3 r = rotate(head, {-a.x, a.y, -a.z});
+            return from_aircraft(scene, {-r.x, r.y, -r.z});
+        };
+        eye.forward = turned(eye.forward);
+        eye.up = turned(eye.up);
+    }
+    static Vec3 from_aircraft(const Scene &scene, const Vec3 &v) {
+        const auto &c = scene.cockpit;
+        const Vec3 w = c.right_to_left * v.x + c.up * v.y + c.forward * v.z;
+        return {dot(w, scene.right_to_left), dot(w, scene.up), dot(w, scene.forward)};
+    }
     // A direction or place, from the axes of the scene's camera to those of the aircraft.
     static Vec3 to_aircraft(const Scene &scene, const Vec3 &v) {
         const Vec3 w = scene.right_to_left * v.x + scene.up * v.y + scene.forward * v.z;
@@ -417,11 +458,13 @@ struct GlPresenter::Impl {
             }
         }
         for (int i = 0; i < 2; ++i) {
-            const EyeView &eye = eyes[std::size_t(i)];
+            EyeView &eye = eyes[std::size_t(i)];
             headset->begin_eye(i);
             view->clear(0, 0, eye.width, eye.height, {0, 0, 0});
             const Mat4 lens = projection(eye.left, eye.right, eye.down, eye.up_tangent, 0.05);
             const Mat4 seat = multiply(lens, look_along(eye.position, eye.forward, eye.up));
+            if (modelled) // but not the menu
+                shake_eye(*scene, true, eye);
             const auto picture = [&](std::span<const std::uint32_t> pixels,
                                      std::span<const std::uint8_t> hole, int w, int h,
                                      const Mat4 &space, const Mat4 &place) {
@@ -538,7 +581,7 @@ struct GlPresenter::Impl {
 
     void draw_now(int w, int h) {
         if (scenes.empty()) {
-            moves = false;
+            moves = move_pilot(*frame, machine_time(*frame));
             draw(*frame, w, h);
             return;
         }
@@ -764,7 +807,15 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
             const int rows = int(r.height * view_rows / picture_rows + 0.5);
             const double offset =
                 options.stereo ? (eye ? 0.5 : -0.5) * eye_distance / unit(*scene) : 0;
-            const Vec3 at = moment.eye + moment.right_to_left * -offset;
+            // The eye against the seat, which stays the original's without a cockpit.
+            EyeView from_seat;
+            from_seat.position.x = -offset * unit(*scene);
+            if (modelled)
+                shake_eye(*scene, false, from_seat);
+            const auto to_world = [&](const Vec3 &v) {
+                return moment.right_to_left * v.x + moment.up * v.y + moment.forward * v.z;
+            };
+            const Vec3 at = moment.eye + to_world(from_seat.position) * (1 / unit(*scene));
             GlView::Options look;
             // An original pixel is not square, but has this area.
             look.point_scale = float(std::sqrt(rows / view_rows * r.width / 320.0));
@@ -776,7 +827,8 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
             draw_world(*scene, left, 0, full, height,
                        projection((left - middle_x) * across, (left + full - middle_x) * across,
                                   -middle_y * upward, (height - middle_y) * upward, 0.05),
-                       look_along(at, moment.forward, moment.up), look, moment);
+                       look_along(at, to_world(from_seat.forward), to_world(from_seat.up)), look,
+                       moment);
             if (modelled) {
                 // The game's zoom enlarges the world, but not the panel. That is at the same
                 // place in both games, though the first has a higher view above it.
@@ -787,8 +839,6 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
                     return projection((left - middle_x) * wide, (left + full - middle_x) * wide,
                                       -middle * high, (height - middle) * high, 0.05);
                 };
-                EyeView from_seat;
-                from_seat.position.x = -offset * unit(*scene);
                 draw_cockpit(frame, left, 0, full, height, unzoomed(view_rows),
                              unzoomed(Scene{}.rows), from_seat, cockpit_look(frame, false));
             }
@@ -819,6 +869,8 @@ GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_un
     Impl &s = *impl_;
     s.options = options;
     s.cockpit_use = options.cockpit;
+    s.g_forces = options.g_forces;
+    s.vr_g_forces = options.vr_g_forces;
     if (options.vr && options.gles)
         throw std::runtime_error("a headset needs desktop OpenGL");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
@@ -911,6 +963,11 @@ std::vector<std::uint32_t> GlPresenter::snapshot(int &width, int &height) {
 
 void GlPresenter::cockpit(cockpit::Use use) { impl_->cockpit_use = use; }
 
+void GlPresenter::g_forces(int window, int headset) {
+    impl_->g_forces = window;
+    impl_->vr_g_forces = headset;
+}
+
 void GlPresenter::headset(HeadsetMode mode) {
     {
         const std::lock_guard lock(impl_->mutex);
@@ -949,9 +1006,11 @@ void GlPresenter::draw(Machine &machine, std::vector<std::uint32_t> image, const
     int width = 0, height = 0;
     impl_->size(width, height);
     // The scene stays the caller's.
-    impl_->draw(
-        {machine, std::move(image), std::shared_ptr<const Scene>(std::shared_ptr<void>{}, scene)},
-        width, height);
+    const Frame frame(machine, std::move(image),
+                      std::shared_ptr<const Scene>(std::shared_ptr<void>{}, scene));
+    impl_->in_headset = impl_->headset != nullptr;
+    impl_->move_pilot(frame, frame.time);
+    impl_->draw(frame, width, height);
 }
 
 void GlPresenter::show(Machine &machine, std::vector<std::uint32_t> image, const Scene *scene,

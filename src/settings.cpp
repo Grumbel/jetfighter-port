@@ -17,6 +17,10 @@ void Settings::load(const std::filesystem::path &path) {
             new_view = line.back() == '1';
         else if (line == "cockpit=0" || line == "cockpit=1" || line == "cockpit=2")
             cockpit = cockpit::Use(line.back() - '0');
+        else if (line == "g_forces=0" || line == "g_forces=1" || line == "g_forces=2")
+            g_forces = line.back() - '0';
+        else if (line == "vr_g_forces=0" || line == "vr_g_forces=1" || line == "vr_g_forces=2")
+            vr_g_forces = line.back() - '0';
         else
             controls.read(line);
     }
@@ -26,7 +30,9 @@ void Settings::save(const std::filesystem::path &path) const {
     std::error_code error; // shows when writing
     std::filesystem::create_directories(path.parent_path(), error);
     std::ofstream out(path);
-    out << "new_view=" << new_view << "\ncockpit=" << int(cockpit) << '\n' << controls.write();
+    out << "new_view=" << new_view << "\ncockpit=" << int(cockpit) << "\ng_forces=" << g_forces
+        << "\nvr_g_forces=" << vr_g_forces << '\n'
+        << controls.write();
     if (!out.flush())
         throw std::runtime_error("cannot write " + path.string());
 }

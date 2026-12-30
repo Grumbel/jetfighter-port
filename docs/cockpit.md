@@ -132,3 +132,36 @@ instruments are exchanged (`cockpit::Panel`).
   In the window the seat is left out, as it would hide the view behind.
 - **Head-up display.** Its symbols stay the game's, infinitely far away. The frame of the glass is the
   model's, as wide as that in JetFighter II.
+
+## G-forces and shaking
+
+In the 3D cockpit of JetFighter I and II the pilot's head moves (G-FORCES AND SHAKING on the
+menu's GRAPHICS page: off, normal or strong; `--g-forces off|normal|strong` for one run). A load
+presses it into the seat, acceleration pushes it back, braking throws it ahead, and a roll
+moves it to the side. The cockpit shakes with the afterburner, the gun, a missile that leaves or
+explodes nearby, a touchdown, a hit, in hard turns, close to a stall and while rolling on the
+ground. Only the eye moves, never the game, and only with the model; the original's panel stays.
+
+`src/pilot_motion.hpp` has the head on springs, by the same method as the port of F29 Retaliator.
+`SceneCapture::read_flight` takes what it needs from the player's record (0310, or 0300 in
+JetFighter I) at each picture. The offsets are the same in both games:
+
+| Offset | Content |
+| --- | --- |
+| +01 | 80h: crashed. 289A:0158 sets 20h, it seems for what is shot down |
+| +02 | 80h: on the ground, 10h: wheel brakes, 08h: afterburner |
+| +14, +18, +1C | place; a jump tells that the game has started over |
+| +42 | vertical speed, 32 bits, about 6 for a foot per second |
+| +56 | rate of pitch, from which the load is calculated |
+| +60 | rounds left for the gun |
+| +6C | speed, 3 for a knot |
+| +76 | angle of attack in degrees |
+
+The other records are 512 bytes apart. A weapon that is fired takes a free one, at the place of
+the aircraft; chaff and flares do not.
+
+The load is that of the head-up display (289A:D1D8): +56, shifted left by 2 less
+the byte at 2E48, twice, plus the word at 2F1A unless that is within 1 of 0. An eighth of this is
+the change of the load in tenths of g, downwards, from 1 g, or from -1 g while bit 1 of 00B7 says
+that the aircraft is upside down. In JetFighter I these are 2D22, 2DF0 and 0093. The word at
+2E0A (2CE4) also has the speed, in knots, but only while the page FLT INFO is shown.

@@ -4,6 +4,7 @@
 #pragma once
 #include "gl_view.hpp"
 #include "model_draw.hpp"
+#include "pilot_motion.hpp"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -49,6 +50,7 @@ struct Scene {
         int panned = 0;    // columns by which panel and display are too far right
         bool flat = false; // the panel of the F-22 and F-23
         double throttle = 0, roll = 0, pitch = 0; // left and nose down: up to 1
+        FlightState flight;
     } cockpit;
     std::optional<Vec3> light; // towards the sun or the moon
     double height = 0;         // of the eye above the ground, in units

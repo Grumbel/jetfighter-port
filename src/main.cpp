@@ -93,6 +93,8 @@ Without one of the first four, the game starts with its title and menus:
   --cockpit WHERE       a model of the cockpit in place of the instrument panel's
                         picture: "headset" (default), "always" or "never"; without
                         this it is as chosen in the menu. Not in JetFighter III
+  --g-forces LEVEL      how much the pilot's head moves in that model: "off",
+                        "normal" or "strong", in the window and on a headset
   --no-opengl           a window without OpenGL, which has only the original's view
   --window-size WxH     size of the window at the start; the view fills any shape
   --fullscreen          start in full screen
@@ -144,6 +146,7 @@ struct Options {
     bool program_set = false, state_set = false, full_burn = false;
     std::optional<bool> native; // or what the settings say
     std::optional<jf2::cockpit::Use> cockpit; // the same
+    std::optional<int> g_forces;              // the same, 0 to 2
 #ifdef JF2_GLES
     bool gles = true;
 #else
@@ -309,6 +312,11 @@ Options parse(int argc, char **argv) {
             options.cockpit = where == "never"     ? Use::never
                               : where == "headset" ? Use::headset
                                                    : Use::always;
+        } else if (arg == "--g-forces") {
+            const std::string level = value();
+            if (level != "off" && level != "normal" && level != "strong")
+                throw UsageError("--g-forces is off, normal or strong, not '" + level + "'");
+            options.g_forces = level == "off" ? 0 : level == "normal" ? 1 : 2;
         } else if (arg == "--vr")
             options.native = options.needs_opengl = options.vr = true;
         else if (arg == "--vr-head") {
@@ -673,6 +681,7 @@ class Session {
     unsigned slowest, late = 0;
     jf2::Settings settings;
     jf2::cockpit::Use cockpit = jf2::cockpit::Use::headset;
+    int g_forces = 1, vr_g_forces = 0;
     jf2::Menu menu;
     bool quit = false;
     jf2::HeadsetMode headset = jf2::HeadsetMode::off;
@@ -761,10 +770,12 @@ void Session::open_windows() {
     if (!options.headless) {
         settings.load(jf2::platform::config_directory() / "settings.conf");
         cockpit = options.cockpit.value_or(settings.cockpit);
+        g_forces = options.g_forces.value_or(settings.g_forces);
+        vr_g_forces = options.g_forces.value_or(settings.vr_g_forces);
         host = std::make_unique<jf2::SdlHost>(jf2::HostOptions{
             options.fullscreen, options.mute, options.square, options.opengl, options.needs_opengl,
             options.gles, options.stereo, options.vr, options.simulated_head, options.width,
-            options.height, cockpit, options.joystick});
+            options.height, cockpit, g_forces, vr_g_forces, options.joystick});
         native = host->presenter() && options.native.value_or(settings.new_view);
         headset_starts = options.vr;
         if (options.vr)
@@ -782,6 +793,8 @@ void Session::open_windows() {
         gl.hidden = true;
         gl.square_pixels = options.square;
         gl.cockpit = options.cockpit.value_or(cockpit);
+        gl.g_forces = options.g_forces.value_or(g_forces);
+        gl.vr_g_forces = options.g_forces.value_or(vr_g_forces);
         gl.width = options.width ? options.width : options.stereo || options.vr ? 1920 : 960;
         gl.height = options.height ? options.height : options.vr ? 960 : options.square ? 600 : 720;
         offscreen = std::make_unique<jf2::GlPresenter>(gl);
@@ -1176,7 +1189,29 @@ jf2::MenuPage Session::graphics_page() {
                                           present();
                                       save_settings();
                                   }});
-    if (!options.gles && (jf2::VrHeadset::supported() || options.simulated_head)) {
+    const bool headsets = !options.gles && (jf2::VrHeadset::supported() || options.simulated_head);
+    // Of the pilot's head in the 3D cockpit.
+    const auto forces = [this](std::string text, int &now, int &kept,
+                               std::array<const char *, 3> names) {
+        return jf2::MenuItem{.text = std::move(text),
+                             .value = [&now, names] { return names[std::size_t(now)]; },
+                             .change =
+                                 [this, &now, &kept](int step) {
+                                     kept = now = (now + step + 3) % 3;
+                                     host->presenter()->g_forces(g_forces, vr_g_forces);
+                                     if (paused())
+                                         present();
+                                     save_settings();
+                                 }};
+    };
+    if (!third) {
+        page.items.push_back(forces("G-forces and shaking", g_forces, settings.g_forces,
+                                    {"off", "normal", "strong"}));
+        if (headsets)
+            page.items.push_back(forces("G-forces on the headset", vr_g_forces,
+                                        settings.vr_g_forces, {"off", "gentle", "normal"}));
+    }
+    if (headsets) {
         page.items.push_back({.text = "VR headset",
                               .value =
                                   [this] {

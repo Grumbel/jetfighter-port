@@ -229,6 +229,79 @@ struct SceneCapture::Impl {
             next.panel[i] = {s16(raster, sim->panel + 4 * i), s16(raster, sim->panel + 4 * i + 2)};
     }
 
+    // ---- what the pilot feels, see docs/cockpit.md, "G-forces and shaking" ----
+    struct Slot { // of the aircraft, ships and weapons
+        bool used = false, wrecked = false;
+        double distance = 0; // from the player, in units
+    };
+    std::array<Slot, 16> slots{};
+    FlightState flight;
+    Vec3 flown_to;      // the player's place at the last picture
+    double sinking = 0; // units of 1/6 foot per second
+    int rounds = 0, waiting = 0;
+
+    void read_flight() {
+        const unsigned record = sim->aircraft_records;
+        const auto s32_low = [&](unsigned offset) { // low word first
+            return std::int32_t(std::uint32_t(u16(vars, offset + 2)) << 16 | u16(vars, offset));
+        };
+        const auto place = [&](unsigned of) {
+            return Vec3{s32_low(of + 0x14) / 256.0, s32_low(of + 0x18) / 256.0,
+                        s32_low(of + 0x1c) / 256.0};
+        };
+        const auto shock = [&](double strength) {
+            ++flight.shocks;
+            flight.shock = strength;
+        };
+        const Vec3 at = place(record);
+        const double way = length(at - flown_to);
+        flown_to = at;
+        waiting = way > 0 ? 0 : waiting + 1;
+        flight.moving = waiting < 5;
+        // After a crash the game starts over. No aircraft gets that far in one picture.
+        const bool elsewhere = way > 500;
+        flight.flight += elsewhere;
+
+        // 289A:D1D8, as on the head-up display.
+        const int shift = 2 - u8(vars, sim->step_shift), turn = s16(vars, sim->turn_load);
+        const int pull = s16(vars, record + 0x56) * (1 << std::clamp(shift, 0, 2)) * 2 +
+                         (std::abs(turn) > 1 ? turn : 0);
+        flight.load = (u8(vars, low(0xb7)) & 2 ? -1 : 1) - (pull >> 3) / 10.0;
+        flight.speed = s16(vars, record + 0x6c) / 3.0;
+        flight.roll = -next.cockpit.roll;
+        flight.angle_of_attack = s16(vars, record + 0x76);
+        const unsigned state = u8(vars, record + 2);
+        flight.burner = state & 0x08;
+        const bool ground = state & 0x80;
+        flight.wrecked = u8(vars, record + 1) & 0xa0;
+        if (ground && !flight.ground && !elsewhere && !flight.wrecked)
+            shock(std::clamp(sinking / 500, 0.15, 0.9));
+        flight.ground = ground;
+        sinking = -s32_low(record + 0x42);
+        const int left = s16(vars, record + 0x60);
+        flight.shots += left < rounds;
+        rounds = left;
+
+        for (unsigned i = 1; i < slots.size(); ++i) {
+            const unsigned other = record + 512 * i;
+            const Slot before = slots[i];
+            Slot &now = slots[i];
+            now.used = u8(vars, other) & 0x40;
+            now.wrecked = now.used && u8(vars, other + 1) & 0xa0;
+            if (now.used)
+                now.distance = length(place(other) - at);
+            constexpr double near = 40, reach = 250; // 18 and 115 metres
+            if (elsewhere)
+                continue;
+            if (now.used && !before.used && now.distance < near)
+                shock(0.35); // it has just left
+            else if (before.used && !before.wrecked && (now.wrecked || !now.used) &&
+                     now.distance < reach)
+                shock(1 - 0.8 * now.distance / reach);
+        }
+        next.cockpit.flight = flight;
+    }
+
     // The model has a canopy and the pilot's helmet, a ball, around the eye.
     void clear_view_ahead(std::size_t begin, const Vec3 &forward) {
         auto &all = next.list.primitives;
@@ -269,6 +342,7 @@ struct SceneCapture::Impl {
         next.page = u16(raster, sim->page);
         next.rows = sim->rows;
         read_panel();
+        read_flight();
         // JetFighter II has its pages 4000 apart, JetFighter I 2000.
         std::swap(scenes[next.page >> 13], next);
     }

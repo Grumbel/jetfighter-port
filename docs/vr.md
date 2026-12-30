@@ -47,6 +47,10 @@ built with it.
 | Status bar of the outside views | 0.7 m ahead |
 | Menus, map, briefings | on a screen 2 m ahead |
 
+G-FORCES ON THE HEADSET is off at first, as it can make sick. It moves the cockpit around the
+player, at half the strength of that in the window, but never turns the view. See
+[cockpit.md](cockpit.md#g-forces-and-shaking).
+
 With 3D COCKPIT "off" (`--cockpit never`), the panel is the game's picture 0.7 m ahead, with
 the frame of the glass, and its outer columns go on to the sides and back as a tub.
 

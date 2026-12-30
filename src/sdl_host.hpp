@@ -27,6 +27,7 @@ struct HostOptions {
     std::optional<SimulatedHead> simulated_head; // instead of a real one
     int width = 0, height = 0; // of the window; 0: chosen by the shape of the picture
     cockpit::Use cockpit = cockpit::Use::headset;
+    int g_forces = 1, vr_g_forces = 0; // see GlPresenter
     std::string joystick;      // part of a name, "none", or empty for the default
 };
 

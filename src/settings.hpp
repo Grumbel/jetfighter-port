@@ -12,6 +12,9 @@ namespace jf2 {
 struct Settings {
     bool new_view = true; // draw the 3D view with OpenGL, and not show the original's
     cockpit::Use cockpit = cockpit::Use::headset;
+    // Of the head in that cockpit: 0 none, 1 normal, 2 strong. On a headset half as strong,
+    // and off at first, where it can make sick.
+    int g_forces = 1, vr_g_forces = 0;
     Controls controls;
 
     // As lines of "key=value". What a file does not have, or has wrong, stays as it is.

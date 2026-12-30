@@ -512,6 +512,8 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
         gl.fullscreen = options.fullscreen;
         gl.square_pixels = options.square_pixels;
         gl.cockpit = options.cockpit;
+        gl.g_forces = options.g_forces;
+        gl.vr_g_forces = options.vr_g_forces;
         gl.width = options.width ? options.width : options.stereo ? 1600 : 960;
         gl.height = options.height                            ? options.height
                     : options.square_pixels || options.stereo ? 600
