@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+version = 1
+
+[[annotations]]
+path = ["**.md", ".gitignore", ".clang-format", "VERSION", "flake.lock", "mk/r36s/games.txt", "mk/r36s/port.json"]
+SPDX-FileCopyrightText = "Ingo Ruhnke <grumbel@gmail.com>"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = ["third_party/font8x8/font8x8_basic.h"]
+SPDX-FileCopyrightText = "Daniel Hepper, Marcel Sondaar and International Business Machines"
+SPDX-License-Identifier = "LicenseRef-PublicDomain"
+
+[[annotations]]
+path = ["third_party/nuked-opl3/opl3.*"]
+SPDX-FileCopyrightText = "2013-2020 Nuke.YKT"
+SPDX-License-Identifier = "LGPL-2.1-or-later"
+
+[[annotations]]
+path = ["tools/shr/blast.*"]
+SPDX-FileCopyrightText = "2003, 2012, 2013 Mark Adler"
+SPDX-License-Identifier = "Zlib"

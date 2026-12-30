@@ -112,7 +112,7 @@ let
       done < <("$objdump" -p "$file" | awk '/DLL Name/{print $3}')
     }
     copy_imports $out/jetfighter123.exe
-    cp ${../LICENSE} $out/COPYING.txt
+    cp ${../LICENSES/GPL-3.0-or-later.txt} $out/COPYING.txt
     cp -r ${notices} $out/licenses
     cat > $out/README.txt <<EOF
     JetFighter123 ${version}

@@ -211,11 +211,9 @@ music. The port emulates both, and the `JF3.CFG` it writes selects them.
 For scripted runs without a display, `--headless --run-ms MS` takes timed
 `--key`, `--pad`, `--stick`, `--screenshot`, `--wav`, `--dump` and `--trace`
 options; see `--help`. Build from source inside `nix develop`:
-
-```sh
-cmake -S . -B build && cmake --build build
-ctest --test-dir build
-```
+`jetfighter123-build` builds, `jetfighter123-run` builds and starts it and `jetfighter123-run-gdb` does so in
+the debugger; the files go to `/tmp/jetfighter123-build` or `$JETFIGHTER123_BUILD_DIR`.
+`ctest --test-dir "$JETFIGHTER123_BUILD_DIR"` runs the tests.
 
 `src/flight_setup.cpp` starts flights without the menu,
 `src/machine.cpp` is the CPU's memory, ports and interrupts, `src/bios.cpp` and

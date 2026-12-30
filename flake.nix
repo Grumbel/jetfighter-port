@@ -216,11 +216,10 @@
           launcher = self.packages.${system}.jf2-dosbox;
           jf3Launcher = self.packages.${system}.jf3-dosbox;
           extractShr = self.packages.${system}.jf2-extract-shr;
-        in {
-          version = pkgs.runCommand "jetfighter123-version" { } ''
-            test "$(${self.packages.${system}.jetfighter123}/bin/jetfighter123 --version)" = "jetfighter123 ${version}"
-            touch $out
-          '';
+        in import ./nix/checks.nix {
+          inherit pkgs self version;
+          programs = { jetfighter123 = self.packages.${system}.jetfighter123; };
+        } // {
           jf1-dosbox = jf1Launcher;
           jf2-dosbox = launcher;
           jf3-dosbox = jf3Launcher;
@@ -296,7 +295,13 @@
         });
 
       devShells = eachSystem (system:
-        let pkgs = import nixpkgs { inherit system; };
+        let
+          pkgs = import nixpkgs { inherit system; };
+          dev = import ./nix/dev-commands.nix {
+            inherit pkgs;
+            game = "jetfighter123";
+            libraries = vrLibraries.${system};
+          };
         in {
           # For tests/cpu.sh, which compares src/cpu.c with Unicorn.
           unicorn = pkgs.mkShell {
@@ -312,7 +317,7 @@
         } // {
           default = pkgs.mkShell {
             inputsFrom = [ self.packages.${system}.jetfighter123 ];
-            packages = [
+            packages = dev.packages ++ [
               pkgs.nasm
               pkgs.dosbox-x
               pkgs._7zz
@@ -325,16 +330,16 @@
               self.packages.${system}.unpack-jetfighter3
             ];
             shellHook = ''
-              # For --vr with SteamVR, see postFixup of jetfighter123.
-              export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath vrLibraries.${system}}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+              ${dev.shellHook}
               case $- in
                 *i*)
                   printf '%s\n' \
                     'JetFighter I, II and III' \
                     '========================' \
-                    '  cmake -S . -B build && cmake --build build && ctest --test-dir build' \
-                    '  build/jetfighter123 <game-dir>       (local/jf2-105, ../jetfighter, local/jf3-cd, local/jffb)' \
-                    '  build/jetfighter-viewer <game-dir>   (local/jf2-105, local/jf3-cd, local/jffb)' \
+                    '  jetfighter123-build                  Build; ctest --test-dir "$JETFIGHTER123_BUILD_DIR" tests' \
+                    '  jetfighter123-run-gdb <game-dir>     Build and run in the debugger' \
+                    '  jetfighter123-run <game-dir>         (local/jf2-105, ../jetfighter, local/jf3-cd, local/jffb)' \
+                    '  $JETFIGHTER123_BUILD_DIR/jetfighter-viewer <game-dir>   (local/jf2-105, local/jf3-cd, local/jffb)' \
                     '  jf1-dosbox                           JetFighter I in DOSBox-X' \
                     '  jf2-dosbox                           JetFighter II v1.05wp in DOSBox-X' \
                     '  jf2-dosbox --install-only            Unpack JetFighter II without DOSBox-X' \

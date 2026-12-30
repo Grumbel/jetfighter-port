@@ -247,7 +247,7 @@ let
         find $out -type l >&2
         exit 1
       fi
-      cp ${../LICENSE} $out/jetfighter123/COPYING.txt
+      cp ${../LICENSES/GPL-3.0-or-later.txt} $out/jetfighter123/COPYING.txt
       cp -r ${notices} $out/jetfighter123/licenses
       mkdir $out/jetfighter123/games
       cp ${../mk/r36s}/games.txt $out/jetfighter123/games/README.txt
