@@ -66,7 +66,7 @@ void instruments(cockpit::Panel panel, const char *name) {
             outside += v.column < 0 || v.column > 320 || v.row < 119 || v.row > 200;
         }
         for (std::size_t j = 0; j + 2 < all.size(); j += 3)
-            if (hit(middle, &all[j]) < 0.999) {
+            if (all[j].a && hit(middle, &all[j]) < 0.999) { // a ball may be before its case
                 ++hidden;
                 std::printf("%s panel: column %g, row %g is hidden at %g,%g,%g\n", name,
                             (t[0].column + t[1].column + t[2].column) / 3,

@@ -116,14 +116,17 @@ places, with three displays side by side. Both sets fit into the same panel, so 
 instruments are exchanged (`cockpit::Panel`).
 
 - **Live instruments.** Displays, keys and dials show their places of the game's
-  picture, so all they tell comes from the game. The buttons around the displays, the knobs
-  and all that is on the consoles are decoration. Seen from the seat, every instrument is in
+  picture, so all they tell comes from the game. The buttons around the displays, the small
+  switches and all that is on the consoles are decoration. What the original paints
+  around them is modelled: marks between the buttons, cut corners, seams, lamps, screws, and the
+  striped lever at the left, which has the game's colors. Seen from the seat, every instrument is in
   the same direction as in the original; `tests/vr_tests.cpp` checks that, and that nothing hides
   one.
 - **Moving parts.** The stick follows the game's, the throttle its percentage.
 - **Light.** The game's panel looks the same day and night. The model is lit by the sky's
   color straight above and by the sun or moon, so it is dark at night. The instruments keep
-  their colors.
+  their colors. The panel's sheet has the two grays of the original's in turn, at the size of its
+  pixels, and is darker below the edge of the shield.
 - **Looking around.** The cockpit is fixed to the aircraft, whichever way the game's own view keys
   look. The game does not draw instruments out of its picture; they keep what they showed last.
   In the window the seat is left out, as it would hide the view behind.

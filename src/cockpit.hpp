@@ -19,8 +19,10 @@ enum class Panel { round, flat };
 
 struct Vertex {
     float x, y, z, normal_x, normal_y, normal_z;
-    std::uint8_t r, g, b, a; // a 0: shines by itself
-    float column, row;       // of the game's picture, or negative
+    std::uint8_t r, g, b, a; // a 0: shines by itself, with the colors of the picture
+    // Of the game's picture. With a 255 they are for the grain of the panel's sheet.
+    // Elsewhere both are negative, and a row of -2 is for something glossy.
+    float column, row;
 };
 // Where to use it in place of the picture.
 enum class Use { never, headset, always };

@@ -53,11 +53,39 @@ void main() {
         COLOR = vec4(SAMPLE(u_picture, texel / vec2(320.0, 200.0)).rgb, 1.0);
         return;
     }
-    vec3 normal = normalize(v_normal);
-    if (dot(normal, u_eye - v_place) < 0.0)
+    vec3 color = v_color.rgb;
+    if (v_texel.x >= 0.0) {
+        // Two grays in turn, as the original paints its metal.
+        vec2 wave = sin(v_texel * 3.14159265);
+        float grain = clamp(wave.x * wave.y * 3.0, -1.0, 1.0);
+#ifdef SMOOTH
+        vec2 size = fwidth(v_texel);
+        grain *= clamp(1.6 - 2.0 * max(size.x, size.y), 0.0, 1.0);
+#endif
+        color *= 1.0 + 0.11 * grain;
+    }
+#ifdef SMOOTH
+    else {
+        // Rough paint, as long as its grains are larger than a pixel.
+        vec3 cell = v_place * 700.0;
+        vec3 size = fwidth(cell);
+        float rough = fract(sin(dot(floor(cell), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+        color *= 1.0 + 0.06 * (rough - 0.5) * clamp(1.5 - max(size.x, max(size.y, size.z)), 0.0, 1.0);
+    }
+#endif
+    vec3 normal = normalize(v_normal), to_eye = normalize(u_eye - v_place);
+    if (dot(normal, to_eye) < 0.0)
         normal = -normal;
     vec3 light = u_ambient * (0.75 + 0.25 * normal.y) + vec3(max(dot(normal, u_sun), 0.0));
-    COLOR = vec4(min(v_color.rgb * light, 1.0), u_opacity);
+    vec3 seen = color * light;
+    if (v_texel.y < -1.5) {
+        // The bright sky and the sun on the metal.
+        vec3 mirrored = reflect(-to_eye, normal);
+        float sky = smoothstep(0.35, 0.95, mirrored.y);
+        float sun = pow(max(dot(mirrored, normalize(u_sun + vec3(0.0, 0.0001, 0.0))), 0.0), 24.0);
+        seen += color * u_ambient * sky * 0.45 + vec3(sun * length(u_sun) * 0.35);
+    }
+    COLOR = vec4(min(seen, 1.0), u_opacity);
 }
 )";
 constexpr Mat4 unmoved{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
