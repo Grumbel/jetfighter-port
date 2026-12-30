@@ -528,14 +528,14 @@ runs of bytes are short, but tables, variables and most routines have a
 counterpart at another address; [jetfighter1.md](jetfighter1.md) has them and
 what differs.
 
-Two DOS results in a trace of this launch are the program's own memory
-use, not a missing service. The overlay loader allocates a block, then
-reads `EDATA.DAT` (265160 bytes) in 32KB pairs that step a segment by
-64KB, which walks through an MCB the program still owns. A later
-`AH=4Ah` then reports error 7, "memory control block destroyed", and
-the flight continues. `AH=67h` with `BX=20` is the C runtime asking for
-the handle count DOS 5 already has; the port accepts 20 through 40,
-which is its handle table.
+`AH=67h` with `BX=20` in a trace of this launch is the C runtime asking for
+the handle count DOS 5 already has; the port accepts 20 through 255.
 
-`AH=52h` (Get List of Lists) is not implemented. The call returns
-"invalid function" and the flight continues.
+Before it loads the overlay, `JF.EXE` asks for the List of Lists
+(`AH=52h`) and takes the first memory block from the word in front of it.
+It walks the chain from there, frees every block of its own but the program
+and its new stack, among them the 480K it had allocated to measure memory,
+and then grows its own block. The port answers with a list that has only
+this word; all else in it is FFFFh. Without the call the 480K stay allocated,
+`EDATA.DAT` (265160 bytes) is read over their memory control block, and a later
+`AH=4Ah` reports error 7, "memory control block destroyed".

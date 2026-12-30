@@ -75,6 +75,15 @@ int run(Sandbox &box, const Bytes &code, const std::function<void(jf2::Machine &
 void exit_code() {
     Sandbox box;
     expect(run(box, {0xb8, 0x2a, 0x4c, 0xcd, 0x21}) == 42, "AH=4Ch exit code");
+    // The chain of memory blocks from AH=52h leads to the program's own block and ends:
+    // 100: mov ah,52h; int 21h; mov ax,es:[bx-2]; mov bx,cs; xor cl,cl
+    // 10c: mov es,ax; inc ax; cmp ax,bx; jne 115h; mov cl,1
+    // 115: add ax,es:[3]; cmp byte es:[0],5ah; jne 10ch; mov al,cl; mov ah,4ch; int 21h
+    expect(run(box, {0xb4, 0x52, 0xcd, 0x21, 0x26, 0x8b, 0x47, 0xfe, 0x8c, 0xcb, 0x30, 0xc9,
+                     0x8e, 0xc0, 0x40, 0x39, 0xd8, 0x75, 0x02, 0xb1, 0x01, 0x26, 0x03, 0x06,
+                     0x03, 0x00, 0x26, 0x80, 0x3e, 0x00, 0x00, 0x5a, 0x75, 0xea, 0x88, 0xc8,
+                     0xb4, 0x4c, 0xcd, 0x21}) == 1,
+           "AH=52h leads to the memory blocks");
     // mov bx,cs / xor / ret: a near return from a COM program reaches INT 20h
     expect(run(box, {0xc3}) == 0, "COM return ends the program");
 }

@@ -15,6 +15,8 @@ namespace {
 // Programs start above 64K, as LOADFIX arranges, so that old EXEPACK stubs
 // do not depend on address wrap-around. MCBs live in guest memory.
 constexpr std::uint16_t arena = 0x1000, arena_end = 0xa000;
+// The "list of lists" of AH=52h, in the ROM segment between the interrupt stubs and the fonts.
+constexpr std::uint16_t lists_segment = 0xf000, lists_offset = 0x2010;
 constexpr std::array<int, 14> saved_registers{
     UC_X86_REG_AX, UC_X86_REG_BX, UC_X86_REG_CX, UC_X86_REG_DX,   UC_X86_REG_SI,
     UC_X86_REG_DI, UC_X86_REG_BP, UC_X86_REG_SP, UC_X86_REG_DS,   UC_X86_REG_ES,
@@ -951,6 +953,17 @@ void Machine::dos_call(unsigned function) {
     case 0x62:
         reg(UC_X86_REG_BX, psp_);
         break;
+    case 0x52: {
+        // Of DOS's own tables only the chain of memory blocks exists, whose start is in
+        // front of the list. FFFFh in the list itself ends every other chain at once.
+        // Written for each call, so that it is also there after loading an older savestate.
+        const auto lists = linear(lists_segment, lists_offset);
+        poke16(lists - 2, arena);
+        write(lists, std::vector<std::uint8_t>(0x40, 0xff));
+        reg(UC_X86_REG_ES, lists_segment);
+        reg(UC_X86_REG_BX, lists_offset);
+        break;
+    }
     case 0x67: // DOS 3.3+ set handle count. The runtime asks for 20.
         if (bx < 20 || bx > 255)
             throw DosError(4, "too many open files");
