@@ -87,8 +87,8 @@ boxes show the controls and how the game is played.
   state directory. What a game itself has written, such as the pilots, is not part of a
   savestate and stays as it is.
 - **Graphics**: the 3D view, `OpenGL` or `original`, the
-  [3D cockpit](docs/cockpit.md#the-3d-cockpit) of the first two games, `headset only`, `on` or
-  `off`, how much [g-forces and shaking](docs/cockpit.md#g-forces-and-shaking) move the
+  [3D cockpit](docs/cockpit.md#the-3d-cockpit) of the first two games, `on`, the default, `off` or
+  `headset only`, how much [g-forces and shaking](docs/cockpit.md#g-forces-and-shaking) move the
   pilot's head in it, its field of view in the window (60 to 120 degrees), and the VR headset, `off`, `on` or `auto`; see [docs/vr.md](docs/vr.md).
   `Alt`+`G` switches the view directly.
 - **Controls**: which buttons of the gamepad and which keys do what in a flight; see
@@ -300,7 +300,7 @@ from the CD, and the displays of the cockpit come from the running game.
 
 JetFighter I and II have only a picture of their instrument panel. In its place the port
 can put a model of the whole cockpit, whose instruments are those of the running game. It is
-there on a headset, and with `--cockpit always` or the menu also in the window. See
+there in the window and on a headset, unless the menu or `--cockpit` says otherwise. See
 [docs/cockpit.md](docs/cockpit.md#the-3d-cockpit).
 
 `--vr` shows the same on a headset through OpenXR (SteamVR, Monado, WiVRn), with

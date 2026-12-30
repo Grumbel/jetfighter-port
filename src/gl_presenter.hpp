@@ -30,7 +30,7 @@ struct GlPresenterOptions {
     bool stereo = false;                         // side by side, for crossed or parallel viewing
     bool vr = false;                             // on a simulated headset, for draw()
     std::optional<SimulatedHead> simulated_head; // instead of a real one
-    cockpit::Use cockpit = cockpit::Use::headset; // of the first two games
+    cockpit::Use cockpit = cockpit::Use::always; // of the first two games
     int g_forces = 1, vr_g_forces = 0;            // see g_forces()
     int fov = 90;                                 // see fov()
 };

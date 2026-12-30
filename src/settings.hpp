@@ -11,7 +11,7 @@ namespace jf2 {
 // What the menu of the port changes and keeps for the next start.
 struct Settings {
     bool new_view = true; // draw the 3D view with OpenGL, and not show the original's
-    cockpit::Use cockpit = cockpit::Use::headset;
+    cockpit::Use cockpit = cockpit::Use::always;
     // Of the head in that cockpit: 0 none, 1 normal, 2 strong. On a headset half as strong,
     // and off at first, where it can make sick.
     int g_forces = 1, vr_g_forces = 0;

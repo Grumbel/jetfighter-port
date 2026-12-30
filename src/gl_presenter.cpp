@@ -124,7 +124,7 @@ struct GlPresenter::Impl {
     std::unique_ptr<GlView> view;
     std::unique_ptr<TexturedView> textured; // for JetFighter III
     std::unique_ptr<CockpitView> cockpit;   // for the first two games
-    std::atomic<cockpit::Use> cockpit_use = cockpit::Use::headset;
+    std::atomic<cockpit::Use> cockpit_use = cockpit::Use::always;
     std::atomic<int> g_forces = 1, vr_g_forces = 0, fov = 90;
     PilotMotion pilot; // as of what is drawn now
     unsigned pilot_generation = 0;

@@ -700,7 +700,7 @@ class Session {
     jf2::Governor governor;
     unsigned slowest, late = 0;
     jf2::Settings settings;
-    jf2::cockpit::Use cockpit = jf2::cockpit::Use::headset;
+    jf2::cockpit::Use cockpit = jf2::cockpit::Use::always;
     int g_forces = 1, vr_g_forces = 0, fov = 90;
     jf2::Menu menu;
     bool quit = false;
