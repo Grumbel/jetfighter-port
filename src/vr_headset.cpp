@@ -81,7 +81,8 @@ struct Gl {
     F(void, GetIntegerv, unsigned, int *)                                                          \
     F(void, Disable, unsigned)                                                                     \
     F(void, ClearColor, float, float, float, float)                                                \
-    F(void, Clear, unsigned)
+    F(void, Clear, unsigned)                                                                       \
+    F(unsigned, GetError)
 #define JF2_VR_DECLARE(result, name, ...) result (*name)(__VA_ARGS__) = nullptr;
     JF2_VR_FUNCTIONS(JF2_VR_DECLARE)
 #undef JF2_VR_DECLARE
@@ -92,6 +93,10 @@ struct Gl {
         throw std::runtime_error("OpenGL function gl" #name " is missing");
         JF2_VR_FUNCTIONS(JF2_VR_LOAD)
 #undef JF2_VR_LOAD
+    }
+    // SteamVR takes errors that are already there for its own.
+    void forget_errors() const {
+        for (int i = 0; i < 64 && GetError(); i++) {}
     }
 };
 
@@ -328,7 +333,7 @@ struct VrHeadset::Impl {
             enabled.push_back(XR_MNDX_EGL_ENABLE_EXTENSION_NAME);
             if (!has(enabled[1]))
                 throw std::runtime_error("the OpenXR runtime does not support EGL, which the "
-                                         "window uses; try SDL_VIDEODRIVER=x11");
+                                         "Wayland window needs; update it");
         }
 #endif
         const bool knows_presence = has(XR_EXT_USER_PRESENCE_EXTENSION_NAME);
@@ -386,6 +391,7 @@ struct VrHeadset::Impl {
         XrSessionCreateInfo start{XR_TYPE_SESSION_CREATE_INFO};
         start.next = binding;
         start.systemId = system;
+        gl.forget_errors();
         check(xrCreateSession(instance, &start, &session), "session");
         XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
         local.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
@@ -414,6 +420,7 @@ struct VrHeadset::Impl {
             chain.sampleCount = chain.faceCount = chain.arraySize = chain.mipCount = 1;
             chain.width = sizes[i].recommendedImageRectWidth;
             chain.height = sizes[i].recommendedImageRectHeight;
+            gl.forget_errors();
             check(xrCreateSwapchain(session, &chain, &e.chain), "pictures");
             check(xrEnumerateSwapchainImages(e.chain, 0, &count, nullptr), "pictures");
             e.images.assign(count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR});
@@ -482,6 +489,7 @@ struct VrHeadset::Impl {
         XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState state{XR_TYPE_FRAME_STATE};
         XrFrameBeginInfo start{XR_TYPE_FRAME_BEGIN_INFO};
+        gl.forget_errors();
         if (XR_FAILED(xrWaitFrame(session, &wait, &state)) ||
             XR_FAILED(xrBeginFrame(session, &start))) {
             running = false; // no longer paced; poll() tells whether this is the end
@@ -541,6 +549,7 @@ struct VrHeadset::Impl {
                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
         }
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        gl.forget_errors();
         xrReleaseSwapchainImage(e.chain, &release);
     }
 
@@ -564,6 +573,7 @@ struct VrHeadset::Impl {
         end.environmentBlendMode = blend;
         end.layerCount = drawn;
         end.layers = drawn ? &layers : nullptr;
+        gl.forget_errors();
         xrEndFrame(session, &end);
     }
 #endif
@@ -574,42 +584,6 @@ bool VrHeadset::supported() {
     return true;
 #else
     return false;
-#endif
-}
-
-void VrHeadset::prepare_video() {
-#ifndef _WIN32
-    // SteamVR takes GLX contexts only. SDL_VIDEODRIVER still has its say.
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
-#endif
-}
-
-bool VrHeadset::configured() {
-#if !defined(JF2_OPENXR)
-    return false;
-#elif defined(_WIN32)
-    return true;
-#else
-    if (std::getenv("XR_RUNTIME_JSON"))
-        return true;
-    // Where the loader looks, see the specification of OpenXR's loader.
-    std::vector<std::filesystem::path> places{platform::config_directory().parent_path(),
-                                              "/etc/xdg", "/etc", "/usr/local/etc"};
-    if (const char *const system = std::getenv("XDG_CONFIG_DIRS")) {
-        const std::string list = system;
-        for (std::size_t from = 0, to; from < list.size(); from = to + 1) {
-            to = std::min(list.find(':', from), list.size());
-            places.emplace_back(list.substr(from, to - from));
-        }
-    }
-    std::error_code ignored;
-    return std::ranges::any_of(places, [&](const std::filesystem::path &place) {
-        for (const char *const name :
-             {"active_runtime.json", "active_runtime.x86_64.json", "active_runtime.aarch64.json"})
-            if (std::filesystem::exists(place / "openxr/1" / name, ignored))
-                return true;
-        return false;
-    });
 #endif
 }
 

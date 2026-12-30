@@ -495,9 +495,6 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     // Leave SIGINT to the OS so that Ctrl-C works whatever the guest does.
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetAppMetadata("JetFighter", nullptr, nullptr);
-    // The menu can start a headset later, when it is too late to choose the driver.
-    if (options.opengl && (options.vr || VrHeadset::configured()))
-        VrHeadset::prepare_video();
     // The keyboard is in the window, but the player looks at the headset.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));

@@ -25,11 +25,6 @@ struct SimulatedHead {
 class VrHeadset {
   public:
     static bool supported(); // built with OpenXR
-    // To be called before the window is made: chooses the video driver whose
-    // contexts most runtimes accept.
-    static void prepare_video();
-    // Whether this computer seems to have an OpenXR runtime, without starting it.
-    static bool configured();
     // Throws if there is no headset.
     VrHeadset(GlLoader loader, const std::optional<SimulatedHead> &simulated);
     ~VrHeadset();

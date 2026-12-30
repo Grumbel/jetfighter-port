@@ -94,8 +94,7 @@ fast enough. In JetFighter III the world moves smoothly as well, see
 `src/vr_math.hpp` the geometry, `GlPresenter::Impl::draw_headset` puts the parts
 above in place. The session follows that of the F/A-18 Interceptor port.
 
-SteamVR only takes GLX contexts, so `--vr` prefers X11 (XWayland);
-`SDL_VIDEODRIVER` overrides that. SteamVR also looks for libuuid, libGL, libEGL and
+The window can be on Wayland (EGL, `XR_MNDX_egl_enable`) or X11 (GLX). SteamVR looks for libuuid, libGL, libEGL and
 the Vulkan loader by name, which fails on NixOS. The port loads them first, from
 the search path the Nix package gives it.
 
