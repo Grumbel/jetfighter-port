@@ -87,8 +87,8 @@
           # Runs the original JetFighter I, II and III program files on Unicorn
           # (with DPMI for JetFighter III), with SDL3 and OpenGL in place of DOS
           # and the PC hardware. Game files are a runtime argument.
-          jetfighterPort = pkgs.stdenv.mkDerivation {
-            pname = "jetfighter-port";
+          jetfighter123 = pkgs.stdenv.mkDerivation {
+            pname = "jetfighter123";
             version = "0.1.0";
             src = pkgs.lib.fileset.toSource {
               root = ./.;
@@ -105,17 +105,17 @@
             # store; src/vr_headset.cpp loads them first.
             postFixup = ''
               patchelf --add-rpath ${pkgs.lib.makeLibraryPath vrLibraries.${system}} \
-                "$out/bin/jetfighter-port"
+                "$out/bin/jetfighter123"
             '';
             doCheck = true;
             meta = {
               description = "Linux port of JetFighter I, II and III";
-              mainProgram = "jetfighter-port";
+              mainProgram = "jetfighter123";
             };
           };
         in {
-          default = jetfighterPort;
-          jetfighter-port = jetfighterPort;
+          default = jetfighter123;
+          jetfighter123 = jetfighter123;
           jf1-dosbox = jf1Dosbox;
           jf2-dosbox = jf2Dosbox;
           jf2-extract-shr = jf2ExtractShr;
@@ -126,17 +126,17 @@
       apps = eachSystem (system: {
         default = {
           type = "app";
-          program = "${self.packages.${system}.jetfighter-port}/bin/jetfighter-port";
+          program = "${self.packages.${system}.jetfighter123}/bin/jetfighter123";
           meta.description = "Run JetFighter I, II or III";
         };
-        jetfighter-port = {
+        jetfighter123 = {
           type = "app";
-          program = "${self.packages.${system}.jetfighter-port}/bin/jetfighter-port";
+          program = "${self.packages.${system}.jetfighter123}/bin/jetfighter123";
           meta.description = "Run JetFighter I, II or III";
         };
         jetfighter-viewer = {
           type = "app";
-          program = "${self.packages.${system}.jetfighter-port}/bin/jetfighter-viewer";
+          program = "${self.packages.${system}.jetfighter123}/bin/jetfighter-viewer";
           meta.description = "Show the 3D models and terrain of JetFighter II or III";
         };
         jf1-dosbox = {
@@ -173,7 +173,7 @@
           jf2-dosbox = launcher;
           jf3-dosbox = jf3Launcher;
           # Building the port also runs its machine, model, JetFighter III, motion and VR tests.
-          jetfighter-port = self.packages.${system}.jetfighter-port;
+          jetfighter123 = self.packages.${system}.jetfighter123;
           jf1-help = pkgs.runCommand "jf1-dosbox-help" {
             nativeBuildInputs = [ jf1Launcher ];
           } ''
@@ -244,7 +244,7 @@
         let pkgs = import nixpkgs { inherit system; };
         in {
           default = pkgs.mkShell {
-            inputsFrom = [ self.packages.${system}.jetfighter-port ];
+            inputsFrom = [ self.packages.${system}.jetfighter123 ];
             packages = [
               pkgs.nasm
               pkgs.dosbox-x
@@ -258,7 +258,7 @@
               self.packages.${system}.unpack-jetfighter3
             ];
             shellHook = ''
-              # For --vr with SteamVR, see postFixup of jetfighter-port.
+              # For --vr with SteamVR, see postFixup of jetfighter123.
               export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath vrLibraries.${system}}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
               case $- in
                 *i*)
@@ -266,7 +266,7 @@
                     'JetFighter I, II and III' \
                     '========================' \
                     '  cmake -S . -B build && cmake --build build && ctest --test-dir build' \
-                    '  build/jetfighter-port <game-dir>     (local/jf2-105, ../jetfighter, local/jf3-cd, local/jffb)' \
+                    '  build/jetfighter123 <game-dir>       (local/jf2-105, ../jetfighter, local/jf3-cd, local/jffb)' \
                     '  build/jetfighter-viewer <game-dir>   (local/jf2-105, local/jf3-cd, local/jffb)' \
                     '  jf1-dosbox                           JetFighter I in DOSBox-X' \
                     '  jf2-dosbox                           JetFighter II v1.05wp in DOSBox-X' \

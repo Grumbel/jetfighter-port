@@ -7,7 +7,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 Linux port of Velocity's *JetFighter: The Adventure* (1992) and *JetFighter
 II: Advanced Tactical Fighter*, and of Mission Studios' *JetFighter III*
-(1996) and *JetFighter: Full Burn* (1998). `jetfighter-port` runs the original program files on an emulated CPU
+(1996) and *JetFighter: Full Burn* (1998). `jetfighter123` runs the original program files on an emulated CPU
 (Unicorn). DOS, the BIOS and the PC hardware are host code and SDL3.
 The programs of the last two run in 32-bit protected mode, so the port is a DPMI
 host as well.
@@ -68,8 +68,8 @@ main menu as usual. The original menu does not offer the F-16 for missions that
 start on the carrier; `--mission` does not check that.
 
 The game directory is only read. Files the game writes, such as `ROSTER.DAT`
-or JetFighter III's pilots, go to `$XDG_STATE_HOME/jetfighter-port` (by default
-`~/.local/state/jetfighter-port`) and take precedence over the originals.
+or JetFighter III's pilots, go to `$XDG_STATE_HOME/jetfighter123` (by default
+`~/.local/state/jetfighter123`) and take precedence over the originals.
 
 ### JetFighter I
 
@@ -197,7 +197,7 @@ and input, `src/vr_headset.cpp` the headset.
 
 ## Native 3D view
 
-`jetfighter-port --native local/jf2-105` draws the world of a flight with OpenGL
+`jetfighter123 --native local/jf2-105` draws the world of a flight with OpenGL
 3.3 at the window's resolution; the original's instruments stay on top. The view
 fills the window, whatever its shape, and follows when it is resized: a wide
 window shows more to the sides, a high one more sky. The instruments keep their

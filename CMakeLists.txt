@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
-project(jetfighter_port VERSION 0.1.0 LANGUAGES C CXX)
+project(jetfighter123 VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,17 +37,17 @@ add_library(jf2_models STATIC src/model_data.cpp src/model_draw.cpp src/scene_ca
 target_compile_options(jf2_models PRIVATE -Wall -Wextra)
 target_link_libraries(jf2_models PUBLIC jf2_machine)
 
-add_executable(jetfighter-port src/main.cpp)
-target_compile_options(jetfighter-port PRIVATE -Wall -Wextra)
-target_link_libraries(jetfighter-port PRIVATE jf2_models)
+add_executable(jetfighter123 src/main.cpp)
+target_compile_options(jetfighter123 PRIVATE -Wall -Wextra)
+target_link_libraries(jetfighter123 PRIVATE jf2_models)
 if(JF2_WITH_SDL)
   find_package(SDL3 REQUIRED CONFIG)
   find_package(Threads REQUIRED)
-  target_sources(jetfighter-port PRIVATE src/sdl_host.cpp src/gl_presenter.cpp src/gl_view.cpp
+  target_sources(jetfighter123 PRIVATE src/sdl_host.cpp src/gl_presenter.cpp src/gl_view.cpp
     src/textured_view.cpp
     src/vr_headset.cpp)
-  target_compile_definitions(jetfighter-port PRIVATE JF2_SDL)
-  target_link_libraries(jetfighter-port PRIVATE SDL3::SDL3 Threads::Threads)
+  target_compile_definitions(jetfighter123 PRIVATE JF2_SDL)
+  target_link_libraries(jetfighter123 PRIVATE SDL3::SDL3 Threads::Threads)
   # OpenXR's structures begin with their type and are zero after that.
   set_source_files_properties(src/vr_headset.cpp PROPERTIES
     COMPILE_OPTIONS -Wno-missing-field-initializers)
@@ -63,12 +63,12 @@ if(JF2_WITH_SDL)
   option(JF2_WITH_OPENXR "Build --vr with OpenXR" ${JF2_WITH_OPENXR_DEFAULT})
   if(JF2_WITH_OPENXR)
     find_package(OpenXR CONFIG REQUIRED)
-    target_compile_definitions(jetfighter-port PRIVATE JF2_OPENXR)
-    target_link_libraries(jetfighter-port PRIVATE OpenXR::openxr_loader ${CMAKE_DL_LIBS})
+    target_compile_definitions(jetfighter123 PRIVATE JF2_OPENXR)
+    target_link_libraries(jetfighter123 PRIVATE OpenXR::openxr_loader ${CMAKE_DL_LIBS})
   endif()
   message(STATUS "OpenXR (--vr): ${JF2_WITH_OPENXR}")
 endif()
-install(TARGETS jetfighter-port RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS jetfighter123 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(JF2_WITH_SDL)
   add_executable(jetfighter-viewer src/viewer.cpp src/third_viewer.cpp src/gl_view.cpp
@@ -113,7 +113,7 @@ if(BUILD_TESTING AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine_tests.cpp)
     # From the first start through roster and ship into a free flight.
     set(state ${CMAKE_CURRENT_BINARY_DIR}/third-flight)
     add_test(NAME third-flight-clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${state})
-    add_test(NAME third-flight COMMAND jetfighter-port --headless --run-ms 28000
+    add_test(NAME third-flight COMMAND jetfighter123 --headless --run-ms 28000
       --state-dir ${state} --scene-stats --key 1500:Escape --key 4000:Escape --key 6500:Escape
       --click 9000:53,123 --key 11000:Escape --key 13000:Escape --click 18000:215,98
       --click 20000:215,95 --click 23000:70,322 ${JF3_GAME_DIR})
@@ -134,7 +134,7 @@ if(BUILD_TESTING AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine_tests.cpp)
         set(choice --click 2700:84,150)
       endif()
       add_test(NAME full-burn-${side}-clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${state})
-      add_test(NAME full-burn-${side} COMMAND jetfighter-port --headless --run-ms 16000
+      add_test(NAME full-burn-${side} COMMAND jetfighter123 --headless --run-ms 16000
         --state-dir ${state} --scene-stats --click 1500:440,444 ${choice} --click 3500:110,425
         --click 7000:516,403 --click 8500:417,447 ${FB_GAME_DIR})
       set_tests_properties(full-burn-${side}-clean PROPERTIES FIXTURES_SETUP full-burn-${side})

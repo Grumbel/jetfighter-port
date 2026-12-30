@@ -372,7 +372,7 @@ of this repo.
 
 `VDATA.EXE` has no prefetch stub, but it is still an encrypted wrapper
 around `VDATA.DAT`. These facts come from an instruction trace under
-`jetfighter-port`. Offsets are in the COM segment.
+`jetfighter123`. Offsets are in the COM segment.
 
 * It hooks INT 8, INT 1Ch and INT 1, and single-steps parts of itself
   through the trap flag.

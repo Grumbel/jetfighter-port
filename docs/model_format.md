@@ -417,7 +417,7 @@ Configure with `-DJF2_GAME_DIR=/path/to/local/jf2-105` to have `ctest` run it.
 
 `src/world_state.cpp` reads what is around the eye from the simulator's memory,
 and `src/scene_capture.cpp` makes a scene of it for each picture.
-`jetfighter-port --native` shows it. Only the camera and things without a table,
+`jetfighter123 --native` shows it. Only the camera and things without a table,
 such as smoke and tracers, are taken from the original renderer at work.
 
 | Address | Content or moment |

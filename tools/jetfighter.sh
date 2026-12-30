@@ -233,7 +233,7 @@ if [[ "$source_kind" == floppy ]]; then
     disks=../002753_jet_fighter_2
   fi
   if [[ -z "$disks" ]]; then
-    die "no disk directory. Pass it, or run from jetfighter-port so ../002753_jet_fighter_2 is found."
+    die "no disk directory. Pass it, or run from jetfighter123 so ../002753_jet_fighter_2 is found."
   fi
   if [[ ! -d "$disks" ]]; then
     die "disk directory not found: $disks"

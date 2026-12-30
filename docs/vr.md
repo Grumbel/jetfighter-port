@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Headsets
 
-`jetfighter-port --vr local/jf2-105` is the native view on a headset, through
+`jetfighter123 --vr local/jf2-105` is the native view on a headset, through
 OpenXR. The world surrounds the pilot, each eye sees it from its own place, and
 the head can turn and move. The game itself does not notice.
 
@@ -79,7 +79,7 @@ the search path the Nix package gives it.
 side by side. It works with `--native-shot`:
 
 ```sh
-SDL_VIDEODRIVER=offscreen build/jetfighter-port --headless --run-ms 8100 \
+SDL_VIDEODRIVER=offscreen build/jetfighter123 --headless --run-ms 8100 \
   --approach oakland --vr-head 130,-15,0 --native-shot 8000:wing.png local/jf2-105
 ```
 
@@ -87,7 +87,7 @@ For the session itself, Monado has a simulated headset:
 
 ```sh
 sleep 1000 | XRT_COMPOSITOR_NULL=1 monado-service &
-XR_RUNTIME_JSON=.../share/openxr/1/openxr_monado.json build/jetfighter-port --vr local/jf2-105
+XR_RUNTIME_JSON=.../share/openxr/1/openxr_monado.json build/jetfighter123 --vr local/jf2-105
 ```
 
 ## Open

@@ -32,7 +32,7 @@
 namespace fs = std::filesystem;
 namespace {
 
-constexpr const char *usage = R"(Usage: jetfighter-port [OPTION]... GAME_DIRECTORY
+constexpr const char *usage = R"(Usage: jetfighter123 [OPTION]... GAME_DIRECTORY
 
 Run the original JetFighter program files on an emulated CPU, with DOS,
 the BIOS and the PC hardware replaced by SDL3. A directory with JF2.EXE
@@ -66,7 +66,7 @@ Without one of the first four, the game starts with its title and menus:
   --flight-time HH:MM   time of day at which flights begin; Instant Flight by
                         itself takes 06:08 or 23:30, as chance has it
   --state-dir DIR       where the game's own writes go
-                        (default $XDG_STATE_HOME/jetfighter-port)
+                        (default $XDG_STATE_HOME/jetfighter123)
   --native              draw the 3D view with OpenGL 3.3 at the window's
                         resolution instead of showing the original's
   --gles                the same with OpenGL ES 2.0
@@ -351,9 +351,9 @@ Options parse(int argc, char **argv) {
         throw UsageError("--headless needs --run-ms");
     if (options.state.empty()) {
         if (const char *xdg = std::getenv("XDG_STATE_HOME"); xdg && *xdg)
-            options.state = fs::path(xdg) / "jetfighter-port";
+            options.state = fs::path(xdg) / "jetfighter123";
         else if (const char *home = std::getenv("HOME"); home && *home)
-            options.state = fs::path(home) / ".local/state/jetfighter-port";
+            options.state = fs::path(home) / ".local/state/jetfighter123";
         else
             throw UsageError("HOME is not set; use --state-dir");
     }
@@ -821,10 +821,10 @@ int main(int argc, char **argv) {
     try {
         return run(parse(argc, argv));
     } catch (const UsageError &error) {
-        std::cerr << "jetfighter-port: " << error.what() << "\nTry --help.\n";
+        std::cerr << "jetfighter123: " << error.what() << "\nTry --help.\n";
         return 2;
     } catch (const std::exception &error) {
-        std::cerr << "jetfighter-port: " << error.what() << '\n';
+        std::cerr << "jetfighter123: " << error.what() << '\n';
         return 1;
     }
 }
