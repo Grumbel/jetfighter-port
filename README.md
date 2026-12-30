@@ -90,7 +90,7 @@ boxes show the controls and how the game is played.
   [3D cockpit](docs/cockpit.md#the-3d-cockpit) of the first two games, `headset only`, `on` or
   `off`, how much [g-forces and shaking](docs/cockpit.md#g-forces-and-shaking) move the
   pilot's head in it, its field of view in the window (60 to 120 degrees), and the VR headset, `off`, `on` or `auto`; see [docs/vr.md](docs/vr.md).
-  `Alt`+`F12` switches the view directly.
+  `Alt`+`G` switches the view directly.
 - **Controls**: which buttons of the gamepad and which keys do what in a flight; see
   [docs/keys.md](docs/keys.md#other-keys-and-buttons).
 - **Full screen**, as `Alt`+`Enter`.

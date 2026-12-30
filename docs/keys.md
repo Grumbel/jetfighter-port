@@ -22,7 +22,7 @@ These keys work in all games.
 | Key | Action |
 | --- | --- |
 | `F12` | Menu: savestates, graphics, headset, controls, full screen, quit |
-| `Alt`+`F12` | Switch between new and original graphics |
+| `Alt`+`G` | Switch between new and original graphics |
 | `Alt`+`Enter` | Full screen on / off |
 | `Ctrl`+`F12` | `F12` for the game, which is REMOTE CONTROL in JetFighter III and Full Burn |
 

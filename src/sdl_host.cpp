@@ -668,11 +668,16 @@ bool SdlHost::poll(Machine &machine, Menu &menu, const Controls &controls) {
                 s.native->recenter();
                 continue;
             }
+            if (!menu.open() && event.key.key == SDLK_G && alt) {
+                if (!event.key.repeat)
+                    s.request = Request::view;
+                continue;
+            }
             // JetFighter III has a view on F12 and a resolution on Shift+F12. The first
             // is Ctrl+F12 here, of which the game gets to see only the F12.
             if (!menu.open() && key == SDL_SCANCODE_F12 && !shift && !ctrl) {
                 if (!event.key.repeat)
-                    s.request = alt ? Request::view : Request::menu;
+                    s.request = Request::menu;
                 continue;
             }
             if (!menu.open() && key == SDL_SCANCODE_F12 && ctrl)

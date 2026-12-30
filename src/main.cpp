@@ -111,7 +111,7 @@ Without one of the first four, the game starts with its title and menus:
                         "none" (default: a gamepad, else the first joystick)
 
 In the window, F12 opens the menu of the port, as does Start on a gamepad: savestates,
-the view, the headset, and which buttons and keys do what. Alt+F12 switches
+the view, the headset, and which buttons and keys do what. Alt+G switches
 the view, and Alt+Enter toggles full screen. Ctrl+F12 is F12 for the game.
 
 Diagnostics:

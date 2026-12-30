@@ -78,7 +78,7 @@ HelpBox keys_second(const Controls &controls) {
         {map, look_forward, look_behind, outside_view, tower_view, missile_view, hud, left_display,
          right_display, Action::pause, panel, game_menu});
     box.rows.push_back({"{key:F12}", "This menu"});
-    box.rows.push_back({"{key:Alt}{key:F12}", "Old graphics"});
+    box.rows.push_back({"{key:Alt}{key:G}", "Old graphics"});
     box.rows.push_back({"{key:Alt}{key:Enter}", "Full screen"});
     return box;
 }
