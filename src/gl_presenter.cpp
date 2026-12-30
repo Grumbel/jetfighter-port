@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "gl_presenter.hpp"
+#include "cockpit_view.hpp"
 #include "gl_view.hpp"
 #include "machine.hpp"
 #include "textured_view.hpp"
@@ -120,6 +121,8 @@ struct GlPresenter::Impl {
     SDL_GLContext context = nullptr;
     std::unique_ptr<GlView> view;
     std::unique_ptr<TexturedView> textured; // for JetFighter III
+    std::unique_ptr<CockpitView> cockpit;   // for the first two games
+    std::atomic<cockpit::Use> cockpit_use = cockpit::Use::headset;
     std::optional<third::Palette> texture_palette;
     std::shared_ptr<const third::Picture> uploaded;
     std::map<std::uint32_t, std::shared_ptr<const TextureImage>> live; // the same
@@ -170,6 +173,7 @@ struct GlPresenter::Impl {
         }
         headset.reset();
         textured.reset();
+        cockpit.reset();
         view.reset();
         if (context)
             SDL_GL_DestroyContext(context);
@@ -248,6 +252,125 @@ struct GlPresenter::Impl {
         return {{}, scene.right_to_left, scene.up, scene.forward, {}};
     }
 
+    // ---- the model of the cockpit ----
+    // The game's picture taken apart. The head-up display is where it is as long as the
+    // pilot looks ahead, the rest (messages) where the game shows it.
+    struct Pieces {
+        std::vector<std::uint32_t> display;
+        std::vector<std::uint8_t> display_hole, rest_hole;
+    } pieces;
+    std::vector<std::uint32_t> panel_picture; // of the last pictures that showed it
+    bool panel_flat = false;
+
+    bool with_cockpit(const Frame &frame, bool on_headset) const {
+        const cockpit::Use use = cockpit_use;
+        return frame.scene && !frame.scene->third && frame.scene->cockpit.seen &&
+               frame.columns == CockpitView::columns && frame.rows == CockpitView::rows &&
+               (use == cockpit::Use::always || (on_headset && use == cockpit::Use::headset));
+    }
+    void prepare_cockpit(const Frame &frame) {
+        if (!cockpit)
+            cockpit = std::make_unique<CockpitView>(loader, options.gles);
+        const Scene &scene = *frame.scene;
+        const std::size_t count = frame.image.size();
+        if (panel_picture.size() != count || panel_flat != scene.cockpit.flat)
+            panel_picture.assign(count, 0);
+        panel_flat = scene.cockpit.flat;
+        pieces.display.assign(count, 0);
+        pieces.display_hole.assign(count, 1);
+        pieces.rest_hole.assign(count, 1);
+        // Columns and rows between which the display's symbols stay.
+        constexpr int left = 74, right = 246, top = 30;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (frame.hole[i] || frame.glass_frame[i])
+                continue;
+            const int column = int(i) % frame.columns, row = int(i) / frame.columns;
+            const int in_place = column - scene.cockpit.panned;
+            const std::size_t at = i - std::size_t(column) + std::size_t(std::max(in_place, 0));
+            const bool there = in_place >= 0 && in_place < frame.columns;
+            if (in_panel(scene, column, row)) {
+                if (there)
+                    panel_picture[at] = frame.image[i];
+            } else if (scene.cockpit.panned && there && in_place >= left && in_place < right &&
+                       row >= top) {
+                pieces.display[at] = frame.image[i];
+                pieces.display_hole[at] = 0;
+            } else
+                pieces.rest_hole[i] = 0;
+        }
+        cockpit->picture(panel_picture);
+    }
+    static bool in_panel(const Scene &scene, int column, int row) {
+        row -= Scene::panel_top;
+        return row >= int(scene.panel.size()) ||
+               (row >= 0 && column >= scene.panel[std::size_t(row)][0] &&
+                column <= scene.panel[std::size_t(row)][1]);
+    }
+    // A direction or place, from the axes of the scene's camera to those of the aircraft.
+    static Vec3 to_aircraft(const Scene &scene, const Vec3 &v) {
+        const Vec3 w = scene.right_to_left * v.x + scene.up * v.y + scene.forward * v.z;
+        const auto &c = scene.cockpit;
+        return {dot(w, c.right_to_left), dot(w, c.up), dot(w, c.forward)};
+    }
+    // The game never changes the colors of its cockpit, but a model that stays as bright
+    // at night would not belong to the world around it. The sky tells how light it is.
+    static CockpitView::Look cockpit_look(const Frame &frame, bool seat) {
+        const Scene &scene = *frame.scene;
+        CockpitView::Look look;
+        look.panel = scene.cockpit.flat ? cockpit::Panel::flat : cockpit::Panel::round;
+        look.roll = scene.cockpit.roll;
+        look.pitch = scene.cockpit.pitch;
+        look.throttle = scene.cockpit.throttle;
+        look.seat = seat;
+        std::array<double, 3> sky{0.45, 0.5, 0.55};
+        for (const Primitive &p : scene.list.primitives) {
+            const Vec3 &v = scene.list.vertices[p.first];
+            if (v.y > 10 * std::hypot(v.x, v.z)) { // straight above
+                for (std::size_t k = 0; k < 3; ++k)
+                    sky[k] = frame.palette[p.color][k] / 255.0;
+                break;
+            }
+        }
+        const double bright = 0.3 * sky[0] + 0.59 * sky[1] + 0.11 * sky[2];
+        const double day = std::clamp((bright - 0.1) / 0.25, 0.0, 1.0);
+        for (std::size_t k = 0; k < 3; ++k) // a little of the sky's color
+            look.ambient[k] =
+                float((0.32 + 0.53 * day) * (0.85 + 0.15 * sky[k] / std::max(bright, 0.05)));
+        if (scene.light) {
+            const auto &c = scene.cockpit;
+            const Vec3 &l = *scene.light;
+            look.sun = Vec3{dot(l, c.right_to_left), dot(l, c.up), dot(l, c.forward)} *
+                       (0.08 + 0.42 * day);
+        }
+        return look;
+    }
+    // The middle of the view is that of its rows, not of the picture.
+    static Mat4 picture_place(const Scene &scene, double distance) {
+        const double tan_line = row_tangent(scene), middle_row = scene.rows / 2.0,
+                     low = (middle_row - picture_rows) * tan_line, high = middle_row * tan_line;
+        return rectangle(Vec3{0, (low + high) / 2, 1} * distance, Vec3{-tan_side * distance, 0, 0},
+                         Vec3{0, (high - low) / 2 * distance, 0});
+    }
+    // Display, cockpit and messages over the world, for an eye in the axes of the camera.
+    // The cockpit can have a lens of its own.
+    void draw_cockpit(const Frame &frame, int x, int y, int width, int height, const Mat4 &lens,
+                      const Mat4 &cockpit_lens, const EyeView &eye, const CockpitView::Look &look) {
+        const Scene &scene = *frame.scene;
+        const Vec3 at = to_aircraft(scene, eye.position), ahead = to_aircraft(scene, eye.forward),
+                   up = to_aircraft(scene, eye.up);
+        const Mat4 place = picture_place(scene, 1);
+        const auto far = [&](const std::vector<std::uint32_t> &pixels,
+                             const std::vector<std::uint8_t> &hole, const Mat4 &turned) {
+            view->draw_picture(x, y, width, height, pixels, hole, frame.columns, frame.rows,
+                               multiply(multiply(lens, turned), place));
+        };
+        if (scene.cockpit.panned)
+            far(pieces.display, pieces.display_hole, look_along({}, ahead, up));
+        far(frame.image, pieces.rest_hole, look_along({}, eye.forward, eye.up));
+        cockpit->draw(x, y, width, height, multiply(cockpit_lens, look_along(at, ahead, up)), at,
+                      look);
+    }
+
     // False if the headset takes no picture now.
     bool draw_headset(const Frame &frame, const third::Moment &moment, int width, int height) {
         std::array<EyeView, 2> eyes;
@@ -275,7 +398,11 @@ struct GlPresenter::Impl {
         // Holes of the head-up display and of the panel, to which the frame of the
         // display's glass belongs.
         std::vector<std::uint8_t> display, panel;
-        if (scene) {
+        const bool modelled = with_cockpit(frame, true);
+        if (modelled) {
+            upload(frame);
+            prepare_cockpit(frame);
+        } else if (scene) {
             upload(frame);
             display = panel = frame.hole;
             // The third game's cockpit is part of its world. Around the displays
@@ -284,11 +411,9 @@ struct GlPresenter::Impl {
                 for (std::size_t i = 0; i < count; ++i)
                     display[i] |= (image[i] & 0xffffff) == 0;
             for (std::size_t i = 0; i < count && !scene->third; ++i) {
-                const int row = int(i) / columns - Scene::panel_top, column = int(i) % columns;
-                const bool in_panel = frame.glass_frame[i] || row >= int(scene->panel.size()) ||
-                                      (row >= 0 && column >= scene->panel[std::size_t(row)][0] &&
-                                       column <= scene->panel[std::size_t(row)][1]);
-                (in_panel ? display : panel)[i] = 1;
+                const bool near =
+                    frame.glass_frame[i] || in_panel(*scene, int(i) % columns, int(i) / columns);
+                (near ? display : panel)[i] = 1;
             }
         }
         for (int i = 0; i < 2; ++i) {
@@ -314,7 +439,7 @@ struct GlPresenter::Impl {
             const auto to_world = [&](const Vec3 &v) {
                 return moment.right_to_left * v.x + moment.up * v.y + moment.forward * v.z;
             };
-            const double tan_row = row_tangent(*scene), middle_row = scene->rows / 2.0;
+            const double tan_row = row_tangent(*scene);
             GlView::Options look;
             look.point_scale = float(std::sqrt(eye.width / (eye.right - eye.left) * tan_side / 160 *
                                                eye.height / (eye.up_tangent - eye.down) * tan_row));
@@ -337,20 +462,18 @@ struct GlPresenter::Impl {
                 finish_eye(i, eye, seat);
                 continue;
             }
-            // The middle of the view is that of its rows, not of the picture.
-            const auto screen = [&](double distance) {
-                const double low = (middle_row - picture_rows) * tan_row,
-                             high = middle_row * tan_row;
-                return rectangle(Vec3{0, (low + high) / 2, 1} * distance,
-                                 Vec3{-tan_side * distance, 0, 0},
-                                 Vec3{0, (high - low) / 2 * distance, 0});
-            };
+            if (modelled) {
+                draw_cockpit(frame, 0, 0, eye.width, eye.height, lens, lens, eye,
+                             cockpit_look(frame, true));
+                finish_eye(i, eye, seat);
+                continue;
+            }
             // Without the place of the eye it is infinitely far away.
             picture(image, display, columns, rows,
-                    multiply(lens, look_along({}, eye.forward, eye.up)), screen(1));
+                    multiply(lens, look_along({}, eye.forward, eye.up)), picture_place(*scene, 1));
             if (scene->in_seat)
                 tub(*scene, image, panel, columns, rows, seat, picture);
-            picture(image, panel, columns, rows, seat, screen(panel_distance));
+            picture(image, panel, columns, rows, seat, picture_place(*scene, panel_distance));
             finish_eye(i, eye, seat);
         }
         headset->end();
@@ -628,6 +751,9 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
     view->clear(0, 0, width, height, {0, 0, 0});
     const auto &image = frame.image;
     const int eyes = options.stereo ? 2 : 1;
+    const bool modelled = with_cockpit(frame, false);
+    if (modelled)
+        prepare_cockpit(frame);
     if (scene) {
         upload(frame);
         for (int eye = 0; eye < eyes; ++eye) {
@@ -651,6 +777,21 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
                        projection((left - middle_x) * across, (left + full - middle_x) * across,
                                   -middle_y * upward, (height - middle_y) * upward, 0.05),
                        look_along(at, moment.forward, moment.up), look, moment);
+            if (modelled) {
+                // The game's zoom enlarges the world, but not the panel. That is at the same
+                // place in both games, though the first has a higher view above it.
+                const auto unzoomed = [&](double of_rows) {
+                    const double shown = r.height * of_rows / picture_rows;
+                    const double middle = r.y + r.height - shown / 2.0;
+                    const double wide = 2 * tan_side / r.width, high = 2 * 128.0 / 252 / shown;
+                    return projection((left - middle_x) * wide, (left + full - middle_x) * wide,
+                                      -middle * high, (height - middle) * high, 0.05);
+                };
+                EyeView from_seat;
+                from_seat.position.x = -offset * unit(*scene);
+                draw_cockpit(frame, left, 0, full, height, unzoomed(view_rows),
+                             unzoomed(Scene{}.rows), from_seat, cockpit_look(frame, false));
+            }
         }
     }
     const auto &hole = frame.hole;
@@ -660,9 +801,10 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
         r.x += left;
         if (scene && scene->third)
             textured->draw_overlay(r.x, r.y, r.width, r.height, scene->third->overlay, true, false);
-        if (scene && !scene->third)
+        if (scene && !scene->third && !modelled)
             extend_panel(r, left, left + full, image, hole, frame.columns, frame.rows);
-        view->draw_picture(r.x, r.y, r.width, r.height, image, hole, frame.columns, frame.rows);
+        if (!modelled)
+            view->draw_picture(r.x, r.y, r.width, r.height, image, hole, frame.columns, frame.rows);
         if (scene && scene->third)
             textured->draw_overlay(r.x, r.y, r.width, r.height, scene->third->overlay, false, true);
         if (upload_menu()) {
@@ -676,6 +818,7 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
 GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_unique<Impl>()) {
     Impl &s = *impl_;
     s.options = options;
+    s.cockpit_use = options.cockpit;
     if (options.vr && options.gles)
         throw std::runtime_error("a headset needs desktop OpenGL");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
@@ -765,6 +908,8 @@ std::vector<std::uint32_t> GlPresenter::snapshot(int &width, int &height) {
     height = s.snapshot_height;
     return std::move(s.snapshot_pixels);
 }
+
+void GlPresenter::cockpit(cockpit::Use use) { impl_->cockpit_use = use; }
 
 void GlPresenter::headset(HeadsetMode mode) {
     {

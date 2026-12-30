@@ -203,7 +203,27 @@ struct SceneCapture::Impl {
 
     // docs/cockpit.md, "Order within a picture" and "Looking around".
     void read_panel() {
-        next.in_seat = !u8(vars, low(0xaf)) && s16(vars, sim->panned) == 0;
+        const int panned = s16(vars, sim->panned);
+        next.cockpit.seen = !u8(vars, low(0xaf));
+        next.cockpit.panned = panned;
+        next.in_seat = next.cockpit.seen && panned == 0;
+        next.cockpit.flat = sim->cockpit_kind && u8(vars, sim->cockpit_kind) == 2;
+        next.cockpit.throttle = u8(vars, sim->throttle) / 100.0;
+        // The player's aircraft is the first. Its matrix is that of the camera turned the
+        // other way, as long as the pilot looks ahead, but not as precise.
+        const unsigned record = sim->aircraft_records;
+        constexpr double most = 7424; // of all seen
+        next.cockpit.roll = s16(vars, record + 0x29) / most;
+        next.cockpit.pitch = s16(vars, record + 0x27) / most;
+        const Rows turn = rows(vars, record + 0x92, 16384);
+        const auto axis = [&](std::size_t i) { return Vec3{turn[0][i], turn[1][i], turn[2][i]}; };
+        const Vec3 forward = normalize(axis(2));
+        const Vec3 left = normalize(cross(axis(1), forward));
+        const bool ahead =
+            dot(forward, next.forward) > 0.9999 && dot(left, next.right_to_left) > 0.9999;
+        next.cockpit.right_to_left = ahead ? next.right_to_left : left;
+        next.cockpit.forward = ahead ? next.forward : forward;
+        next.cockpit.up = cross(next.cockpit.forward, next.cockpit.right_to_left);
         next.panel.fill({0, 319});
         for (unsigned i = 0; i < std::min<std::size_t>(sim->panel_rows, next.panel.size()); ++i)
             next.panel[i] = {s16(raster, sim->panel + 4 * i), s16(raster, sim->panel + 4 * i + 2)};
@@ -232,6 +252,7 @@ struct SceneCapture::Impl {
         objects.clear();
         next.stats = {};
         next.valid = false;
+        next.light.reset();
         drawing = true;
         source = Source::other;
         read_camera();
@@ -332,6 +353,8 @@ struct SceneCapture::Impl {
     // 471F:1B42: sun and moon are balls of a size in pixels.
     void body(unsigned offset, unsigned color, double size) {
         const Vec3 center = sky_vector(sim->sky_code, offset) * sky_distance;
+        if (!next.light)
+            next.light = normalize(center);
         Vec3 side = next.right_to_left, up = next.up;
         double radius = size / 160 * sky_distance;
         if (head_turns) {

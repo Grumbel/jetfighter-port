@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "cockpit.hpp"
 #include "controls.hpp"
 #include <filesystem>
 
@@ -10,6 +11,7 @@ namespace jf2 {
 // What the menu of the port changes and keeps for the next start.
 struct Settings {
     bool new_view = true; // draw the 3D view with OpenGL, and not show the original's
+    cockpit::Use cockpit = cockpit::Use::headset;
     Controls controls;
 
     // As lines of "key=value". What a file does not have, or has wrong, stays as it is.

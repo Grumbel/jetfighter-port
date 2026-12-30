@@ -43,10 +43,12 @@ built with it.
 | Sun and moon | circles in the sky that face the eye; without a headset they are circles in the picture instead |
 | Own aircraft | wings and tail as the game has them for its side views; what is ahead of the seat is left out, as are the canopy and the pilot's helmet |
 | Head-up display | infinitely far away, like a real one, so it stays on its targets |
-| Frame of the display's glass | with the panel, as part of the cockpit |
-| Instrument panel, status bar | 0.7 m ahead, covering the same part of the view as in the original |
-| Tub around the seat | the outer columns of the panel's picture, continued to the sides and back |
+| Cockpit | a [model](cockpit.md#the-3d-cockpit) around the seat; the instruments, about 0.7 m ahead, cover the same part of the view as in the original |
+| Status bar of the outside views | 0.7 m ahead |
 | Menus, map, briefings | on a screen 2 m ahead |
+
+With 3D COCKPIT "off" (`--cockpit never`), the panel is the game's picture 0.7 m ahead, with
+the frame of the glass, and its outer columns go on to the sides and back as a tub.
 
 Display and panel are one picture in the game. The outline by which the game
 clips the world, see [cockpit.md](cockpit.md), tells them apart. The frame of the

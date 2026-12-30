@@ -251,11 +251,13 @@ void controls() {
     Sandbox box;
     jf2::Settings settings;
     settings.new_view = false;
+    settings.cockpit = jf2::cockpit::Use::always;
     settings.controls = c;
     settings.save(box.root / "conf" / "settings.conf");
     jf2::Settings read;
     read.load(box.root / "conf" / "settings.conf");
-    expect(!read.new_view && read.controls.write() == c.write() && read.controls.invert_pitch &&
+    expect(!read.new_view && read.cockpit == settings.cockpit &&
+               read.controls.write() == c.write() && read.controls.invert_pitch &&
                read.controls.keys(Action::map) == Keys{0x47} &&
                !read.controls.button(Action::flare),
            "the settings keep the controls");

@@ -41,7 +41,17 @@ struct Scene {
     static constexpr int panel_top = 0x77;
     std::array<std::array<int, 2>, 61> panel{};
     bool in_seat = false;   // looking ahead from the pilot's seat
-    double height = 0;      // of the eye above the ground, in units
+    // From the pilot's seat, wherever the pilot looks: what the model of the cockpit needs
+    // to know, see cockpit.hpp.
+    struct {
+        bool seen = false;
+        Vec3 right_to_left{1, 0, 0}, up{0, 1, 0}, forward{0, 0, 1}; // of the aircraft
+        int panned = 0;    // columns by which panel and display are too far right
+        bool flat = false; // the panel of the F-22 and F-23
+        double throttle = 0, roll = 0, pitch = 0; // left and nose down: up to 1
+    } cockpit;
+    std::optional<Vec3> light; // towards the sun or the moon
+    double height = 0;         // of the eye above the ground, in units
     std::uint16_t page = 0; // the display start address it was drawn for
     std::uint64_t number = 0;
     // What the original made of the same objects, with its precision, if

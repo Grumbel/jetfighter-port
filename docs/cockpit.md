@@ -56,14 +56,19 @@ effect, and the native view shows it as well.
 | 2DEC | the same, downwards |
 | 2BFF | brightness of the HUD, 0 is off |
 | 00AF | set in the outside views |
-| 42BF | kind of cockpit; 2 has another panel layout |
+| 42BF | kind of cockpit: 1 for the F-14, F-16 and F/A-18, 2 for the F-22 and F-23 with another panel |
+| 2E0E | throttle in percent, a byte; 2CE8 in segment 781A of JetFighter I |
 
 Panning left by one step sets 2F4A to 112, then 224, then 800. Each drawing
 routine adds the two offsets and does its own clipping. The HUD therefore belongs
 to the aircraft and not to the direction of view.
 
-2DEC was 0 in all flights observed; its meaning is read from the code. So is
-that of 42BF.
+2DEC was 0 in all flights observed; its meaning is read from the code.
+
+The player's aircraft is the first record, at 0310 (0300 in JetFighter I). Its matrix, +92,
+is the camera's turned the other way (transposed) while the pilot looks ahead, and stays that
+of the aircraft when the view pans. The words at +27 and +29 follow the stick: nose down and
+left are positive, up to about 7400.
 
 ## The 2D library
 
@@ -97,3 +102,30 @@ The HUD consists of such text and of single pixels and pairs of pixels at whole
 coordinates; only its frame is made of lines. Drawing the calls again at a
 higher resolution would show the same squares. A sharper HUD needs symbols
 of its own, placed from the values behind them.
+
+## The 3D cockpit
+
+`src/cockpit.cpp` has a model of a cockpit, which the game lacks: panel, glare shield, consoles,
+stick, throttle, seat, canopy frame and the glass of the head-up display. `src/cockpit_view.cpp`
+draws it. It takes the place of the panel's picture on a headset, or everywhere, or nowhere
+(3D COCKPIT on the menu's GRAPHICS page, `--cockpit headset|always|never`).
+
+One model serves both games and all aircraft. JetFighter I and the F-14, F-16 and F/A-18 of
+JetFighter II have the same panel. That of the F-22 and F-23 has other instruments in other
+places, with three displays side by side. Both sets fit into the same panel, so only the
+instruments are exchanged (`cockpit::Panel`).
+
+- **Live instruments.** Displays, keys and dials show their places of the game's
+  picture, so all they tell comes from the game. The buttons around the displays, the knobs
+  and all that is on the consoles are decoration. Seen from the seat, every instrument is in
+  the same direction as in the original; `tests/vr_tests.cpp` checks that, and that nothing hides
+  one.
+- **Moving parts.** The stick follows the game's, the throttle its percentage.
+- **Light.** The game's panel looks the same day and night. The model is lit by the sky's
+  color straight above and by the sun or moon, so it is dark at night. The instruments keep
+  their colors.
+- **Looking around.** The cockpit is fixed to the aircraft, whichever way the game's own view keys
+  look. The game does not draw instruments out of its picture; they keep what they showed last.
+  In the window the seat is left out, as it would hide the view behind.
+- **Head-up display.** Its symbols stay the game's, infinitely far away. The frame of the glass is the
+  model's, as wide as that in JetFighter II.

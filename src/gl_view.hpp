@@ -91,8 +91,6 @@ class GlView {
     };
     void draw_corners();
     void add(unsigned mode, std::span<const Vertex> vertices);
-    unsigned link(const char *vertex, const char *fragment,
-                  std::span<const char *const> attributes);
     Gl *gl_;
     bool gles_;
     unsigned program_ = 0, buffer_ = 0, array_ = 0;

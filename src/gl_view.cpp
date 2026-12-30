@@ -92,36 +92,10 @@ struct GlView::Gl : GlFunctions {
     using GlFunctions::GlFunctions;
 };
 
-unsigned GlView::link(const char *vertex_text, const char *fragment_text,
-                      std::span<const char *const> attributes) {
-    const std::string core = "#version 330 core\n", es = "#version 100\n";
-    const std::string vertex = gles_ ? es + "#define IN attribute\n#define OUT varying\n"
-                                     : core + "#define IN in\n#define OUT out\n";
-    const std::string fragment =
-        gles_ ? es + "precision mediump float;\n#define IN varying\n#define COLOR gl_FragColor\n"
-                     "#define SAMPLE texture2D\n"
-              : core + "#define IN in\n#define SAMPLE texture\nout vec4 COLOR;\n";
-    const unsigned v = gl_->compile(GL_VERTEX_SHADER, vertex + vertex_text);
-    const unsigned f = gl_->compile(GL_FRAGMENT_SHADER, fragment + fragment_text);
-    const unsigned program = gl_->CreateProgram();
-    gl_->AttachShader(program, v);
-    gl_->AttachShader(program, f);
-    for (unsigned i = 0; i < attributes.size(); ++i)
-        gl_->BindAttribLocation(program, i, attributes[i]);
-    gl_->LinkProgram(program);
-    int ok = 0;
-    gl_->GetProgramiv(program, GL_LINK_STATUS, &ok);
-    if (!ok)
-        throw std::runtime_error("shader program does not link");
-    gl_->DeleteShader(v);
-    gl_->DeleteShader(f);
-    return program;
-}
-
 GlView::GlView(GlLoader loader, bool gles) : gl_(new Gl(loader, gles)), gles_(gles) {
     const char *const attributes[] = {"a_position", "a_size", "a_color", "a_order"};
-    program_ = link(vertex_source, fragment_source, attributes);
-    picture_program_ = link(picture_vertex_source, picture_fragment_source, {attributes, 1});
+    program_ = gl_->link(vertex_source, fragment_source, attributes);
+    picture_program_ = gl_->link(picture_vertex_source, picture_fragment_source, {attributes, 1});
     u_matrix_ = gl_->GetUniformLocation(program_, "u_matrix");
     u_point_ = gl_->GetUniformLocation(program_, "u_point");
     u_bias_ = gl_->GetUniformLocation(program_, "u_bias");
@@ -356,7 +330,7 @@ void GlView::upload_overlay(std::span<const std::uint32_t> pixels, int columns, 
             texels_[4 * i + k] = std::uint8_t(pixels[i] >> (k < 3 ? 16 - 8 * k : 24));
     if (!overlay_program_) {
         constexpr const char *attributes[] = {"a_position"};
-        overlay_program_ = link(overlay_vertex_source, overlay_fragment_source, attributes);
+        overlay_program_ = gl_->link(overlay_vertex_source, overlay_fragment_source, attributes);
         u_overlay_place_ = gl_->GetUniformLocation(overlay_program_, "u_place");
         u_overlay_extent_ = gl_->GetUniformLocation(overlay_program_, "u_extent");
         gl_->GenTextures(int(overlays), overlay_.data());

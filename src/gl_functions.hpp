@@ -4,6 +4,7 @@
 #pragma once
 #include "gl_view.hpp"
 #include <cstddef>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,6 +22,7 @@ inline constexpr unsigned GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x4
 inline constexpr unsigned GL_LEQUAL = 0x203, GL_DEPTH_TEST = 0xb71, GL_SCISSOR_TEST = 0xc11;
 inline constexpr unsigned GL_UNSIGNED_BYTE = 0x1401, GL_FLOAT = 0x1406, GL_RGBA = 0x1908;
 inline constexpr unsigned GL_ARRAY_BUFFER = 0x8892, GL_STREAM_DRAW = 0x88e0;
+inline constexpr unsigned GL_STATIC_DRAW = 0x88e4;
 inline constexpr unsigned GL_FRAGMENT_SHADER = 0x8b30, GL_VERTEX_SHADER = 0x8b31;
 inline constexpr unsigned GL_COMPILE_STATUS = 0x8b81, GL_LINK_STATUS = 0x8b82;
 inline constexpr unsigned GL_PROGRAM_POINT_SIZE = 0x8642;
@@ -137,6 +139,35 @@ struct GlFunctions {
             throw std::runtime_error(std::string("shader: ") + log);
         }
         return shader;
+    }
+
+    // From one text for OpenGL 3.3 core and OpenGL ES 2.0, which say IN, OUT, SAMPLE and
+    // COLOR. With SMOOTH there is fwidth().
+    unsigned link(const char *vertex_text, const char *fragment_text,
+                  std::span<const char *const> attributes) {
+        const std::string core = "#version 330 core\n", es = "#version 100\n";
+        const std::string vertex = gles ? es + "#define IN attribute\n#define OUT varying\n"
+                                        : core + "#define IN in\n#define OUT out\n";
+        const std::string fragment =
+            gles
+                ? es + "precision mediump float;\n#define IN varying\n#define COLOR gl_FragColor\n"
+                       "#define SAMPLE texture2D\n"
+                : core + "#define SMOOTH\n#define IN in\n#define SAMPLE texture\nout vec4 COLOR;\n";
+        const unsigned v = compile(GL_VERTEX_SHADER, vertex + vertex_text);
+        const unsigned f = compile(GL_FRAGMENT_SHADER, fragment + fragment_text);
+        const unsigned program = CreateProgram();
+        AttachShader(program, v);
+        AttachShader(program, f);
+        for (unsigned i = 0; i < attributes.size(); ++i)
+            BindAttribLocation(program, i, attributes[i]);
+        LinkProgram(program);
+        int ok = 0;
+        GetProgramiv(program, GL_LINK_STATUS, &ok);
+        if (!ok)
+            throw std::runtime_error("shader program does not link");
+        DeleteShader(v);
+        DeleteShader(f);
+        return program;
     }
 };
 

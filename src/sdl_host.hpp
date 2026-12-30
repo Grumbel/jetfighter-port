@@ -26,6 +26,7 @@ struct HostOptions {
     bool vr = false;                             // start the headset
     std::optional<SimulatedHead> simulated_head; // instead of a real one
     int width = 0, height = 0; // of the window; 0: chosen by the shape of the picture
+    cockpit::Use cockpit = cockpit::Use::headset;
     std::string joystick;      // part of a name, "none", or empty for the default
 };
 

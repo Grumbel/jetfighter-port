@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "cockpit.hpp"
 #include "menu.hpp"
 #include "scene_capture.hpp"
 #include "vr_headset.hpp"
@@ -29,6 +30,7 @@ struct GlPresenterOptions {
     bool stereo = false;                         // side by side, for crossed or parallel viewing
     bool vr = false;                             // on a simulated headset, for draw()
     std::optional<SimulatedHead> simulated_head; // instead of a real one
+    cockpit::Use cockpit = cockpit::Use::headset; // of the first two games
 };
 
 // Shows the machine's picture with OpenGL. Where the picture is the 3D view
@@ -37,7 +39,8 @@ struct GlPresenterOptions {
 // stay the original's, in a picture of the original shape in the middle.
 // On a headset the scene surrounds the pilot instead, with the panel in front of
 // the seat and the head-up display far away, as a real one appears, except for
-// the frame of its glass. Everything else is shown on a screen. See docs/vr.md.
+// the frame of its glass. A model of the cockpit can take the panel's place, there and in
+// the window, see cockpit.hpp. Everything else is shown on a screen. See docs/vr.md.
 class GlPresenter {
   public:
     explicit GlPresenter(const GlPresenterOptions &options);
@@ -61,6 +64,8 @@ class GlPresenter {
     void show_menu(std::shared_ptr<const MenuPicture> menu);
     // What the window shows but for the menu. Empty if that takes too long.
     std::vector<std::uint32_t> snapshot(int &width, int &height);
+
+    void cockpit(cockpit::Use use); // from the next picture on
 
     // The headset, with show(). It is started and ended by the thread, which reports
     // what came of it. Needs desktop OpenGL.

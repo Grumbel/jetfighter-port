@@ -90,6 +90,9 @@ Without one of the first four, the game starts with its title and menus:
   --stereo              the same for two eyes, side by side
   --vr                  the same on a headset, through OpenXR; Ctrl+R makes the
                         head's place and direction the seat's
+  --cockpit WHERE       a model of the cockpit in place of the instrument panel's
+                        picture: "headset" (default), "always" or "never"; without
+                        this it is as chosen in the menu. Not in JetFighter III
   --no-opengl           a window without OpenGL, which has only the original's view
   --window-size WxH     size of the window at the start; the view fills any shape
   --fullscreen          start in full screen
@@ -140,6 +143,7 @@ struct Options {
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
     bool program_set = false, state_set = false, full_burn = false;
     std::optional<bool> native; // or what the settings say
+    std::optional<jf2::cockpit::Use> cockpit; // the same
 #ifdef JF2_GLES
     bool gles = true;
 #else
@@ -297,7 +301,15 @@ Options parse(int argc, char **argv) {
             options.native = options.needs_opengl = options.gles = true;
         else if (arg == "--stereo")
             options.native = options.needs_opengl = options.stereo = true;
-        else if (arg == "--vr")
+        else if (arg == "--cockpit") {
+            const std::string where = value();
+            using jf2::cockpit::Use;
+            if (where != "never" && where != "headset" && where != "always")
+                throw UsageError("--cockpit is never, headset or always, not '" + where + "'");
+            options.cockpit = where == "never"     ? Use::never
+                              : where == "headset" ? Use::headset
+                                                   : Use::always;
+        } else if (arg == "--vr")
             options.native = options.needs_opengl = options.vr = true;
         else if (arg == "--vr-head") {
             options.simulated_head = head(value());
@@ -660,6 +672,7 @@ class Session {
     jf2::Governor governor;
     unsigned slowest, late = 0;
     jf2::Settings settings;
+    jf2::cockpit::Use cockpit = jf2::cockpit::Use::headset;
     jf2::Menu menu;
     bool quit = false;
     jf2::HeadsetMode headset = jf2::HeadsetMode::off;
@@ -747,10 +760,11 @@ void Session::open_windows() {
 #ifdef JF2_SDL
     if (!options.headless) {
         settings.load(jf2::platform::config_directory() / "settings.conf");
+        cockpit = options.cockpit.value_or(settings.cockpit);
         host = std::make_unique<jf2::SdlHost>(jf2::HostOptions{
             options.fullscreen, options.mute, options.square, options.opengl, options.needs_opengl,
             options.gles, options.stereo, options.vr, options.simulated_head, options.width,
-            options.height, options.joystick});
+            options.height, cockpit, options.joystick});
         native = host->presenter() && options.native.value_or(settings.new_view);
         headset_starts = options.vr;
         if (options.vr)
@@ -767,6 +781,7 @@ void Session::open_windows() {
             gl.simulated_head = options.simulated_head.value_or(jf2::SimulatedHead{});
         gl.hidden = true;
         gl.square_pixels = options.square;
+        gl.cockpit = options.cockpit.value_or(cockpit);
         gl.width = options.width ? options.width : options.stereo || options.vr ? 1920 : 960;
         gl.height = options.height ? options.height : options.vr ? 960 : options.square ? 600 : 720;
         offscreen = std::make_unique<jf2::GlPresenter>(gl);
@@ -1143,6 +1158,24 @@ jf2::MenuPage Session::graphics_page() {
     page.items.push_back({.text = "3D view",
                           .value = [this] { return native ? "OpenGL" : "original"; },
                           .change = [this](int) { choose_view(!native); }});
+    if (!third)
+        page.items.push_back({.text = "3D cockpit",
+                              .value =
+                                  [this] {
+                                      using jf2::cockpit::Use;
+                                      return cockpit == Use::never     ? "off"
+                                             : cockpit == Use::headset ? "headset only"
+                                                                       : "on";
+                                  },
+                              .change =
+                                  [this](int step) {
+                                      cockpit = jf2::cockpit::Use((int(cockpit) + step + 3) % 3);
+                                      settings.cockpit = cockpit;
+                                      host->presenter()->cockpit(cockpit);
+                                      if (paused())
+                                          present();
+                                      save_settings();
+                                  }});
     if (!options.gles && (jf2::VrHeadset::supported() || options.simulated_head)) {
         page.items.push_back({.text = "VR headset",
                               .value =

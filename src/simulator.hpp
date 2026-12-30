@@ -54,6 +54,8 @@ struct Simulator {
     // ---- in vars ----
     unsigned aircraft_records, small_records;
     unsigned ground_steps, sweep, briefed, menu_shown, hook, turned, sines, panned, time;
+    unsigned throttle;     // in percent, a byte
+    unsigned cockpit_kind; // 2: with another panel. 0: there is only one
 
     // ---- in data ----
     unsigned base;   // of the model being drawn
