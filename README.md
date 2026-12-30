@@ -220,6 +220,8 @@ page takes a folder or a ZIP file and keeps it, and what the game writes, in the
 browser. A game is in memory while it runs, 500 MB for JetFighter III and 2 GB for all
 CDs of Full Burn, of which the first is enough for a start.
 
+<https://jetfighter123.github.io> has all three; [Website](#website) tells how they get there.
+
 The R36S and web versions use the native view with OpenGL ES 3.0, unless
 `--original` or the page's other button asks for the original picture.
 
@@ -228,6 +230,28 @@ interpreter. `nix develop .#arm -c tests/jit.sh` compares the two with random
 instructions in QEMU. `JETFIGHTER_NO_JIT=1` in the environment turns the translator off.
 `src/platform.cpp` has what differs between the systems, `src/chooser.cpp` the list of
 games, and `nix/` and `mk/` make the packages.
+
+## Website
+
+`website/` has the page and the scripts that put the site together, and
+`nix/site.nix` the packages:
+
+```sh
+nix run .#site-serve                       # the site with builds from this tree, at 127.0.0.1:8765
+nix build .#release-win64                  # what CI uploads; also release-r36s, release-wasm
+```
+
+On each push to master, `.github/workflows/artifacts.yml` builds and tests the Linux
+program, builds the three downloads and puts them on the rolling release `continuous`.
+Then it starts the workflow of
+[jetfighter123.github.io](https://github.com/jetfighter123/jetfighter123.github.io), which
+fetches them from there and deploys the site. A build that fails leaves the previous
+download in place. `.github/workflows/website.yml` does the last step alone when only
+`website/` has changed.
+
+This repository needs the secret `SITE_DISPATCH_TOKEN`, a fine-grained token for
+jetfighter123.github.io with "Actions: read and write", to start that. Without it the
+site follows on its nightly run.
 
 ## Native 3D view
 

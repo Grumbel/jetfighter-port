@@ -16,7 +16,8 @@
 #   nix build .#jetfighter123-r36s-portmaster-zip for PortMaster's autoinstall
 
 { pkgs
-, version
+, version # of the program
+, packageVersion ? version # of what is shipped, with the commit
 , source
 , notices
 }:
@@ -225,7 +226,7 @@ let
 
   portmaster = pkgs.stdenvNoCC.mkDerivation {
     pname = "jetfighter123-r36s-portmaster";
-    inherit version;
+    version = packageVersion;
     dontUnpack = true;
     dontPatchShebangs = true; # the launcher runs with the device's bash
     dontFixup = true;
@@ -247,12 +248,12 @@ let
       mkdir $out/jetfighter123/games
       cp ${../mk/r36s}/games.txt $out/jetfighter123/games/README.txt
       install -m755 "${../mk/r36s}/JetFighter.sh" "$out/JetFighter.sh"
-      substitute ${../mk/r36s}/port.json $out/port.json --subst-var-by version ${version}
+      substitute ${../mk/r36s}/port.json $out/port.json --subst-var-by version ${packageVersion}
       cp ${../mk/r36s}/README.md $out/README.md
     '';
   };
 
-  portmasterZip = pkgs.runCommand "jetfighter123-${version}-r36s-portmaster.zip" { nativeBuildInputs = [ pkgs.zip ]; } ''
+  portmasterZip = pkgs.runCommand "jetfighter123-${packageVersion}-r36s-portmaster.zip" { nativeBuildInputs = [ pkgs.zip ]; } ''
     mkdir -p $out
     cd ${portmaster}
     zip -r -9 $out/jetfighter123.zip .

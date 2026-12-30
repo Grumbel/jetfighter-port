@@ -13,6 +13,17 @@
       vrLibraries = eachSystem (system:
         let pkgs = import nixpkgs { inherit system; };
         in [ pkgs.libuuid pkgs.libglvnd pkgs.vulkan-loader ]);
+      version = "0.1.0";
+      # What the downloads are called. The programs are built with the plain
+      # version, so that a commit alone builds none of them again.
+      packageVersion = "${version}-dev.${toString (self.revCount or 0)}+g${self.shortRev or self.dirtyShortRev or "dirty"}";
+      # The website and its downloads, which are cross-compiled on x86-64.
+      site = import ./nix/site.nix {
+        inherit self;
+        version = packageVersion;
+        pkgs = import nixpkgs { system = "x86_64-linux"; };
+        packages = self.packages.x86_64-linux;
+      };
     in {
       packages = eachSystem (system:
         let
@@ -84,7 +95,6 @@
             text = builtins.readFile ./tools/unpack-jetfighter3.sh;
             meta.description = "Unpack the CD images of JetFighter III or Full Burn";
           };
-          version = "0.1.0";
           # Only what the programs are made of, so that a change to the
           # documentation builds none of them again.
           source = pkgs.lib.fileset.toSource {
@@ -99,8 +109,8 @@
             ];
           };
           notices = import ./nix/notices.nix { inherit pkgs; };
-          win = import ./nix/windows.nix { inherit pkgs version source notices; };
-          r36s = import ./nix/r36s.nix { inherit pkgs version source notices; };
+          win = import ./nix/windows.nix { inherit pkgs version packageVersion source notices; };
+          r36s = import ./nix/r36s.nix { inherit pkgs version packageVersion source notices; };
           wasm = import ./nix/wasm.nix {
             inherit pkgs version source;
             sdlSrc = pkgs.sdl3.src;
@@ -145,7 +155,7 @@
           jetfighter123-r36s-portmaster-zip = r36s.portmasterZip;
           jetfighter123-wasm = wasm.gameWasm;
           jetfighter123-wasm-serve = wasm.serve;
-        });
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") site.packages);
 
       apps = eachSystem (system: {
         default = {
@@ -194,7 +204,7 @@
           program = nixpkgs.lib.getExe self.packages.${system}.jetfighter123-wasm-serve;
           meta.description = "Serve the WebAssembly build and open it in a browser";
         };
-      });
+      } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") site.apps);
 
       checks = eachSystem (system:
         let

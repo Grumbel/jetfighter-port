@@ -10,7 +10,8 @@
 #   nix run .#jetfighter123-win64         that folder under Wine, in a temporary prefix
 
 { pkgs
-, version
+, version # of the program
+, packageVersion ? version # of what is shipped, with the commit
 , source
 , notices
 }:
@@ -70,7 +71,7 @@ let
   };
 
   # The folder to ship: the program, the DLLs it imports, the licence, a note.
-  win64 = pkgs.runCommand "jetfighter123-win64-${version}" { } ''
+  win64 = pkgs.runCommand "jetfighter123-win64-${packageVersion}" { } ''
     mkdir -p $out
     cp ${game}/bin/jetfighter123.exe $out/
     objdump=${cc}/bin/${cc.targetPrefix}objdump
@@ -114,7 +115,7 @@ let
     cp ${../LICENSE} $out/COPYING.txt
     cp -r ${notices} $out/licenses
     cat > $out/README.txt <<EOF
-    JetFighter123 ${version}
+    JetFighter123 ${packageVersion}
     Runs JetFighter, JetFighter II, JetFighter III and JetFighter: Full
     Burn, the original DOS programs. The games are not included.
 
@@ -139,12 +140,12 @@ let
     sed -i 's/^    //; s/$/\r/' $out/README.txt
   '';
 
-  win64Zip = pkgs.runCommand "jetfighter123-${version}-win64.zip" { nativeBuildInputs = [ pkgs.zip ]; } ''
+  win64Zip = pkgs.runCommand "jetfighter123-${packageVersion}-win64.zip" { nativeBuildInputs = [ pkgs.zip ]; } ''
     mkdir -p $out
     work=$(mktemp -d)
-    cp -r --no-preserve=mode ${win64} "$work/jetfighter123-${version}-win64"
+    cp -r --no-preserve=mode ${win64} "$work/jetfighter123-${packageVersion}-win64"
     cd "$work"
-    zip -r -9 $out/jetfighter123-${version}-win64.zip jetfighter123-${version}-win64
+    zip -r -9 $out/jetfighter123-${packageVersion}-win64.zip jetfighter123-${packageVersion}-win64
   '';
 
   # Run the folder under Wine without touching ~/.wine. The caller's

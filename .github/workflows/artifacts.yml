@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Build each target's release assets (`.#release-<target>`, nix/site.nix)
+# on its own. A failing target does not cancel the others (fail-fast:
+# false), and it does not replace that target's files on the release, so
+# the website keeps the previous download. The run is still red.
+#
+# Every run uploads its successful builds as Actions artifacts. On master
+# (push or a manual run) each successful target also replaces its own
+# assets on the rolling `continuous` release (`nix run .#publish-build`)
+# and asks https://jetfighter123.github.io to redeploy.
+#
+# Website trigger: the repository secret SITE_DISPATCH_TOKEN, a fine-grained
+# token for jetfighter123/jetfighter123.github.io with "Actions: read and write". Without
+# it the release is still updated and the site picks it up on its next run
+# (push to that repo, or the nightly schedule).
+
+name: artifacts
+
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["website/**"]   # page-only edits: website.yml
+  pull_request:
+    paths-ignore: ["website/**"]
+  workflow_dispatch:
+
+env:
+  RELEASE_TAG: continuous
+
+jobs:
+  # The Linux program with its tests. It is not a download: it needs the
+  # libraries of the Nix store, so people run it with `nix run`.
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # self.revCount / shortRev for the version string
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and test
+        run: nix build -L .#jetfighter123
+
+  package:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # release assets (master only, see "Publish")
+    strategy:
+      # One target failing must not cancel the rest of the matrix.
+      fail-fast: false
+      matrix:
+        # The name on the release and the website; built as .#release-<target>.
+        target: [win64, r36s, wasm]
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # self.revCount / shortRev for the version string
+
+      # The cross toolchains and Emscripten need the runner's disk.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build release-${{ matrix.target }}
+        run: |
+          nix build -L ".#release-${{ matrix.target }}" --out-link result
+          cp -rL result dist
+          ls -l dist
+
+      - name: Upload ${{ matrix.target }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: jetfighter123-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish to the ${{ env.RELEASE_TAG }} release
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: nix run .#publish-build -- "$RELEASE_TAG" "${{ matrix.target }}" dist
+
+      - name: Redeploy the website
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::SITE_DISPATCH_TOKEN not set; the website picks up the release on its next run."
+            exit 0
+          fi
+          gh workflow run pages.yml -R jetfighter123/jetfighter123.github.io --ref master \
+            || echo "::warning::Could not trigger the website deploy."
