@@ -5,6 +5,7 @@
 #include "gamepad.hpp"
 #include "keyboard.hpp"
 #include "machine.hpp"
+#include "startup_report.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
@@ -266,6 +267,7 @@ struct SdlHost::Impl {
             SDL_Log("Joystick: %s", SDL_GetJoystickName(joystick));
         else if (!joystick_name.empty())
             SDL_Log("No joystick matches '%s'", joystick_name.c_str());
+        report_gamepad(gamepad);
     }
 
     PadState read_gamepad() const {
@@ -494,7 +496,7 @@ struct SdlHost::Impl {
 SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     // Leave SIGINT to the OS so that Ctrl-C works whatever the guest does.
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-    SDL_SetAppMetadata("JetFighter", nullptr, nullptr);
+    SDL_SetAppMetadata("JetFighter", nullptr, "jetfighter123");
     // The keyboard is in the window, but the player looks at the headset.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
@@ -535,6 +537,9 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
                                             SDL_WINDOW_RESIZABLE |
                                                 (options.fullscreen ? SDL_WINDOW_FULLSCREEN : 0),
                                             &impl_->window, &impl_->renderer));
+    report_video(impl_->window);
+    if (impl_->renderer)
+        report_renderer(impl_->renderer);
     if (options.mute)
         return;
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, sample_rate};
@@ -545,6 +550,8 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
         SDL_ResumeAudioStreamDevice(impl_->audio);
     else
         SDL_Log("No sound: %s", SDL_GetError());
+    if (impl_->audio)
+        report_audio(SDL_GetAudioStreamDevice(impl_->audio));
 }
 
 SdlHost::~SdlHost() = default;

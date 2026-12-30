@@ -21,6 +21,7 @@
 #include "menu_help.hpp"
 #include "sdl_host.hpp"
 #include "settings.hpp"
+#include "startup_report.h"
 #include <SDL3/SDL.h>
 #endif
 #include <algorithm>
@@ -1600,6 +1601,10 @@ int main(int argc, char **argv) {
             jf2::platform::show_directories(stdout);
             return 0;
         }
+#ifdef JF2_SDL
+        report_program("jetfighter123", JF2_VERSION);
+        jf2::platform::show_directories(stderr);
+#endif
         return run(options);
     } catch (const UsageError &error) {
         std::cerr << "jetfighter123: " << error.what() << "\nTry --help.\n";
