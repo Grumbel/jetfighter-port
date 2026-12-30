@@ -69,6 +69,7 @@ let
       runHook preBuild
       ${setupEmCache "jetfighter123"}
       emcmake cmake -S . -B build \
+        -DPROJECT_VERSION_FULL='${version}' \
         -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_TESTING=OFF \
         -DCMAKE_INSTALL_PREFIX=$out \

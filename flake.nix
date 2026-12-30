@@ -13,14 +13,15 @@
       vrLibraries = eachSystem (system:
         let pkgs = import nixpkgs { inherit system; };
         in [ pkgs.libuuid pkgs.libglvnd pkgs.vulkan-loader ]);
-      version = "0.1.0";
-      # What the downloads are called. The programs are built with the plain
-      # version, so that a commit alone builds none of them again.
-      packageVersion = "${version}-dev.${toString (self.revCount or 0)}+g${self.shortRev or self.dirtyShortRev or "dirty"}";
+      versionBase = nixpkgs.lib.fileContents ./VERSION;
+      version =
+        if nixpkgs.lib.hasInfix "-dev" versionBase
+        then "${versionBase}.${toString (self.revCount or 0)}+g${self.shortRev or self.dirtyShortRev or "dirty"}"
+        else versionBase;
       # The website and its downloads, which are cross-compiled on x86-64.
       site = import ./nix/site.nix {
         inherit self;
-        version = packageVersion;
+        inherit version;
         pkgs = import nixpkgs { system = "x86_64-linux"; };
         packages = self.packages.x86_64-linux;
       };
@@ -101,6 +102,7 @@
             root = ./.;
             fileset = pkgs.lib.fileset.unions [
               ./CMakeLists.txt
+              ./VERSION
               ./mk/wasm/shell.html
               ./mk/windows
               ./src
@@ -109,8 +111,8 @@
             ];
           };
           notices = import ./nix/notices.nix { inherit pkgs; };
-          win = import ./nix/windows.nix { inherit pkgs version packageVersion source notices; };
-          r36s = import ./nix/r36s.nix { inherit pkgs version packageVersion source notices; };
+          win = import ./nix/windows.nix { inherit pkgs version source notices; };
+          r36s = import ./nix/r36s.nix { inherit pkgs version source notices; };
           wasm = import ./nix/wasm.nix {
             inherit pkgs version source;
             sdlSrc = pkgs.sdl3.src;
@@ -123,6 +125,7 @@
             pname = "jetfighter123";
             inherit version;
             src = source;
+            cmakeFlags = [ "-DPROJECT_VERSION_FULL=${version}" ];
             nativeBuildInputs = [ pkgs.cmake ];
             buildInputs = [ pkgs.sdl3 pkgs.zlib pkgs.openxr-loader pkgs.openvr ];
             # SteamVR's runtime loads these by name and does not know the
@@ -214,6 +217,10 @@
           jf3Launcher = self.packages.${system}.jf3-dosbox;
           extractShr = self.packages.${system}.jf2-extract-shr;
         in {
+          version = pkgs.runCommand "jetfighter123-version" { } ''
+            test "$(${self.packages.${system}.jetfighter123}/bin/jetfighter123 --version)" = "jetfighter123 ${version}"
+            touch $out
+          '';
           jf1-dosbox = jf1Launcher;
           jf2-dosbox = launcher;
           jf3-dosbox = jf3Launcher;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -38,5 +39,10 @@ int open_file(const std::filesystem::path &path, Open how);
 std::filesystem::path state_directory();
 // The same for the settings of the port.
 std::filesystem::path config_directory();
+// Other places for this run.
+void set_state_directory(const std::filesystem::path &path);
+void set_config_directory(const std::filesystem::path &path);
+// Both, and where they come from.
+void show_directories(std::FILE *out);
 
 } // namespace jf2::platform

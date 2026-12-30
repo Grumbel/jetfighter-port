@@ -2,7 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
-project(jetfighter123 VERSION 0.1.0 LANGUAGES C CXX)
+if(NOT DEFINED PROJECT_VERSION_FULL)
+  file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PROJECT_VERSION_FULL LIMIT_COUNT 1)
+endif()
+# project() only accepts numeric versions
+string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" _version_numeric "${PROJECT_VERSION_FULL}")
+project(jetfighter123 VERSION ${_version_numeric} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -74,7 +79,7 @@ target_compile_options(jf2_models PRIVATE -Wall -Wextra)
 target_link_libraries(jf2_models PUBLIC jf2_machine)
 
 add_executable(jetfighter123 src/main.cpp src/headset_wear.cpp)
-target_compile_definitions(jetfighter123 PRIVATE JF2_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(jetfighter123 PRIVATE JF2_VERSION="${PROJECT_VERSION_FULL}")
 target_compile_options(jetfighter123 PRIVATE -Wall -Wextra)
 target_link_libraries(jetfighter123 PRIVATE jf2_models)
 if(JF2_WITH_SDL)

@@ -55,10 +55,10 @@ nix run . -- local/jf2-105
 | `--list-missions` | Print all missions, aircraft and weapons loads |
 | `--flight-time HH:MM` | Time of day at which flights begin (v1.05wp); Instant Flight takes 06:08 or 23:30 by itself |
 | `--fullscreen` | Start fullscreen; Alt+Enter toggles it |
-| `--window-size WxH` | Size of the window at the start, such as `1920x1080` |
+| `--geometry WxH` | Size of the window at the start, such as `1920x1080` |
 | `--square-pixels` | 16:10 picture instead of the original 4:3 |
 | `--cycles N` | Emulated speed in instructions per millisecond, default 12000; with a window, less for as long as the computer is too slow for it |
-| `--state-dir DIR` | Where the game's writes go |
+| `--state-dir DIR`, `--config-dir DIR` | Where the game's writes and the settings go; `--show-paths` prints both |
 | `--joystick NAME` | Use the joystick whose name contains NAME, or `none` |
 | `--mute` | No sound |
 
@@ -244,7 +244,7 @@ nix run .#jetfighter123-wasm                           # serves the page and ope
 ```
 
 On Windows and the R36S, copy the folders of the games next to the program. The
-Windows version keeps what the games write in `%LOCALAPPDATA%\jetfighter123`. The web
+Windows version keeps what the games write in `%APPDATA%\jetfighter123\state`. The web
 page takes a folder or a ZIP file and keeps it, and what the game writes, in the
 browser. A game is in memory while it runs, 500 MB for JetFighter III and 2 GB for all
 CDs of Full Burn, of which the first is enough for a start.

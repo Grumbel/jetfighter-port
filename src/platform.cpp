@@ -5,7 +5,9 @@
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
+#include <iterator>
 #include <new>
+#include <string>
 #include <sys/stat.h>
 #include <system_error>
 #ifdef _WIN32
@@ -120,30 +122,78 @@ int open_file(const fs::path &path, Open how) {
 }
 
 namespace {
-fs::path user_directory(const char *xdg, const char *windows, const char *below_home) {
-    const auto variable = [](const char *name) -> const char * {
-        const char *const value = std::getenv(name);
-        return value && *value ? value : nullptr;
-    };
-    if (const char *const directory = variable(xdg))
-        return fs::path(directory) / "jetfighter123";
+struct UserDirectory {
+    const char *name, *option, *xdg, *below_home;
+    fs::path path;
+    std::string origin;
+};
+UserDirectory user_directories[] = {
+    {"config", "--config-dir", "XDG_CONFIG_HOME", ".config", {}, {}},
+    {"state", "--state-dir", "XDG_STATE_HOME", ".local/state", {}, {}},
+};
+
+fs::path program_directory() {
 #ifdef _WIN32
-    (void)below_home;
-    if (const char *const directory = variable(windows))
-        return fs::path(directory) / "jetfighter123";
+    wchar_t path[32768];
+    const DWORD length = ::GetModuleFileNameW(nullptr, path, DWORD(std::size(path)));
+    return length && length < std::size(path) ? fs::path(path).parent_path() : fs::path();
 #else
-    (void)windows;
-    if (const char *const home = variable("HOME"))
-        return fs::path(home) / below_home / "jetfighter123";
+    std::error_code error;
+    return fs::read_symlink("/proc/self/exe", error).parent_path();
 #endif
-    return {};
+}
+
+// Where the files go unless an option says otherwise. A directory userdata next
+// to the program takes everything.
+const UserDirectory &find(UserDirectory &directory) {
+    if (!directory.origin.empty())
+        return directory;
+    std::error_code error;
+    const fs::path userdata = program_directory() / "userdata";
+    if (userdata.has_parent_path() && fs::is_directory(userdata, error)) {
+        directory.path = userdata / directory.name;
+        directory.origin = "userdata";
+        return directory;
+    }
+#ifdef _WIN32
+    if (const wchar_t *const base = ::_wgetenv(L"APPDATA"); base && *base) {
+        directory.path = fs::path(base) / "jetfighter123" / directory.name;
+        directory.origin = "APPDATA";
+    }
+#else
+    const char *const base = std::getenv(directory.xdg), *const home = std::getenv("HOME");
+    if (base && *base == '/') {
+        directory.path = fs::path(base) / "jetfighter123";
+        directory.origin = directory.xdg;
+    } else if (home && *home == '/') {
+        directory.path = fs::path(home) / directory.below_home / "jetfighter123";
+        directory.origin = "default";
+    }
+#endif
+    return directory;
 }
 } // namespace
 
-fs::path state_directory() {
-    return user_directory("XDG_STATE_HOME", "LOCALAPPDATA", ".local/state");
+fs::path config_directory() { return find(user_directories[0]).path; }
+
+fs::path state_directory() { return find(user_directories[1]).path; }
+
+void set_config_directory(const fs::path &path) {
+    user_directories[0].path = path;
+    user_directories[0].origin = "--config-dir";
 }
 
-fs::path config_directory() { return user_directory("XDG_CONFIG_HOME", "APPDATA", ".config"); }
+void set_state_directory(const fs::path &path) {
+    user_directories[1].path = path;
+    user_directories[1].origin = "--state-dir";
+}
+
+void show_directories(std::FILE *out) {
+    for (UserDirectory &directory : user_directories) {
+        const UserDirectory &d = find(directory);
+        std::fprintf(out, "%-7s %s (%s)\n", d.name, d.path.empty() ? "none" : d.path.string().c_str(),
+                     d.path.empty() ? "no home directory" : d.origin.c_str());
+    }
+}
 
 } // namespace jf2::platform

@@ -75,7 +75,7 @@ from the window:
 * The head-up display and status texts are drawn natively with OpenGL on a quad infinitely
   far away; any remaining software overlay pixels omit the black border.
 
-Try it with `--vr-head 0,-35,0 --native-shot 23000:FILE` in a free flight.
+Try it with `--vr-sim 0,-35,0 --native-shot 23000:FILE` in a free flight.
 
 ## Pace
 
@@ -100,12 +100,12 @@ the search path the Nix package gives it.
 
 ## Without a headset
 
-`--vr-head YAW,PITCH,ROLL[,MM[,FOV]]` holds the head still and shows both eyes
+`--vr-sim YAW,PITCH,ROLL[,MM[,FOV]]` holds the head still and shows both eyes
 side by side. It works with `--native-shot`:
 
 ```sh
 SDL_VIDEODRIVER=offscreen build/jetfighter123 --headless --run-ms 8100 \
-  --approach oakland --vr-head 130,-15,0 --native-shot 8000:wing.png local/jf2-105
+  --approach oakland --vr-sim 130,-15,0 --native-shot 8000:wing.png local/jf2-105
 ```
 
 For the session itself, Monado has a simulated headset:

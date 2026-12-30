@@ -79,7 +79,11 @@ Without one of the first four, the game starts with its title and menus:
                         itself takes 06:08 or 23:30, as chance has it
   --state-dir DIR       where the game's own writes go
                         (default $XDG_STATE_HOME/jetfighter123, on Windows
-                        %LOCALAPPDATA%\jetfighter123)
+                        %APPDATA%\jetfighter123\state)
+  --config-dir DIR      where the choices of the menu are kept
+                        (default $XDG_CONFIG_HOME/jetfighter123, on Windows
+                        %APPDATA%\jetfighter123\config)
+  --show-paths          print these directories and exit
   --load-state FILE     go on from a savestate
   --native              start with the 3D view drawn with OpenGL 3.3 at the window's
                         resolution; without this and the next one the view is the
@@ -98,8 +102,8 @@ Without one of the first four, the game starts with its title and menus:
   --fov DEGREES         field of view of the window with that model, 60 to 120
                         (default 90), measured across a shape of 16:9
   --no-opengl           a window without OpenGL, which has only the original's view
-  --window-size WxH     size of the window at the start; the view fills any shape
-  --fullscreen          start in full screen
+  -g, --geometry WxH    size of the window at the start; the view fills any shape
+  -f, --fullscreen      start in full screen
   --square-pixels       do not stretch 320x200 to 4:3
   --mute                no sound
   --joystick NAME       use the first joystick whose name contains NAME, or
@@ -122,7 +126,7 @@ Diagnostics:
   --screenshot MS:FILE  write a PNG
   --native-shot MS:FILE write a PNG of what --native shows
   --save-state MS:FILE  write a savestate
-  --vr-head YAW,PITCH,ROLL[,MM[,FOV]]
+  --vr-sim YAW,PITCH,ROLL[,MM[,FOV]]
                         --vr without a headset: both eyes side by side, the head
                         turned by degrees to the right, up and clockwise, eyes MM
                         millimetres apart (64), FOV degrees of view (90)
@@ -131,11 +135,14 @@ Diagnostics:
                         program fails
   --wav FILE            record the sound output
   --trace               log DOS calls to stderr
-  --help
+
+  -h, --help            print this and exit
+  -v, --version         print the version and exit
 )";
 
 struct Options {
     fs::path game, state, cd;
+    bool show_paths = false;
     std::string program = "JF2.EXE", arguments, wav, joystick;
     unsigned cycles = 0;            // as the game needs
     std::optional<int> flight_time; // minutes of the day
@@ -283,8 +290,12 @@ Options parse(int argc, char **argv) {
         } else if (arg == "--cd")
             options.cd = value();
         else if (arg == "--state-dir")
-            options.state = value(), options.state_set = true;
-        else if (arg == "--window-size") {
+            jf2::platform::set_state_directory(value()), options.state_set = true;
+        else if (arg == "--config-dir")
+            jf2::platform::set_config_directory(value());
+        else if (arg == "--show-paths")
+            options.show_paths = true;
+        else if (arg == "--geometry" || arg == "-g") {
             const std::string size(value());
             const auto x = size.find('x');
             if (x == size.npos)
@@ -295,7 +306,7 @@ Options parse(int argc, char **argv) {
                 throw UsageError("the window cannot be " + size);
             options.width = int(width);
             options.height = int(height);
-        } else if (arg == "--fullscreen")
+        } else if (arg == "--fullscreen" || arg == "-f")
             options.fullscreen = true;
         else if (arg == "--native")
             options.native = options.needs_opengl = true;
@@ -327,7 +338,7 @@ Options parse(int argc, char **argv) {
             options.g_forces = level == "off" ? 0 : level == "normal" ? 1 : 2;
         } else if (arg == "--vr")
             options.native = options.needs_opengl = options.vr = true;
-        else if (arg == "--vr-head") {
+        else if (arg == "--vr-sim") {
             options.simulated_head = head(value());
             options.native = options.needs_opengl = options.vr = true;
         } else if (arg == "--load-state")
@@ -389,6 +400,8 @@ Options parse(int argc, char **argv) {
         else
             throw UsageError("more than one game directory");
     }
+    if (options.show_paths)
+        return options;
 #ifdef JF2_SDL
     if (options.game.empty() && options.headless)
 #else
@@ -422,11 +435,9 @@ Options parse(int argc, char **argv) {
         throw UsageError("--no-opengl goes with neither --native, --gles, --stereo nor --vr");
     if (options.headless && !options.run_ms && !options.list_missions)
         throw UsageError("--headless needs --run-ms");
-    if (options.state.empty()) {
-        options.state = jf2::platform::state_directory();
-        if (options.state.empty())
-            throw UsageError("the home directory is not known; use --state-dir");
-    }
+    options.state = jf2::platform::state_directory();
+    if (options.state.empty())
+        throw UsageError("the home directory is not known; use --state-dir");
     return options;
 }
 
@@ -1570,15 +1581,26 @@ int run(Options options) {
 } // namespace
 
 int main(int argc, char **argv) {
-    for (int i = 1; i < argc; ++i)
-        if (std::string_view(argv[i]) == "--help") {
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--help" || arg == "-h") {
             std::cout << usage;
             return 0;
         }
+        if (arg == "--version" || arg == "-v") {
+            std::cout << "jetfighter123 " JF2_VERSION "\n";
+            return 0;
+        }
+    }
     if (argc == 2 && std::string_view(argv[1]) == jf2::openvr_wear_option)
         return jf2::report_headset_wear();
     try {
-        return run(parse(argc, argv));
+        const Options options = parse(argc, argv);
+        if (options.show_paths) {
+            jf2::platform::show_directories(stdout);
+            return 0;
+        }
+        return run(options);
     } catch (const UsageError &error) {
         std::cerr << "jetfighter123: " << error.what() << "\nTry --help.\n";
         return 2;
