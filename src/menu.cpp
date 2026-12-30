@@ -2,181 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "menu.hpp"
+#include "menu_canvas.hpp"
 #include "menu_font.hpp"
 #include <algorithm>
 #include <array>
-#include <cmath>
-#include <span>
+#include <numeric>
 #include <utility>
 
 namespace jf2 {
 namespace {
 
-using Color = std::uint32_t; // ARGB
-constexpr int width = MenuPicture::width, height = MenuPicture::height;
-constexpr int card_width = 780, card_left = (width - card_width) / 2;
-constexpr int header_height = 58, footer_height = 46, padding = 14, margin = 28;
-constexpr int shown_width = 2 * Menu::picture_width, shown_height = 2 * Menu::picture_height;
-
-// The phosphor of a head-up display over a dark cockpit, with the amber of its warnings.
-constexpr Color scrim = 0x66040a08;
-constexpr Color card_top = 0xf0101b18, card_bottom = 0xf4080f0d, frame = 0xff2c5a48;
-constexpr Color header_top = 0xff1b3a30, header_bottom = 0xff10241e;
-constexpr Color phosphor = 0xff5cf2a4, dim_phosphor = 0xff2f8a62, amber = 0xffffb43c;
-constexpr Color text_color = 0xffb9d6c8, bright_text = 0xffffffff, quiet_text = 0xff7fa192;
-constexpr Color row_top = 0xff1c5a43, row_bottom = 0xff123c2d;
-
-struct Point {
-    float x, y;
-};
-
-float distance_to_line(Point p, Point a, Point b) {
-    const float px = p.x - a.x, py = p.y - a.y, bx = b.x - a.x, by = b.y - a.y;
-    const float along = std::clamp((px * bx + py * by) / (bx * bx + by * by), 0.0f, 1.0f);
-    return std::hypot(px - bx * along, py - by * along);
-}
-
-Color faded(Color c, float part) {
-    return Color(std::clamp(float(c >> 24) * part, 0.0f, 255.0f)) << 24 | (c & 0xffffff);
-}
-
-Color between(Color a, Color b, float part) {
-    Color result = 0;
-    for (int shift = 0; shift < 32; shift += 8) {
-        const float from = float(a >> shift & 255), to = float(b >> shift & 255);
-        result |= Color(std::lround(from + (to - from) * std::clamp(part, 0.0f, 1.0f))) << shift;
-    }
-    return result;
-}
-
-class Canvas {
-  public:
-    explicit Canvas(std::vector<std::uint32_t> &pixels) : pixels_(pixels) {
-        pixels_.assign(std::size_t(width) * height, premultiplied(scrim));
-    }
-
-    void blend(int x, int y, Color c) {
-        if (x < 0 || x >= width || y < 0 || y >= height || !(c >> 24))
-            return;
-        std::uint32_t &below = pixels_[std::size_t(y * width + x)];
-        const std::uint32_t rest = 255 - (c >> 24), above = premultiplied(c);
-        std::uint32_t result = 0;
-        for (int shift = 0; shift < 32; shift += 8) {
-            const std::uint32_t part =
-                (above >> shift & 255) + ((below >> shift & 255) * rest + 127) / 255;
-            result |= std::min(part, 255u) << shift;
-        }
-        below = result;
-    }
-
-    void bar(int x, int y, int w, int h, Color top, Color bottom) {
-        for (int row = 0; row < h; ++row)
-            for (int i = 0; i < w; ++i)
-                blend(x + i, y + row, between(top, bottom, float(row) / float(std::max(h - 1, 1))));
-    }
-    void bar(int x, int y, int w, int h, Color c) { bar(x, y, w, h, c, c); }
-
-    void line(Point a, Point b, float thickness, Color c) {
-        const int x0 = int(std::min(a.x, b.x) - thickness) - 1,
-                  x1 = int(std::max(a.x, b.x) + thickness) + 1;
-        const int y0 = int(std::min(a.y, b.y) - thickness) - 1,
-                  y1 = int(std::max(a.y, b.y) + thickness) + 1;
-        for (int y = y0; y <= y1; ++y)
-            for (int x = x0; x <= x1; ++x) {
-                const float away =
-                    distance_to_line({float(x) + 0.5f, float(y) + 0.5f}, a, b) - thickness / 2;
-                blend(x, y, faded(c, std::clamp(0.5f - away, 0.0f, 1.0f)));
-            }
-    }
-
-    // By four samples a pixel each way.
-    void polygon(std::span<const Point> corners, Color c) {
-        float left = float(width), right = 0, top = float(height), bottom = 0;
-        for (const Point &p : corners) {
-            left = std::min(left, p.x);
-            right = std::max(right, p.x);
-            top = std::min(top, p.y);
-            bottom = std::max(bottom, p.y);
-        }
-        for (int y = int(top); y <= int(bottom); ++y)
-            for (int x = int(left); x <= int(right); ++x) {
-                int inside = 0;
-                for (int i = 0; i < 16; ++i) {
-                    const float px = float(x) + (float(i % 4) + 0.5f) / 4,
-                                py = float(y) + (float(i / 4) + 0.5f) / 4;
-                    bool in = false;
-                    for (std::size_t k = 0; k < corners.size(); ++k) {
-                        const Point a = corners[k], b = corners[(k + 1) % corners.size()];
-                        if ((a.y > py) != (b.y > py) &&
-                            px < a.x + (py - a.y) / (b.y - a.y) * (b.x - a.x))
-                            in = !in;
-                    }
-                    inside += in;
-                }
-                blend(x, y, faded(c, float(inside) / 16));
-            }
-    }
-
-    // The brackets at the corners of a target.
-    void brackets(int x, int y, int w, int h, int size, int thickness, Color c) {
-        for (const int row : {y, y + h - thickness})
-            for (const int column : {x, x + w - size})
-                bar(column, row, size, thickness, c);
-        for (const int column : {x, x + w - thickness})
-            for (const int row : {y + thickness, y + h - size})
-                bar(column, row, thickness, size - thickness, c);
-    }
-
-    static int text_width(const menu_font::Font &font, const std::string &text) {
-        int w = 0;
-        for (const char c : text)
-            w += glyph(font, c).advance;
-        return w;
-    }
-    // Centered in rows from y on whose capitals are that high.
-    void text(int x, int y, int rows, int capitals, const menu_font::Font &font,
-              const std::string &text, Color color) {
-        y += (rows + capitals) / 2 - font.ascent;
-        for (const char c : text) {
-            const auto &g = glyph(font, c);
-            for (int row = 0; row < g.h; ++row)
-                for (int column = 0; column < g.w; ++column)
-                    if (const auto cover =
-                            font.bitmap[g.offset + std::uint32_t(row * g.w + column)])
-                        blend(x + g.x_off + column, y + g.y_off + row,
-                              faded(color, float(cover) / 255));
-            x += g.advance;
-        }
-    }
-
-    // Twice its size, without steps.
-    void picture(int x, int y, const std::vector<std::uint32_t> &from) {
-        constexpr int w = Menu::picture_width, h = Menu::picture_height;
-        const auto at = [&](int column, int row) {
-            return 0xff000000 |
-                   from[std::size_t(std::clamp(row, 0, h - 1) * w + std::clamp(column, 0, w - 1))];
-        };
-        for (int row = 0; row < shown_height; ++row)
-            for (int column = 0; column < shown_width; ++column) {
-                const int i = (column - 1) >> 1, k = (row - 1) >> 1;
-                const float across = column & 1 ? 0.25f : 0.75f, down = row & 1 ? 0.25f : 0.75f;
-                blend(x + column, y + row,
-                      between(between(at(i, k), at(i + 1, k), across),
-                              between(at(i, k + 1), at(i + 1, k + 1), across), down));
-            }
-    }
-
-  private:
-    static const menu_font::Glyph &glyph(const menu_font::Font &font, char c) {
-        return font.glyphs[c >= 32 && c < 127 ? c - 32 : '?' - 32];
-    }
-    static std::uint32_t premultiplied(Color c) {
-        const std::uint32_t a = c >> 24;
-        return a << 24 | (c >> 16 & 255) * a / 255 << 16 | (c >> 8 & 255) * a / 255 << 8 |
-               (c & 255) * a / 255;
-    }
-    std::vector<std::uint32_t> &pixels_;
-};
+using namespace menu_canvas;
+constexpr int card_width = 700, header_height = 58, footer_height = 46, padding = 14, margin = 28;
+constexpr int most_rows = 10; // that are shown at once
+// Around the card and the boxes with help.
+constexpr int edge = 16, gap = 24, bracket = 8;
+constexpr int box_padding = 12, box_header = 34, line_height = 21, row_gap = 3;
 
 // A stealth fighter from above, flying to the right, about 60 pixels long.
 void fighter(Canvas &canvas, float x, float y, Color c) {
@@ -202,7 +43,94 @@ void fighter(Canvas &canvas, float x, float y, Color c) {
     canvas.line({x + 13, y}, {x + 20, y}, 2.5f, header_bottom); // canopy
 }
 
-void draw_header(Canvas &canvas, int top, const std::string &title) {
+// Keys on the left, what they do on the right, in columns of about the same height.
+struct BoxLayout {
+    int column = 0, height = 0;    // the width of a column; of all
+    std::vector<int> lines;        // of text in each row
+    std::vector<std::size_t> ends; // the rows after each column
+    std::vector<int> keys;         // the width of the keys in each column
+};
+
+BoxLayout measure(const HelpBox &box, int width, int columns) {
+    std::vector<std::uint32_t> none;
+    Canvas canvas(none, 0, 0, 0);
+    const auto &font = menu_font::small::FONT;
+    BoxLayout l;
+    l.column = (width - 2 * box_padding - (columns - 1) * gap) / columns;
+    const std::size_t count = box.rows.size();
+    std::vector<int> heights;
+    // How wide the keys are and how high the text is depends on the columns.
+    const auto fill = [&] {
+        l.keys.clear();
+        l.lines.clear();
+        heights.clear();
+        int highest = 0;
+        std::size_t i = 0;
+        for (const std::size_t end : l.ends) {
+            int keys = 0, all = 0;
+            for (std::size_t k = i; k < end; ++k)
+                keys = std::max(keys, Canvas::flow_width(font, box.rows[k].keys));
+            l.keys.push_back(keys ? keys + 10 : 0);
+            for (; i < end; ++i) {
+                const HelpBox::Row &row = box.rows[i];
+                const int room = l.column - (row.keys.empty() ? 0 : l.keys.back());
+                l.lines.push_back(canvas.flow(0, 0, room, line_height, font, row.text, 0, {}));
+                heights.push_back(l.lines.back() * line_height + row_gap + (row.heading ? 6 : 0));
+                all += heights.back();
+            }
+            highest = std::max(highest, all);
+        }
+        l.height = box_header + 6 + highest + box_padding;
+    };
+    l.ends = {count};
+    fill();
+    for (int pass = 0; pass < 2 && columns > 1; ++pass) {
+        const int all = std::accumulate(heights.begin(), heights.end(), 0);
+        // The lowest columns that hold all of them.
+        for (int most = std::max(all / columns, *std::ranges::max_element(heights));; ++most) {
+            l.ends.clear();
+            int at = 0;
+            for (std::size_t i = 0; i < count; ++i) {
+                if (at + heights[i] > most) {
+                    l.ends.push_back(i);
+                    at = 0;
+                }
+                at += heights[i];
+            }
+            l.ends.push_back(count);
+            if (int(l.ends.size()) <= columns)
+                break;
+        }
+        fill();
+    }
+    return l;
+}
+
+void draw_box(Canvas &canvas, const HelpBox &box, const BoxLayout &l, int x, int y, int width,
+              int height, const std::string &faces) {
+    const auto &font = menu_font::small::FONT;
+    canvas.bar(x, y, width, height, card_top, card_bottom);
+    canvas.outline(x, y, width, height, frame);
+    canvas.brackets(x, y, width, height, 12, 2, dim_phosphor);
+    canvas.flow(x + box_padding, y + 2, width, box_header - 2, font, box.title, phosphor, faces);
+    canvas.bar(x + box_padding, y + box_header, width - 2 * box_padding, 1, frame);
+    std::size_t row = 0;
+    for (std::size_t column = 0; column < l.ends.size(); ++column) {
+        const int left = x + box_padding + int(column) * (l.column + gap);
+        int top = y + box_header + 6;
+        for (; row < l.ends[column]; ++row) {
+            const HelpBox::Row &r = box.rows[row];
+            const int indent = r.keys.empty() ? 0 : l.keys[column];
+            top += r.heading ? 6 : 0;
+            canvas.flow(left, top, l.column, line_height, font, r.keys, bright_text, faces);
+            canvas.flow(left + indent, top, l.column - indent, line_height, font, r.text,
+                        r.heading ? amber : text_color, faces);
+            top += l.lines[row] * line_height + row_gap;
+        }
+    }
+}
+
+void draw_header(Canvas &canvas, int card_left, int top, const std::string &title) {
     canvas.bar(card_left, top, card_width, header_height, header_top, header_bottom);
     canvas.bar(card_left, top + header_height - 2, card_width, 2, phosphor);
     canvas.text(card_left + margin, top, header_height, 18, menu_font::title::FONT, title,
@@ -226,8 +154,14 @@ void Menu::push(MenuPage page) {
     message.clear();
 }
 
+void Menu::stop_listening() {
+    on_button = {};
+    on_key = {};
+}
+
 void Menu::replace(MenuPage page) {
     page.at = std::min(stack_.back().at, page.items.size() - 1);
+    page.first = stack_.back().first;
     stack_.back() = std::move(page);
 }
 
@@ -250,6 +184,10 @@ void Menu::key(Key key) {
         pop();
     else
         act(key);
+    if (!open())
+        return;
+    MenuPage &now = stack_.back(); // may be another one
+    now.first = std::clamp(now.first, now.at < most_rows ? 0 : now.at - most_rows + 1, now.at);
 }
 
 void Menu::act(Key key) {
@@ -266,32 +204,45 @@ void Menu::act(Key key) {
 
 Menu::Layout Menu::layout() const {
     const auto &items = stack_.back().items;
-    const int count = int(items.size());
-    const int row = count > 10 ? 36 : 40;
-    int rows = count * row;
+    const std::size_t shown = std::min(items.size(), std::size_t(most_rows));
+    const int row = shown > 7 ? 34 : 40;
+    int rows = int(shown) * row;
     if (std::ranges::any_of(items, [](const MenuItem &i) { return !i.picture.empty(); }))
         rows = std::max(rows, shown_height + 8);
     const int all = header_height + padding + rows + padding + footer_height;
-    return {(height - all) / 2, row, all};
+    int with_box = all;
+    const HelpBox &box = boxes[HelpBox::below];
+    if (!room.apart && !box.rows.empty()) {
+        const auto [width, columns] = below_box();
+        with_box += bracket + bracket + 6 + measure(box, width, columns).height;
+    }
+    const int top = std::max((room.height - with_box) / 2, bracket + 4);
+    return {(room.width - card_width) / 2, top, row, all, shown, top + all + 2 * bracket + 6};
+}
+
+std::pair<int, int> Menu::below_box() const {
+    return room.sides ? std::pair(card_width + 2 * bracket, 3)
+                      : std::pair(std::min(room.width - 2 * edge, 1000), 4);
+}
+
+std::size_t Menu::item_at(double x, double y) const {
+    const Layout l = layout();
+    const MenuPage &page = stack_.back();
+    const double row = (y - l.top - header_height - padding) / l.row;
+    if (x < l.left || x >= l.left + card_width || row < 0 || row >= double(l.shown))
+        return page.items.size();
+    return page.first + std::size_t(row);
 }
 
 void Menu::point(double x, double y) {
     if (!open())
         return;
-    const Layout l = layout();
-    const double row = (y - l.top - header_height - padding) / l.row;
-    MenuPage &page = stack_.back();
-    if (x >= card_left && x < card_left + card_width && row >= 0 && row < double(page.items.size()))
-        page.at = std::size_t(row);
+    if (const std::size_t item = item_at(x, y); item < stack_.back().items.size())
+        stack_.back().at = item;
 }
 
 void Menu::click(double x, double y) {
-    if (!open())
-        return;
-    const Layout l = layout();
-    const double row = (y - l.top - header_height - padding) / l.row;
-    if (x < card_left || x >= card_left + card_width || row < 0 ||
-        row >= double(stack_.back().items.size()))
+    if (!open() || item_at(x, y) >= stack_.back().items.size())
         return;
     point(x, y);
     key(Key::select);
@@ -300,10 +251,53 @@ void Menu::click(double x, double y) {
 // All that is seen, to notice a change. A page keeps its pictures.
 std::string Menu::contents() const {
     const MenuPage &page = stack_.back();
-    std::string all = page.title + '\n' + message + '\n' + help + '\n' + std::to_string(page.at);
+    std::string all = page.title + '\n' + message + '\n' + help + '\n' + faces;
+    for (const std::size_t number :
+         {page.at, page.first, std::size_t(room.width), std::size_t(room.height),
+          std::size_t(room.sides), std::size_t(room.below), std::size_t(room.apart)})
+        all += '\n' + std::to_string(number);
+    for (const HelpBox &box : boxes) {
+        all += '\n' + box.title;
+        for (const HelpBox::Row &row : box.rows)
+            all += '\n' + row.keys + '\t' + row.text;
+    }
     for (const MenuItem &item : page.items)
         all += '\n' + item.text + '\n' + (item.value ? item.value() : "");
     return all;
+}
+
+void Menu::draw_boxes(menu_canvas::Canvas &canvas, const Layout &l, MenuPicture &picture) const {
+    const HelpBox &left = boxes[HelpBox::left], &right = boxes[HelpBox::right],
+                  &below = boxes[HelpBox::below];
+    if (room.apart) {
+        // As large as they need to be.
+        for (std::size_t i = 0; i < boxes.size(); ++i) {
+            if (boxes[i].rows.empty())
+                continue;
+            const int width = i == HelpBox::below ? 800 : 360;
+            const auto measured = measure(boxes[i], width, i == HelpBox::below ? 3 : 1);
+            auto own = std::make_shared<MenuPicture>();
+            own->width = width;
+            own->height = measured.height;
+            Canvas its(own->pixels, own->width, own->height, 0);
+            draw_box(its, boxes[i], measured, 0, 0, width, measured.height, faces);
+            picture.apart[i] = std::move(own);
+        }
+        return;
+    }
+    if (!below.rows.empty()) {
+        const auto [width, columns] = below_box();
+        const auto measured = measure(below, width, columns);
+        draw_box(canvas, below, measured, (room.width - width) / 2, l.below, width, measured.height,
+                 faces);
+    }
+    if (left.rows.empty() || right.rows.empty())
+        return;
+    const int width = std::min(l.left - bracket - gap / 2 - edge, 420);
+    const auto one = measure(left, width, 1), other = measure(right, width, 1);
+    const int height = std::max(one.height, other.height), top = (room.height - height) / 2;
+    draw_box(canvas, left, one, edge, top, width, height, faces);
+    draw_box(canvas, right, other, room.width - edge - width, top, width, height, faces);
 }
 
 std::shared_ptr<const MenuPicture> Menu::draw() {
@@ -315,26 +309,26 @@ std::shared_ptr<const MenuPicture> Menu::draw() {
     shown_ = std::move(now);
 
     auto result = std::make_shared<MenuPicture>();
-    Canvas canvas(result->pixels);
+    result->width = room.width;
+    result->height = room.height;
+    Canvas canvas(result->pixels, room.width, room.height, scrim);
     const MenuPage &page = stack_.back();
     const Layout l = layout();
+    const int card_left = l.left;
+    draw_boxes(canvas, l, *result);
     canvas.bar(card_left, l.top, card_width, l.height, card_top, card_bottom);
-    canvas.brackets(card_left - 1, l.top - 1, card_width + 2, l.height + 2, 1, 1, frame);
-    for (const int y : {l.top - 1, l.top + l.height})
-        canvas.bar(card_left - 1, y, card_width + 2, 1, frame);
-    for (const int x : {card_left - 1, card_left + card_width})
-        canvas.bar(x, l.top, 1, l.height, frame);
+    canvas.outline(card_left - 1, l.top - 1, card_width + 2, l.height + 2, frame);
     canvas.brackets(card_left - 8, l.top - 8, card_width + 16, l.height + 16, 26, 2, phosphor);
-    draw_header(canvas, l.top, page.title);
+    draw_header(canvas, card_left, l.top, page.title);
 
     const bool pictures =
         std::ranges::any_of(page.items, [](const MenuItem &i) { return !i.picture.empty(); });
     const int list = l.top + header_height + padding;
     const int right = card_left + card_width - margin - (pictures ? shown_width + 28 : 0);
     const auto &font = menu_font::body::FONT;
-    for (std::size_t i = 0; i < page.items.size(); ++i) {
+    for (std::size_t i = page.first; i < page.first + l.shown; ++i) {
         const MenuItem &item = page.items[i];
-        const int y = list + int(i) * l.row;
+        const int y = list + int(i - page.first) * l.row;
         const bool at = i == page.at;
         if (at) {
             const int x = card_left + 12, w = right + 14 - x;
@@ -345,7 +339,7 @@ std::shared_ptr<const MenuPicture> Menu::draw() {
                     at ? bright_text : text_color);
         if (item.value) {
             const std::string value = item.value();
-            int x = right - Canvas::text_width(font, value);
+            int x = right - Canvas::flow_width(font, value);
             const float middle = float(y) + float(l.row) / 2;
             const Color arrow = at ? amber : dim_phosphor;
             if (item.change) {
@@ -356,7 +350,7 @@ std::shared_ptr<const MenuPicture> Menu::draw() {
                     canvas.line({tip, middle}, {tip - 5 * way, middle + 6}, 2, arrow);
                 }
             }
-            canvas.text(x, y, l.row, 15, font, value, at ? amber : quiet_text);
+            canvas.flow(x, y, 1000, l.row, font, value, at ? amber : quiet_text, faces);
         }
         if (at && !item.picture.empty()) {
             const int x = card_left + card_width - margin - shown_width;
@@ -365,10 +359,21 @@ std::shared_ptr<const MenuPicture> Menu::draw() {
         }
     }
 
+    if (page.items.size() > l.shown) { // where in the list this is
+        const int track = int(l.shown) * l.row, count = int(page.items.size());
+        const int x = card_left + card_width - 7;
+        canvas.bar(x, list, 3, track, frame);
+        canvas.bar(x, list + int(page.first) * track / count, 3, int(l.shown) * track / count,
+                   phosphor);
+    }
+
     const int footer = l.top + l.height - footer_height;
     canvas.bar(card_left + margin, footer, card_width - 2 * margin, 1, frame);
-    canvas.text(card_left + margin, footer, footer_height, 15, font,
-                message.empty() ? help : message, message.empty() ? quiet_text : amber);
+    canvas.flow(card_left + margin, footer, 1000, footer_height, font,
+                !message.empty()    ? message
+                : page.help.empty() ? help
+                                    : page.help,
+                message.empty() ? quiet_text : amber, faces);
     return picture_ = std::move(result);
 }
 

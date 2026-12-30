@@ -44,6 +44,9 @@ double row_tangent(const Scene &scene) { return 128.0 / 252 / (scene.rows / 2.0)
 constexpr double panel_distance = 0.7, tub_behind = 0.6;
 constexpr double screen_distance = 2, screen_width = 2.2;
 constexpr double menu_distance = 1.5, menu_width = 1.6;
+// The boxes with help stand around it, each turned to the eyes: a pixel's size, and the
+// angles to the middle of those beside it and to the upper edge of the one below.
+constexpr double box_pixel = 0.0021, box_aside = 0.80, box_below = -0.42;
 
 // Takes a picture's corners to a rectangle with this middle; right and up
 // lead from there to its edges.
@@ -253,9 +256,15 @@ struct GlPresenter::Impl {
         const auto finish_eye = [&](int i, const EyeView &eye, const Mat4 &seat) {
             if (upload_menu()) {
                 const double half = menu_width / 2;
-                view->draw_overlay(0, 0, eye.width, eye.height, 1, 1,
-                                   multiply(seat, rectangle({0, 0, menu_distance}, {-half, 0, 0},
-                                                            {0, half * 3 / 4, 0})));
+                view->draw_overlay(
+                    0, 0, eye.width, eye.height, 1, 1,
+                    multiply(seat, rectangle({0, 0, menu_distance}, {-half, 0, 0},
+                                             {0, half * menu->height / menu->width, 0})));
+                for (std::size_t box = 0; box < menu->apart.size(); ++box)
+                    if (menu->apart[box])
+                        view->draw_overlay(0, 0, eye.width, eye.height, 1, 1,
+                                           multiply(seat, box_place(box, *menu->apart[box])),
+                                           1 + box);
             }
             headset->end_eye(i);
         };
@@ -421,17 +430,36 @@ struct GlPresenter::Impl {
     bool upload_menu() {
         if (!menu || !with_menu)
             return false;
-        if (uploaded_menu != menu)
-            view->upload_overlay(menu->pixels, MenuPicture::width, MenuPicture::height);
+        if (uploaded_menu != menu) {
+            view->upload_overlay(menu->pixels, menu->width, menu->height);
+            for (std::size_t box = 0; box < menu->apart.size(); ++box)
+                if (const auto &picture = menu->apart[box])
+                    view->upload_overlay(picture->pixels, picture->width, picture->height, 1 + box);
+        }
         uploaded_menu = menu;
         return true;
     }
 
+    // On a headset. Like in rectangle(), x is to the left.
+    static Mat4 box_place(std::size_t place, const MenuPicture &picture) {
+        const double across = picture.width * box_pixel / 2, up = picture.height * box_pixel / 2;
+        if (place == HelpBox::below) {
+            const double angle = box_below - std::atan(up / menu_distance);
+            const double c = std::cos(angle), s = std::sin(angle);
+            return rectangle({0, s * menu_distance, c * menu_distance}, {-across, 0, 0},
+                             {0, up * c, -up * s});
+        }
+        const double angle = place == HelpBox::left ? box_aside : -box_aside;
+        const double c = std::cos(angle), s = std::sin(angle);
+        return rectangle({s * menu_distance, 0, c * menu_distance}, {-across * c, 0, across * s},
+                         {0, up, 0});
+    }
+
     // The menu in the middle of a window or one half of it. Its edges fill the rest.
-    static Rectangle menu_place(int width, int height) {
+    static Rectangle menu_place(int width, int height, const MenuPicture &menu) {
         Rectangle r;
-        r.width = std::min(width, height * MenuPicture::width / MenuPicture::height);
-        r.height = std::min(height, width * MenuPicture::height / MenuPicture::width);
+        r.width = std::min(width, height * menu.width / menu.height);
+        r.height = std::min(height, width * menu.height / menu.width);
         r.x = (width - r.width) / 2;
         r.y = (height - r.height) / 2;
         return r;
@@ -638,7 +666,7 @@ void GlPresenter::Impl::draw(const Frame &frame, int width, int height, const Sc
         if (scene && scene->third)
             textured->draw_overlay(r.x, r.y, r.width, r.height, scene->third->overlay, false, true);
         if (upload_menu()) {
-            const Rectangle place = menu_place(full, height);
+            const Rectangle place = menu_place(full, height, *menu);
             view->draw_overlay(left, 0, full, height, float(full) / float(place.width),
                                float(height) / float(place.height));
         }
@@ -760,10 +788,11 @@ void GlPresenter::recenter() {
 
 SDL_Window *GlPresenter::window() const { return impl_->window; }
 
-void GlPresenter::locate(float &x, float &y, bool of_menu) const {
+void GlPresenter::locate(float &x, float &y, const MenuPicture *menu) const {
     int width = 0, height = 0;
     SDL_GetWindowSize(impl_->window, &width, &height);
-    const Rectangle r = of_menu ? Impl::menu_place(width, height) : impl_->picture(width, height);
+    const Rectangle r =
+        menu ? Impl::menu_place(width, height, *menu) : impl_->picture(width, height);
     x = (x - float(r.x)) / float(std::max(r.width, 1));
     y = (y - float(height - r.y - r.height)) / float(std::max(r.height, 1));
 }

@@ -27,7 +27,9 @@ VR HEADSET on the menu's GRAPHICS page (`F12`) switches while the game runs:
 
 The choice is for this run and is not kept. If the runtime is missing, ends or crashes,
 the game goes on in the window and the menu tells why. With the
-original graphics, the whole picture is on a screen ahead, and so is the menu.
+original graphics, the whole picture is on a screen ahead, and so is the menu. The boxes
+with the controls and the help stand to its left and right and below it, turned to the
+player.
 
 For "auto", the runtime tells whether the headset is worn (`XR_EXT_user_presence`). With
 SteamVR the port asks OpenVR, in a process of its own (`src/headset_wear.cpp`), if it was

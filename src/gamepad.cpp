@@ -14,90 +14,7 @@ namespace {
 using Keys = std::vector<std::uint16_t>;
 constexpr std::uint16_t click = 0xffff; // the left mouse button
 
-// Scan codes, see docs/keys.md for what the game does with them.
-Keys flight_keys(Pad button, bool shifted, Game game) {
-    if (shifted)
-        switch (button) {
-        case Pad::a:
-            return {0x4c}; // keypad 5: look forward, from above
-        case Pad::x:
-            return {0x4f}; // keypad 1: look behind, from behind
-        case Pad::y:
-            return {0x0b}; // 0: full power, again for the afterburner
-        case Pad::back:
-            return {0x19}; // P: pause
-        case Pad::start:
-            // Ctrl+E, or Shift+E in JetFighter I: eject
-            return {std::uint16_t(game == Game::jetfighter1 ? 0x2a : 0x1d), 0x12};
-        case Pad::left_stick:
-            return {0x4a}; // keypad -: outside view
-        case Pad::right_stick:
-            return {0x37}; // keypad *: tower view
-        case Pad::up:
-            return {0x23}; // H: HUD
-        case Pad::down:
-            return {0x30}; // B: wheel brakes
-        case Pad::left:
-            return {0x3b}; // F1: left display
-        case Pad::right:
-            return {0x3c}; // F2: right display
-        default:
-            return {};
-        }
-    switch (button) {
-    case Pad::a:
-        return {0x39}; // Space: fire
-    case Pad::b:
-        return {0x13}; // R: radar range
-    case Pad::x:
-        return {0x1c}; // Enter: next weapon
-    case Pad::y:
-        return {0x14}; // T: next target
-    case Pad::back:
-        return {0x32}; // M: map
-    case Pad::start:
-        return {0x01}; // Esc: menu
-    case Pad::left_stick:
-        return {0x2e}; // C: chaff
-    case Pad::right_stick:
-        return {0x21}; // F: flare
-    case Pad::left_shoulder:
-        return {0x43}; // F9: missile view
-    case Pad::up:
-        return {0x0e}; // Backspace: speed brakes
-    case Pad::down:
-        return {0x22}; // G: landing gear
-    case Pad::left:
-        return {0x1e}; // A: arrestor hook
-    case Pad::right:
-        return {0x24}; // J: ECM
-    default:
-        return {};
-    }
-}
-
-// Where JetFighter III has something else on the same keys.
-Keys third_flight_keys(Pad button, bool shifted) {
-    if (shifted)
-        switch (button) {
-        case Pad::x:
-            return {0x3e}; // F4: look behind
-        case Pad::y:
-            return {0x0b}; // 0: full power
-        case Pad::left_shoulder:
-            return {0x16}; // U: most centered target
-        case Pad::left:
-            return {0x3f}; // F5: left display
-        case Pad::right:
-            return {0x41}; // F7: right display
-        default:
-            break;
-        }
-    else if (button == Pad::left_shoulder)
-        return {0x15}; // Y: closest target
-    return flight_keys(button, shifted, Game::jetfighter2);
-}
-
+// Scan codes in the menus of the game.
 Keys menu_keys(Pad button, bool pointer) {
     switch (button) {
     case Pad::a:
@@ -105,13 +22,10 @@ Keys menu_keys(Pad button, bool pointer) {
     case Pad::x:
         return {0x1c}; // Enter
     case Pad::b:
+    case Pad::back:
         return {0x01}; // Esc
-    case Pad::start:
-        return {std::uint16_t(pointer ? 0x1c : 0x01)};
     case Pad::y:
         return {0x15}; // Y, for the questions
-    case Pad::back:
-        return {0x19}; // P: end the pause
     case Pad::left_shoulder:
         return {0xe049}; // Page Up
     case Pad::right_shoulder:
@@ -132,12 +46,8 @@ Keys menu_keys(Pad button, bool pointer) {
 } // namespace
 
 bool PadState::set(std::string_view token) {
-    constexpr std::string_view names[]{"a",  "b",  "x",  "y",  "back", "start", "ls",
-                                       "rs", "lb", "rb", "up", "down", "left",  "right"};
-    static_assert(std::size(names) == std::size_t(Pad::count));
-    for (std::size_t i = 0; i < std::size(names); ++i)
-        if (token == names[i])
-            return buttons[i] = true;
+    if (const auto button = pad_by_name(token))
+        return buttons[std::size_t(*button)] = true;
     const std::pair<std::string_view, double *> axes[]{
         {"lx=", &left_x},  {"ly=", &left_y},       {"rx=", &right_x},
         {"ry=", &right_y}, {"lt=", &left_trigger}, {"rt=", &right_trigger}};
@@ -153,23 +63,47 @@ bool PadState::set(std::string_view token) {
     return false;
 }
 
-void Gamepad::update(Machine &machine, const PadState &state, double seconds) {
+void Gamepad::update(Machine &machine, PadState state, double seconds, const Controls &controls) {
     const Screen screen = machine.screen();
     const bool flight = screen == Screen::flight;
-    const bool shifted = flight && state[Pad::right_shoulder];
+    const bool with_rb = state[Pad::right_shoulder], shifted = flight && with_rb;
     const auto third = third_simulator(machine.memory());
 
     Keys keys;
+    double throttle = shifted ? 0 : state.right_y;
     for (std::size_t i = 0; i < bound_.size(); ++i) {
-        if (state.buttons[i] && !previous_.buttons[i])
-            bound_[i] = flight && third ? third_flight_keys(Pad(i), shifted)
-                        : flight        ? flight_keys(Pad(i), shifted, machine.game())
-                                        : menu_keys(Pad(i), screen == Screen::main_menu);
-        else if (!state.buttons[i])
+        if (state.buttons[i] && !previous_.buttons[i]) {
+            const Pad button = Pad(i);
+            const auto action = button == Pad::right_shoulder || (button == Pad::start && !with_rb)
+                                    ? std::nullopt
+                                    : controls.pressed({button, with_rb});
+            // Only its own key ends the pause, which looks like a menu from here.
+            const bool resumes = screen == Screen::panel && action == Action::pause &&
+                                 (with_rb || (button != Pad::a && button != Pad::b));
+            if (flight || resumes) {
+                actions_[i] = action;
+                bound_[i] = action ? controls.sent(*action) : Keys{};
+            } else
+                bound_[i] = menu_keys(button, screen == Screen::main_menu);
+        } else if (!state.buttons[i]) {
             bound_[i].clear();
-        keys.insert(keys.end(), bound_[i].begin(), bound_[i].end());
+            actions_[i].reset();
+        }
+        // These are also on the sticks and work in the same way.
+        if (actions_[i] == Action::throttle_up)
+            throttle = -1;
+        else if (actions_[i] == Action::throttle_down)
+            throttle = 1;
+        else if (actions_[i] == Action::yaw_left)
+            state.left_trigger = 1;
+        else if (actions_[i] == Action::yaw_right)
+            state.right_trigger = 1;
+        else
+            keys.insert(keys.end(), bound_[i].begin(), bound_[i].end());
     }
     previous_ = state;
+    if (flight && controls.invert_pitch && !shifted)
+        state.left_y = -state.left_y;
 
     auto axis = [&](double value, std::uint16_t negative, std::uint16_t positive) {
         constexpr double threshold = 0.45;
@@ -195,23 +129,23 @@ void Gamepad::update(Machine &machine, const PadState &state, double seconds) {
         axis(state.left_y, 0x34, 0x33); // . and ,: zoom in, out
     } else {
         machine.joystick = {state.left_x, state.left_y, {}};
-        if (flight && third) {
-            // Here each make code is one step, as a keyboard repeats them. The game
-            // takes one per picture, so the next has to wait until it did.
-            step_ = state.right_y == 0 ? 0 : step_ + std::abs(state.right_y) * seconds * 50;
-            waited_ += seconds;
-            if (step_ >= 1 && (third->throttle != throttle_ || waited_ > 0.2)) {
-                const std::uint16_t key = state.right_y < 0 ? 0x0d : 0x0c;
-                machine.key(key, true);
-                machine.key(key, false);
-                step_ = waited_ = 0;
-                throttle_ = third->throttle;
-            }
-        } else
-            axis(state.right_y, 0x0d, 0x0c); // + and -: throttle
         if (flight && !rudder)
             axis(state.right_x, 0x2c, 0x2d); // Z, X: rudder
     }
+    if (flight && third) {
+        // Here each make code is one step, as a keyboard repeats them. The game
+        // takes one per picture, so the next has to wait until it did.
+        step_ = throttle == 0 ? 0 : step_ + std::abs(throttle) * seconds * 50;
+        waited_ += seconds;
+        if (step_ >= 1 && (third->throttle != throttle_ || waited_ > 0.2)) {
+            const std::uint16_t key = throttle < 0 ? 0x0d : 0x0c;
+            machine.key(key, true);
+            machine.key(key, false);
+            step_ = waited_ = 0;
+            throttle_ = third->throttle;
+        }
+    } else if (screen != Screen::main_menu)
+        axis(throttle, 0x0d, 0x0c); // + and -: throttle
     if (rudder)
         machine.joystick.rudder = std::clamp(
             (shifted ? 0 : state.right_x) + state.right_trigger - state.left_trigger, -1.0, 1.0);
@@ -242,6 +176,7 @@ void Gamepad::release(Machine &machine) {
     apply(machine, {});
     for (auto &keys : bound_)
         keys.clear();
+    actions_ = {};
 }
 
 } // namespace jf2

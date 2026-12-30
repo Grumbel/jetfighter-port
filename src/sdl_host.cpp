@@ -3,11 +3,12 @@
 
 #include "sdl_host.hpp"
 #include "gamepad.hpp"
+#include "keyboard.hpp"
 #include "machine.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
-#include <set>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -156,6 +157,17 @@ double thumbstick(Sint16 value) {
     return std::abs(x) <= dead ? 0 : std::copysign((std::abs(x) - dead) / (1 - dead), x);
 }
 
+// By Pad.
+constexpr SDL_GamepadButton pad_buttons[]{
+    SDL_GAMEPAD_BUTTON_SOUTH,         SDL_GAMEPAD_BUTTON_EAST,
+    SDL_GAMEPAD_BUTTON_WEST,          SDL_GAMEPAD_BUTTON_NORTH,
+    SDL_GAMEPAD_BUTTON_BACK,          SDL_GAMEPAD_BUTTON_START,
+    SDL_GAMEPAD_BUTTON_LEFT_STICK,    SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+    SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+    SDL_GAMEPAD_BUTTON_DPAD_UP,       SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+    SDL_GAMEPAD_BUTTON_DPAD_LEFT,     SDL_GAMEPAD_BUTTON_DPAD_RIGHT};
+static_assert(std::size(pad_buttons) == std::size_t(Pad::count));
+
 constexpr int sample_rate = 48000, frame_bytes = 4;
 
 } // namespace
@@ -170,12 +182,13 @@ struct SdlHost::Impl {
     SDL_Gamepad *gamepad = nullptr; // set as well when it is a known gamepad
     Gamepad player;
     std::string joystick_name;
-    std::set<std::uint16_t> held;
+    std::map<std::uint16_t, Controls::Keys> held; // what the game got for a key
+    bool pad_used = false;                        // and not the keyboard
     int width = 0, height = 0;
-    bool square = false;
+    bool square = false, stereo = false;
     Request request = Request::none;
     // The button that closes the menu is not one for the game.
-    bool pad_must_rest = false, centered = true, both_sticks = false;
+    bool pad_must_rest = false, centered = true;
     std::vector<std::uint32_t> image; // without OpenGL: what is shown, and the menu
     SDL_Texture *menu_texture = nullptr;
     std::shared_ptr<const MenuPicture> menu, uploaded_menu;
@@ -185,6 +198,46 @@ struct SdlHost::Impl {
         SDL_CloseJoystick(joystick);
         gamepad = nullptr;
         joystick = nullptr;
+    }
+
+    void let_go(Machine &machine, std::uint16_t key) {
+        const auto at = held.find(key);
+        if (at == held.end())
+            return;
+        const Controls::Keys keys = std::move(at->second);
+        held.erase(at);
+        for (const auto code : keys)
+            if (std::ranges::none_of(held, [code](const auto &other) {
+                    return std::ranges::find(other.second, code) != other.second.end();
+                }))
+                machine.key(code, false);
+    }
+    void let_go(Machine &machine) {
+        while (!held.empty())
+            let_go(machine, held.begin()->first);
+    }
+
+    void press(Machine &machine, std::uint16_t key, bool repeat, const Controls &controls) {
+        // Repeats pass through: PC keyboards repeat make codes as well. But not of a key
+        // that went down in the menu.
+        if (repeat) {
+            if (const auto at = held.find(key); at != held.end() && !at->second.empty())
+                machine.key(at->second.back(), true);
+            return;
+        }
+        // The player's keys are for flights: in menus one has to type. With Shift, Ctrl
+        // or Alt a key is still the game's.
+        const bool modified = std::ranges::any_of(held, [](const auto &other) {
+            constexpr std::uint16_t modifiers[]{0x1d, 0xe01d, 0x2a, 0x36, 0x38, 0xe038};
+            return std::ranges::find(modifiers, other.first) != std::end(modifiers) &&
+                   other.second == Controls::Keys{other.first};
+        });
+        const auto action =
+            modified || machine.screen() != Screen::flight ? std::nullopt : controls.chosen(key);
+        Controls::Keys keys = action ? controls.sent(*action) : Controls::Keys{key};
+        for (const auto code : keys)
+            machine.key(code, true);
+        held[key] = std::move(keys);
     }
 
     // Some keyboards also register as joysticks, so a device that SDL knows
@@ -207,6 +260,7 @@ struct SdlHost::Impl {
                 if (joystick && SDL_IsGamepad(ids[i]))
                     gamepad = SDL_OpenGamepad(ids[i]);
             }
+        pad_used = gamepad;
         SDL_free(ids);
         if (joystick)
             SDL_Log("Joystick: %s", SDL_GetJoystickName(joystick));
@@ -215,18 +269,9 @@ struct SdlHost::Impl {
     }
 
     PadState read_gamepad() const {
-        constexpr SDL_GamepadButton buttons[]{
-            SDL_GAMEPAD_BUTTON_SOUTH,         SDL_GAMEPAD_BUTTON_EAST,
-            SDL_GAMEPAD_BUTTON_WEST,          SDL_GAMEPAD_BUTTON_NORTH,
-            SDL_GAMEPAD_BUTTON_BACK,          SDL_GAMEPAD_BUTTON_START,
-            SDL_GAMEPAD_BUTTON_LEFT_STICK,    SDL_GAMEPAD_BUTTON_RIGHT_STICK,
-            SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
-            SDL_GAMEPAD_BUTTON_DPAD_UP,       SDL_GAMEPAD_BUTTON_DPAD_DOWN,
-            SDL_GAMEPAD_BUTTON_DPAD_LEFT,     SDL_GAMEPAD_BUTTON_DPAD_RIGHT};
-        static_assert(std::size(buttons) == std::size_t(Pad::count));
         PadState state;
-        for (std::size_t i = 0; i < std::size(buttons); ++i)
-            state.buttons[i] = SDL_GetGamepadButton(gamepad, buttons[i]);
+        for (std::size_t i = 0; i < std::size(pad_buttons); ++i)
+            state.buttons[i] = SDL_GetGamepadButton(gamepad, pad_buttons[i]);
         auto axis = [&](SDL_GamepadAxis which) { return SDL_GetGamepadAxis(gamepad, which); };
         state.left_x = thumbstick(axis(SDL_GAMEPAD_AXIS_LEFTX));
         state.left_y = thumbstick(axis(SDL_GAMEPAD_AXIS_LEFTY));
@@ -269,15 +314,15 @@ struct SdlHost::Impl {
         checked(SDL_RenderTexture(renderer, texture, nullptr, nullptr));
         if (menu) {
             if (!menu_texture) {
-                menu_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
-                                                 SDL_TEXTUREACCESS_STREAMING, MenuPicture::width,
-                                                 MenuPicture::height);
+                menu_texture =
+                    SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                      SDL_TEXTUREACCESS_STREAMING, menu->width, menu->height);
                 checked(menu_texture);
                 SDL_SetTextureBlendMode(menu_texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
             }
             if (uploaded_menu != menu)
-                checked(SDL_UpdateTexture(menu_texture, nullptr, menu->pixels.data(),
-                                          MenuPicture::width * 4));
+                checked(
+                    SDL_UpdateTexture(menu_texture, nullptr, menu->pixels.data(), menu->width * 4));
             uploaded_menu = menu;
             const SDL_FRect place = menu_place();
             checked(SDL_RenderTexture(renderer, menu_texture, nullptr, &place));
@@ -289,20 +334,60 @@ struct SdlHost::Impl {
         return {(960 - width) / 2, 0, width, height};
     }
 
+    // An event while the menu waits for a button or a key.
+    void listen(Menu &m, const SDL_Event &event) {
+        const auto cancel = [&] {
+            m.stop_listening();
+            m.message.clear();
+        };
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+            const std::uint16_t code = scancode(event.key.scancode);
+            if (event.key.scancode == SDL_SCANCODE_ESCAPE || event.key.scancode == SDL_SCANCODE_F12)
+                cancel();
+            else if (m.on_key && bindable(code)) {
+                const auto heard = std::exchange(m.on_key, {});
+                m.stop_listening();
+                heard(code);
+            } else if (m.on_key)
+                m.message = "This key cannot be used";
+        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+            cancel();
+        else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            if (m.on_key)
+                return cancel();
+            const auto *const at = std::ranges::find(pad_buttons, event.gbutton.button);
+            if (at == std::end(pad_buttons))
+                return;
+            const auto button = Pad(at - pad_buttons);
+            const bool shifted =
+                gamepad && SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+            if (button == Pad::right_shoulder)
+                return; // the one to hold
+            if (button == Pad::start && !shifted)
+                return cancel();
+            const auto heard = std::exchange(m.on_button, {});
+            m.stop_listening();
+            heard({button, shifted});
+        }
+    }
+
     // An event for the menu, whose page may be gone after it.
     void navigate(Menu &m, SDL_Event &event) {
         using Key = Menu::Key;
         const auto place = [&](float x, float y) {
+            const MenuPicture size{m.room.width, m.room.height, {}};
             if (native)
-                native->locate(x, y, true);
+                native->locate(x, y, &size);
             else {
                 SDL_RenderCoordinatesFromWindow(renderer, x, y, &x, &y);
                 const SDL_FRect r = menu_place();
                 x = (x - r.x) / r.w;
                 y = (y - r.y) / r.h;
             }
-            return std::pair(double(x) * MenuPicture::width, double(y) * MenuPicture::height);
+            return std::pair(double(x) * size.width, double(y) * size.height);
         };
+        if (m.listening())
+            return listen(m, event);
         switch (event.type) {
         case SDL_EVENT_KEY_DOWN:
             switch (event.key.scancode) {
@@ -351,6 +436,7 @@ struct SdlHost::Impl {
             case SDL_GAMEPAD_BUTTON_SOUTH:
                 return m.key(Key::select);
             case SDL_GAMEPAD_BUTTON_EAST:
+            case SDL_GAMEPAD_BUTTON_BACK:
                 return m.key(Key::back);
             case SDL_GAMEPAD_BUTTON_NORTH:
                 return m.key(Key::clear);
@@ -382,6 +468,10 @@ struct SdlHost::Impl {
                 m.key(Key::back);
             return;
         }
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (event.wheel.y != 0)
+                m.key(event.wheel.y > 0 ? Key::up : Key::down);
+            return;
         default:
             return;
         }
@@ -412,6 +502,7 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
     impl_->square = options.square_pixels;
+    impl_->stereo = options.stereo;
     impl_->joystick_name = options.joystick;
     if (options.opengl) {
         GlPresenterOptions gl;
@@ -468,15 +559,75 @@ bool SdlHost::fullscreen() const {
 void SdlHost::fullscreen(bool on) { SDL_SetWindowFullscreen(impl_->window, on); }
 
 std::string SdlHost::menu_help() const {
-    return impl_->gamepad ? "D-pad: choose      A: select      B: back"
-                          : "Arrows: choose      Enter: select      Esc: back";
+    return impl_->pad_used ? "{pad:dpad} choose{gap}{pad:a} select{gap}{pad:b} back"
+                           : "Arrows: choose{gap}Enter: select{gap}Esc: back";
+}
+
+bool SdlHost::has_gamepad() const { return impl_->gamepad; }
+bool SdlHost::uses_gamepad() const { return impl_->pad_used; }
+
+std::string SdlHost::faces() const {
+    std::string all;
+    for (int i = 0; i < 4 && impl_->gamepad; ++i)
+        switch (SDL_GetGamepadButtonLabel(impl_->gamepad, pad_buttons[i])) {
+        case SDL_GAMEPAD_BUTTON_LABEL_A:
+            all += 'A';
+            break;
+        case SDL_GAMEPAD_BUTTON_LABEL_B:
+            all += 'B';
+            break;
+        case SDL_GAMEPAD_BUTTON_LABEL_X:
+            all += 'X';
+            break;
+        case SDL_GAMEPAD_BUTTON_LABEL_Y:
+            all += 'Y';
+            break;
+        case SDL_GAMEPAD_BUTTON_LABEL_CROSS:
+            all += 'c';
+            break;
+        case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE:
+            all += 'o';
+            break;
+        case SDL_GAMEPAD_BUTTON_LABEL_SQUARE:
+            all += 's';
+            break;
+        case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE:
+            all += 't';
+            break;
+        default:
+            break;
+        }
+    return all.size() == 4 ? all : "ABXY";
+}
+
+MenuRoom SdlHost::menu_room() const {
+    const auto &s = *impl_;
+    if (!s.native)
+        return {};
+    if (s.native->in_headset())
+        return {.sides = true, .below = true, .apart = true};
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(s.window, &width, &height);
+    if (s.stereo)
+        width /= 2;
+    MenuRoom room;
+    room.below = width >= 800 && height >= 600; // else the small letters cannot be read
+    if (width < 800 || height < 480 || width * 2 < height * 3)
+        return room;
+    // The boxes beside the menu need this width.
+    constexpr int least = 1280;
+    room.sides = room.below;
+    room.width = std::min(720 * width / height, 2600);
+    if (room.width < least) {
+        room.width = least;
+        room.height = least * height / width;
+    }
+    return room;
 }
 
 void SdlHost::release(Machine &machine) {
     auto &s = *impl_;
-    for (const auto code : s.held)
-        machine.key(code, false);
-    s.held.clear();
+    s.let_go(machine);
     for (unsigned button = 0; button < 3; ++button)
         machine.mouse_button(button, false);
     s.player.release(machine);
@@ -485,25 +636,27 @@ void SdlHost::release(Machine &machine) {
         SDL_ClearAudioStream(s.audio);
 }
 
-bool SdlHost::poll(Machine &machine, Menu &menu) {
+bool SdlHost::poll(Machine &machine, Menu &menu, const Controls &controls) {
     auto &s = *impl_;
-    auto release_all = [&] {
-        for (auto code : s.held)
-            machine.key(code, false);
-        s.held.clear();
-    };
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_KEY_DOWN)
+            s.pad_used = false;
+        else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+                 (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                  std::abs(event.gaxis.value) > 12000))
+            s.pad_used = s.gamepad;
         if (event.type == SDL_EVENT_KEY_DOWN) {
             const SDL_Scancode key = event.key.scancode;
             const bool alt = event.key.mod & SDL_KMOD_ALT, shift = event.key.mod & SDL_KMOD_SHIFT,
                        ctrl = event.key.mod & SDL_KMOD_CTRL;
-            if (key == SDL_SCANCODE_RETURN && alt) {
+            if (key == SDL_SCANCODE_RETURN && alt && !menu.listening()) {
                 if (!event.key.repeat)
                     s.toggle_fullscreen();
                 continue;
             }
-            if (key == SDL_SCANCODE_R && ctrl && s.native && s.native->in_headset()) {
+            if (key == SDL_SCANCODE_R && ctrl && !menu.listening() && s.native &&
+                s.native->in_headset()) {
                 s.native->recenter();
                 continue;
             }
@@ -516,8 +669,7 @@ bool SdlHost::poll(Machine &machine, Menu &menu) {
             }
             if (!menu.open() && key == SDL_SCANCODE_F12 && ctrl)
                 for (const std::uint16_t code : {0x1d, 0xe01d})
-                    if (s.held.erase(code))
-                        machine.key(code, false);
+                    s.let_go(machine, code);
         }
         if (menu.open()) {
             s.navigate(menu, event);
@@ -529,20 +681,14 @@ bool SdlHost::poll(Machine &machine, Menu &menu) {
         case SDL_EVENT_QUIT:
             return false;
         case SDL_EVENT_KEY_DOWN:
-            // Repeats pass through: PC keyboards repeat make codes as well. But not of
-            // a key that went down in the menu.
-            if (const auto code = scancode(event.key.scancode);
-                code && (!event.key.repeat || s.held.contains(code))) {
-                machine.key(code, true);
-                s.held.insert(code);
-            }
+            if (const auto code = scancode(event.key.scancode); code)
+                s.press(machine, code, event.key.repeat, controls);
             break;
         case SDL_EVENT_KEY_UP:
-            if (const auto code = scancode(event.key.scancode); s.held.erase(code))
-                machine.key(code, false);
+            s.let_go(machine, scancode(event.key.scancode));
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
-            release_all();
+            s.let_go(machine);
             break;
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -574,7 +720,10 @@ bool SdlHost::poll(Machine &machine, Menu &menu) {
             break;
         }
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)
+            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE ||
+                (event.gbutton.button == SDL_GAMEPAD_BUTTON_START &&
+                 !(machine.screen() == Screen::flight && s.gamepad &&
+                   SDL_GetGamepadButton(s.gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER))))
                 s.request = Request::menu;
             break;
         case SDL_EVENT_JOYSTICK_ADDED:
@@ -591,14 +740,9 @@ bool SdlHost::poll(Machine &machine, Menu &menu) {
         return true;
     if (s.gamepad) {
         const PadState state = s.read_gamepad();
-        // Some pads have no guide button.
-        const bool both = state[Pad::left_stick] && state[Pad::right_stick];
-        if (both && !std::exchange(s.both_sticks, both))
-            s.request = Request::menu;
-        s.both_sticks = both;
         s.pad_must_rest &= std::ranges::count(state.buttons, true) != 0;
         if (!s.pad_must_rest)
-            s.player.update(machine, state, Vga::frame_us / 1e6);
+            s.player.update(machine, state, Vga::frame_us / 1e6, controls);
     } else {
         s.player.release(machine);
         if (s.joystick)

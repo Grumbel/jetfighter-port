@@ -26,14 +26,13 @@ games into `/roms/ports/jetfighter123/games/`.
 | Right stick | | throttle, rudder | look around |
 | D-pad | arrow keys | speed brakes, landing gear, hook, ECM | HUD, wheel brakes, displays |
 | A (right) | click or Enter | fire | look forward |
-| B (bottom) | Esc | radar range | |
+| B (bottom) | Esc | radar range | map |
 | X (top) | Enter | next weapon | look behind |
 | Y (left) | Y | next target | full power |
 | L1 | Page Up | missile view | |
 | L2, R2 | | rudder | |
-| Select | ends the pause | map | pause |
-| Start | Enter or Esc | menu | eject |
-| L3+R3 (both sticks pressed) | menu of the port | menu of the port | |
+| Select | Esc | menu of the game | pause, on and off |
+| Start | menu of the port | menu of the port | eject |
 | Select+Start | quit | quit | |
 
 Which of A and B, and of X and Y, is where depends on the setting of the system.
@@ -42,8 +41,8 @@ JetFighter III asks for the name of a new pilot, which needs a keyboard.
 If a game is too slow, the program gives it fewer cycles, as on a slower PC. Lower the
 details in the game's own options then.
 
-The menu of the port has savestates and switches between the new and the original
-graphics.
+The menu of the port has savestates, switches between the new and the original
+graphics, and changes the buttons.
 
 What the games write, the savestates and the settings stay in `jetfighter123/conf/`.
 

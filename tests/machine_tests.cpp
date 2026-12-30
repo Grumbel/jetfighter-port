@@ -11,6 +11,7 @@
 #include "machine.hpp"
 #include "prefetch.hpp"
 #include "savestate.hpp"
+#include "settings.hpp"
 #include "soundblaster.hpp"
 #include <algorithm>
 #include <bit>
@@ -203,12 +204,71 @@ void gamepad() {
             pad.update(m, {}, 0.01);
         });
     };
-    expect(press("b") == 0x01, "gamepad B is Esc in the menus");
+    expect(press("b") == 0x01 && press("back") == 0x01, "gamepad B and Back are Esc in the menus");
+    expect(press("start") == -1, "gamepad Start is not for the game");
     expect(press("down") == 0x50, "gamepad D-pad is the arrow keys");
     expect(press("a") == -1, "gamepad A is no key where the mouse works");
     jf2::PadState state;
     expect(state.set("lx=-50") && state.left_x == -0.5, "gamepad axis");
     expect(!state.set("lx=101") && !state.set("lx=") && !state.set("q"), "bad gamepad token");
+}
+
+void controls() {
+    using jf2::Action;
+    using jf2::Pad;
+    using jf2::PadButton;
+    using Keys = jf2::Controls::Keys;
+    jf2::Controls c;
+    expect(c.pressed({Pad::back, false}) == Action::game_menu &&
+               c.sent(Action::game_menu) == Keys{1},
+           "Back is Esc");
+    expect(!c.pressed({Pad::start, false}), "Start is not for the game");
+    expect(c.pressed({Pad::b, true}) == Action::map, "RB+B is the map");
+    // No button may have two meanings, nor any key, in any of the games.
+    for (const auto rules :
+         {jf2::Controls::Rules::first, jf2::Controls::Rules::second, jf2::Controls::Rules::third}) {
+        c.rules = rules;
+        for (unsigned i = 0; i < unsigned(Action::count); ++i) {
+            const Action action{i};
+            if (!c.available(action))
+                continue;
+            if (const auto button = c.button(action))
+                expect(c.pressed(*button) == action, "a button for one action");
+            expect(!jf2::key_token(c.keys(action)).starts_with("{key:}"), "keys have labels");
+        }
+    }
+    c.rules = jf2::Controls::Rules::second;
+    c.button(Action::fire, PadButton{Pad::x, false});
+    expect(c.button(Action::next_weapon) == PadButton{Pad::a, false}, "buttons change places");
+    c.button(Action::flare, {});
+    c.key(Action::fire, 0x21); // F, which was for flares
+    expect(c.keys(Action::fire) == Keys{0x21} && c.keys(Action::flare) == Keys{0x39} &&
+               c.chosen(0x39) == Action::flare,
+           "keys change places");
+    c.key(Action::map, 0x47); // keypad 7
+    c.invert_pitch = true;
+
+    Sandbox box;
+    jf2::Settings settings;
+    settings.new_view = false;
+    settings.controls = c;
+    settings.save(box.root / "conf" / "settings.conf");
+    jf2::Settings read;
+    read.load(box.root / "conf" / "settings.conf");
+    expect(!read.new_view && read.controls.write() == c.write() && read.controls.invert_pitch &&
+               read.controls.keys(Action::map) == Keys{0x47} &&
+               !read.controls.button(Action::flare),
+           "the settings keep the controls");
+    c.key(Action::fire, {});
+    c.key(Action::flare, {});
+    expect(c.keys(Action::fire) == Keys{0x39} && c.keys(Action::flare) == Keys{0x21},
+           "keys go back to the game's");
+    c.reset();
+    expect(c.write().empty(), "after a reset nothing is left to save");
+    for (const char *line : {"pad.fire=start", "pad.fire=rb", "pad.fire=q", "key.fire=esc",
+                             "pad.=a", "key.fire", "nonsense=1"})
+        c.read(line);
+    expect(c.write().empty(), "bad lines have no effect");
 }
 
 // JFCON.DAT as shipped, but for what the port changes.
@@ -784,7 +844,7 @@ int main() {
                       gamepad,         exec_child,    flight_setup, state_overlay,   video,
                       planar_write,    planar_layers, handle_count, prefetch_stub,   pit_rate,
                       protected_mode,  drive_tree,    several_cds,  sound_blaster,   governor,
-                      retrace,         game_search,   savestate,    savestate_file})
+                      retrace,         game_search,   savestate,    savestate_file,  controls})
         try {
             test();
         } catch (const std::exception &error) {

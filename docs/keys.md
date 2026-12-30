@@ -21,15 +21,30 @@ These keys work in all games.
 
 | Key | Action |
 | --- | --- |
-| `F12` | Menu: savestates, graphics, headset, full screen, quit |
+| `F12` | Menu: savestates, graphics, headset, controls, full screen, quit |
 | `Alt`+`F12` | Switch between new and original graphics |
 | `Alt`+`Enter` | Full screen on / off |
 | `Ctrl`+`F12` | `F12` for the game, which is REMOTE CONTROL in JetFighter III and Full Burn |
 
-On a gamepad, the guide button or a press on both sticks at once opens the menu.
+On a gamepad, Start opens the menu, as does the guide button.
 Arrow keys, d-pad or left stick move in it, Left and Right change a value, `Enter` or A
-selects, `Esc` or B goes back, `Delete` removes a savestate, and `F12` or Start closes
-it. The mouse works as well. The game stands still meanwhile.
+selects, `Esc`, B or Back goes back, and `F12` or Start closes
+it. The mouse works as well. The game stands still meanwhile. Around the menu, boxes tell
+the present controls and how the game is played: beside it where the window is wide enough,
+and below it.
+
+### Other keys and buttons
+
+CONTROLS in the menu changes what the buttons of a gamepad and the keys do in a flight.
+Select an action, then press the button for it, alone or while RB is held, or the key. An
+action that had this button or key gets the one that became free. `Delete` or Y takes a
+button away, or gives an action the game's own key back. The choices are true for all
+games and are kept in `settings.conf`, as lines like `pad.map=rb+b` and `key.fire=x`.
+
+Keys that are held together with `Shift`, `Ctrl` or `Alt` stay the game's, and so do all
+keys in its menus. `Esc` and `F12`, RB and Start by itself, the sticks and the triggers have
+fixed meanings; only the stick's up and down can be exchanged. The tables below tell how it
+is at first.
 
 ## Flight
 
@@ -175,12 +190,12 @@ the keys listed here. Buttons are named as on an Xbox pad.
 | Right stick left / right | Yaw (`Z` `X`) | Look left / right (keypad `7` `9`) |
 | LT / RT | Yaw left / right (`Z` `X`) | the same |
 | A | Fire (`Space`) | Look forward (keypad `5`) |
-| B | Radar range (`R`) | |
+| B | Radar range (`R`) | Map (`M`) |
 | X | Next weapon (`Enter`) | Look behind (keypad `1`) |
 | Y | Next target (`T`) | Full power, at 100% again for the afterburner (`0`) |
 | LB | Missile view (`F9`) | |
-| Back | Map (`M`) | Pause (`P`) |
-| Start | Menu (`Esc`) | Eject (`Ctrl`+`E`; `Shift`+`E` in JetFighter I) |
+| Back | Menu of the game (`Esc`) | Pause (`P`) |
+| Start | Menu of the port | Eject (`Ctrl`+`E`; `Shift`+`E` in JetFighter I) |
 | Left stick click | Chaff (`C`) | Outside view (keypad `-`) |
 | Right stick click | Flare (`F`) | Tower view (keypad `*`) |
 | D-pad up | Speed brakes (`Backspace`) | HUD (`H`) |
@@ -196,10 +211,10 @@ While RB is held the left stick does not fly.
 | D-pad | Arrow keys |
 | A | Click in the main menu, `Enter` in the simulator |
 | X | `Enter` |
-| B | `Esc` |
-| Start | `Enter` in the main menu, `Esc` in the simulator |
+| B, Back | `Esc` |
+| Start | Menu of the port |
 | Y | `Y`, to answer questions |
-| Back | `P`, ends the pause |
+| RB + Back | `P`, ends the pause |
 | LB / RB | `PgUp` / `PgDn` |
 | Right stick up / down | `+` / `-` (simulator only) |
 
@@ -214,10 +229,10 @@ This is also true for JetFighter: Full Burn. The same layout, but for these. The
 | Right stick | | Looks around, inside and outside; A looks forward again |
 | X | Next weapon (`Enter`) | Look behind (`F4`) |
 | LB | Closest target (`Y`) | Most centered target (`U`) |
-| Back | Map (`M`) | Panel on and off (`P`) |
+| Back | Menu of the game (`Esc`) | Panel on and off (`P`) |
 | D-pad left / right | Arrestor hook, ECM | Left / right display (`F5`, `F7`) |
 
-There is no pause key; the menu (Start) stops the flight.
+There is no pause key; the menus (Start, Back) stop the flight.
 
 The rudder is an axis of the joystick (RUDDER in the CONTROLS menu). When it is off
 there, the pad presses `Z` and `X`. When buttons have been assigned in the game's

@@ -57,9 +57,9 @@ target_include_directories(jf2_cpu PUBLIC src)
 
 add_library(jf2_machine STATIC
   src/bios.cpp src/dos.cpp src/dpmi.cpp src/drive.cpp src/flight_setup.cpp src/game_search.cpp
-  src/gamepad.cpp
+  src/controls.cpp src/gamepad.cpp
   src/jetfighter1.cpp src/jetfighter3.cpp src/keyboard.cpp src/machine.cpp
-  src/opl.cpp src/pit.cpp src/platform.cpp src/png.cpp src/prefetch.cpp src/savestate.cpp src/simulator.cpp
+  src/opl.cpp src/pit.cpp src/platform.cpp src/png.cpp src/prefetch.cpp src/savestate.cpp src/settings.cpp src/simulator.cpp
   src/soundblaster.cpp src/vga.cpp)
 target_include_directories(jf2_machine PUBLIC src)
 target_include_directories(jf2_machine SYSTEM PRIVATE third_party/font8x8 ${ZLIB_INCLUDE_DIRS})
@@ -85,7 +85,7 @@ if(JF2_WITH_SDL)
   endif()
   find_package(Threads REQUIRED)
   target_sources(jetfighter123 PRIVATE src/chooser.cpp src/gl_presenter.cpp src/gl_view.cpp
-    src/menu.cpp src/sdl_host.cpp src/settings.cpp src/textured_view.cpp src/vr_headset.cpp)
+    src/menu.cpp src/menu_canvas.cpp src/menu_help.cpp src/sdl_host.cpp src/textured_view.cpp src/vr_headset.cpp)
   target_compile_definitions(jetfighter123 PRIVATE JF2_SDL)
   if(JF2_GLES)
     target_compile_definitions(jetfighter123 PRIVATE JF2_GLES)

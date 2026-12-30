@@ -65,12 +65,15 @@ class GlView {
                       std::span<const std::uint8_t> hole, int columns, int rows,
                       const Mat4 &place = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
 
-    // Takes a picture for draw_overlay(), ARGB with premultiplied alpha.
-    void upload_overlay(std::span<const std::uint32_t> pixels, int columns, int rows);
+    // Takes a picture for draw_overlay(), ARGB with premultiplied alpha. It keeps some.
+    static constexpr std::size_t overlays = 4;
+    void upload_overlay(std::span<const std::uint32_t> pixels, int columns, int rows,
+                        std::size_t which = 0);
     // Draws it over what is there, without steps. The picture is so many times smaller
     // than the place it is drawn to and in its middle; around it, its edges go on.
     void draw_overlay(int x, int y, int width, int height, float across, float down,
-                      const Mat4 &place = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+                      const Mat4 &place = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                      std::size_t which = 0);
 
     // The rectangle's pixels, top row first.
     std::vector<std::uint32_t> read_pixels(int width, int height);
@@ -94,7 +97,8 @@ class GlView {
     bool gles_;
     unsigned program_ = 0, buffer_ = 0, array_ = 0;
     unsigned picture_program_ = 0, texture_ = 0, corners_ = 0;
-    unsigned overlay_program_ = 0, overlay_ = 0;
+    unsigned overlay_program_ = 0;
+    std::array<unsigned, overlays> overlay_{};
     std::vector<std::uint8_t> texels_;
     int u_matrix_ = -1, u_point_ = -1, u_bias_ = -1, u_haze_ = -1, u_haze_color_ = -1;
     int u_place_ = -1, u_overlay_place_ = -1, u_overlay_extent_ = -1;

@@ -38,13 +38,18 @@ class SdlHost {
     SdlHost(const SdlHost &) = delete;
     SdlHost &operator=(const SdlHost &) = delete;
     // False when the user closed the window. The menu gets the input while it is open.
-    bool poll(Machine &machine, Menu &menu);
+    bool poll(Machine &machine, Menu &menu, const Controls &controls);
     // What the player has asked for since the last call.
     enum class Request { none, menu, view };
     Request request();
     // Lets go of all keys and buttons, and stops the sound that is still to come.
     void release(Machine &machine);
     std::string menu_help() const;
+    // For the menu: its size and boxes, the letters of the buttons, and whether the
+    // player uses a gamepad.
+    MenuRoom menu_room() const;
+    std::string faces() const;
+    bool has_gamepad() const, uses_gamepad() const;
 
     // Null without OpenGL.
     GlPresenter *presenter() const;

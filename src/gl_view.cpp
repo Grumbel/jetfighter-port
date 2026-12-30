@@ -153,7 +153,7 @@ GlView::~GlView() {
     gl_->DeleteProgram(picture_program_);
     gl_->DeleteProgram(overlay_program_);
     gl_->DeleteTextures(1, &texture_);
-    gl_->DeleteTextures(1, &overlay_);
+    gl_->DeleteTextures(int(overlays), overlay_.data());
     delete gl_;
 }
 
@@ -345,7 +345,8 @@ void GlView::draw_corners() {
     gl_->DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-void GlView::upload_overlay(std::span<const std::uint32_t> pixels, int columns, int rows) {
+void GlView::upload_overlay(std::span<const std::uint32_t> pixels, int columns, int rows,
+                            std::size_t which) {
     const std::size_t count = std::size_t(columns) * std::size_t(rows);
     if (pixels.size() < count)
         throw std::invalid_argument("the picture is too small");
@@ -358,10 +359,10 @@ void GlView::upload_overlay(std::span<const std::uint32_t> pixels, int columns, 
         overlay_program_ = link(overlay_vertex_source, overlay_fragment_source, attributes);
         u_overlay_place_ = gl_->GetUniformLocation(overlay_program_, "u_place");
         u_overlay_extent_ = gl_->GetUniformLocation(overlay_program_, "u_extent");
-        gl_->GenTextures(1, &overlay_);
+        gl_->GenTextures(int(overlays), overlay_.data());
     }
     gl_->ActiveTexture(GL_TEXTURE0);
-    gl_->BindTexture(GL_TEXTURE_2D, overlay_);
+    gl_->BindTexture(GL_TEXTURE_2D, overlay_.at(which));
     for (const unsigned filter : {GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER})
         gl_->TexParameteri(GL_TEXTURE_2D, filter, int(GL_LINEAR));
     for (const unsigned wrap : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T})
@@ -371,7 +372,7 @@ void GlView::upload_overlay(std::span<const std::uint32_t> pixels, int columns, 
 }
 
 void GlView::draw_overlay(int x, int y, int width, int height, float across, float down,
-                          const Mat4 &place) {
+                          const Mat4 &place, std::size_t which) {
     if (!overlay_program_)
         return;
     gl_->Viewport(x, y, width, height);
@@ -385,7 +386,7 @@ void GlView::draw_overlay(int x, int y, int width, int height, float across, flo
     const float extent[] = {across, down};
     gl_->Uniform2fv(u_overlay_extent_, 1, extent);
     gl_->ActiveTexture(GL_TEXTURE0);
-    gl_->BindTexture(GL_TEXTURE_2D, overlay_);
+    gl_->BindTexture(GL_TEXTURE_2D, overlay_.at(which));
     draw_corners();
     gl_->Disable(GL_BLEND);
 }

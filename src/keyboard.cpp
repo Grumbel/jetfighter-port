@@ -115,11 +115,51 @@ std::optional<std::uint16_t> key_by_name(std::string_view name) {
         {"up", 0xe048},     {"down", 0xe050},   {"left", 0xe04b},    {"right", 0xe04d},
         {"home", 0xe047},   {"end", 0xe04f},    {"pageup", 0xe049},  {"pagedown", 0xe051},
         {"insert", 0xe052}, {"delete", 0xe053}, {"kpenter", 0xe01c}, {"kp/", 0xe035},
-        {"kp*", 0x37}};
+        {"kp*", 0x37},      {"rctrl", 0xe01d},  {"ralt", 0xe038}};
     for (const auto &entry : names)
         if (entry.name == key)
             return entry.code;
     return std::nullopt;
+}
+
+std::string key_name(std::uint16_t code) {
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> all;
+        for (char c = '!'; c <= '~'; ++c)
+            if (c < 'A' || c > 'Z')
+                all.emplace_back(1, c);
+        for (int n = 1; n <= 12; ++n)
+            all.push_back("f" + std::to_string(n));
+        for (const char c : std::string_view("789-456+1230./*"))
+            all.push_back(std::string("kp") + c);
+        for (const char *name :
+             {"esc",    "enter",    "space",  "tab",    "backspace", "ctrl",  "shift", "rshift",
+              "alt",    "caps",     "up",     "down",   "left",      "right", "home",  "end",
+              "pageup", "pagedown", "insert", "delete", "kpenter",   "rctrl", "ralt"})
+            all.emplace_back(name);
+        return all;
+    }();
+    for (const std::string &name : names)
+        if (key_by_name(name) == code)
+            return name;
+    return {};
+}
+
+std::string key_label(std::uint16_t code) {
+    std::string name = key_name(code);
+    if (name.size() > 2 && name.starts_with("kp"))
+        return "Num " + (name == "kpenter" ? "Enter" : name.substr(2));
+    if (name == "pageup" || name == "pagedown")
+        return name == "pageup" ? "PgUp" : "PgDn";
+    if (name == "rctrl" || name == "ralt" || name == "rshift")
+        return name == "rctrl" ? "Right Ctrl" : name == "ralt" ? "Right Alt" : "Right Shift";
+    if (!name.empty())
+        name[0] = char(std::toupper(static_cast<unsigned char>(name[0])));
+    return name;
+}
+
+bool bindable(std::uint16_t code) {
+    return code != 0x01 && code != 0x58 && !key_name(code).empty();
 }
 
 } // namespace jf2

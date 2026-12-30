@@ -77,7 +77,7 @@ class GlPresenter {
     // What draw() made, XRGB8888.
     std::vector<std::uint32_t> pixels(int &width, int &height);
     // From window coordinates to 0..1 across the picture, or that of the menu.
-    void locate(float &x, float &y, bool of_menu = false) const;
+    void locate(float &x, float &y, const MenuPicture *menu = nullptr) const;
 
   private:
     struct Impl;

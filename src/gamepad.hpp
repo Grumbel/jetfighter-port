@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "controls.hpp"
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -9,24 +10,6 @@
 
 namespace jf2 {
 class Machine;
-
-enum class Pad : unsigned {
-    a,
-    b,
-    x,
-    y,
-    back,
-    start,
-    left_stick,
-    right_stick,
-    left_shoulder,
-    right_shoulder,
-    up,
-    down,
-    left,
-    right,
-    count
-};
 
 struct PadState {
     std::array<bool, std::size_t(Pad::count)> buttons{};
@@ -40,10 +23,11 @@ struct PadState {
 };
 
 // Plays a gamepad into the machine: the left stick is the game's joystick,
-// everything else presses keys. What a button does depends on the screen.
+// everything else presses keys. What a button does depends on the screen. Start is not
+// for the game, but for the menu of the port, unless RB is held in a flight.
 class Gamepad {
   public:
-    void update(Machine &machine, const PadState &state, double seconds);
+    void update(Machine &machine, PadState state, double seconds, const Controls &controls = {});
     void release(Machine &machine);
 
   private:
@@ -51,6 +35,7 @@ class Gamepad {
     // Bound when the button goes down, so that changing the screen or
     // letting go of RB first cannot leave a key stuck.
     std::array<Keys, std::size_t(Pad::count)> bound_;
+    std::array<std::optional<Action>, std::size_t(Pad::count)> actions_; // likewise
     PadState previous_;
     Keys held_;
     double step_ = 0, waited_ = 0; // towards the next one of the throttle; seconds

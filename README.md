@@ -78,8 +78,8 @@ or JetFighter III's pilots, go to `$XDG_STATE_HOME/jetfighter123` (by default
 
 ### Menu and savestates
 
-`F12`, or a press on both sticks of a gamepad, stops the game and opens the menu of
-the port:
+`F12`, or Start on a gamepad, stops the game and opens the menu of the port. Around it,
+boxes show the controls and how the game is played.
 
 - **Load state, Save state**: ten slots for each game, with a picture. A savestate holds
   the whole emulated computer, so it works anywhere, also in the middle of a
@@ -88,9 +88,11 @@ the port:
   savestate and stays as it is.
 - **Graphics**: the 3D view, `OpenGL` or `original`, and the VR headset, `off`, `on` or
   `auto`; see [docs/vr.md](docs/vr.md). `Alt`+`F12` switches the view directly.
+- **Controls**: which buttons of the gamepad and which keys do what in a flight; see
+  [docs/keys.md](docs/keys.md#other-keys-and-buttons).
 - **Full screen**, as `Alt`+`Enter`.
 
-The choice of the view is kept in `$XDG_CONFIG_HOME/jetfighter123/settings.conf`;
+The choices of the view and the controls are kept in `$XDG_CONFIG_HOME/jetfighter123/settings.conf`;
 `--native` and `--original` override it for one run. The headset is off at each start,
 unless `--vr` is given. JetFighter III has a view of its own on `F12`; it gets that key
 with `Ctrl`+`F12`. The menu is not there while an option such as `--free-flight` is still
@@ -169,8 +171,8 @@ state directory is `full-burn` in that of the others, unless `--state-dir` names
 
 A gamepad works without any setup, also when plugged in later. The left
 stick flies, the right stick is throttle and rudder, A fires, X and Y
-choose weapon and target, Start opens the menu, and holding RB gives the
-buttons a second function. In the main menu the left stick moves the mouse
+choose weapon and target, Start opens the menu of the port, Back
+that of the game, and holding RB gives the buttons a second function. In the main menu the left stick moves the mouse
 pointer and A clicks. The full table is in
 [docs/keys.md](docs/keys.md#gamepad).
 
@@ -218,7 +220,8 @@ ctest --test-dir build
 JetFighter III, `src/prefetch.cpp` the 1991 decryptor, `src/vga.cpp` the
 display, `src/soundblaster.cpp` the sampled sound of JetFighter III,
 `src/gamepad.cpp` the gamepad layout, `src/sdl_host.cpp` the window, sound
-and input, `src/menu.cpp` the menu, `src/savestate.cpp` the savestates,
+and input, `src/menu.cpp` the menu,
+`src/controls.cpp` the meaning of buttons and keys, `src/savestate.cpp` the savestates,
 `src/vr_headset.cpp` the headset.
 
 ## Windows, R36S and web browsers

@@ -125,8 +125,8 @@ let
     Full Burn a folder with those of its CDs in CD1 to CD4. A folder can
     also be dragged onto jetfighter123.exe, or given on the command line.
 
-    F12, or both sticks of a gamepad pressed, opens the menu: savestates,
-    new or original graphics, a VR headset (OpenXR), full screen.
+    F12, or Start on a gamepad, opens the menu: savestates, new or original
+    graphics, a VR headset (OpenXR), controls, full screen.
     Alt+F12 switches the graphics, and Alt+Enter full screen. Ctrl+F12 is
     F12 for the game. jetfighter123.exe --help lists all options.
 

@@ -18,6 +18,7 @@
 #include "chooser.hpp"
 #include "gl_presenter.hpp"
 #include "menu.hpp"
+#include "menu_help.hpp"
 #include "sdl_host.hpp"
 #include "settings.hpp"
 #include <SDL3/SDL.h>
@@ -97,8 +98,8 @@ Without one of the first four, the game starts with its title and menus:
   --joystick NAME       use the first joystick whose name contains NAME, or
                         "none" (default: a gamepad, else the first joystick)
 
-In the window, F12 opens the menu of the port, as does the guide button of a gamepad
-or a press on both of its sticks: savestates, the view, the headset. Alt+F12 switches
+In the window, F12 opens the menu of the port, as does Start on a gamepad: savestates,
+the view, the headset, and which buttons and keys do what. Alt+F12 switches
 the view, and Alt+Enter toggles full screen. Ctrl+F12 is F12 for the game.
 
 Diagnostics:
@@ -631,6 +632,9 @@ class Session {
     void open_menu();
     void open_slots(bool saving, std::size_t at = 0);
     jf2::MenuPage graphics_page();
+    jf2::MenuPage controls_page();
+    jf2::MenuPage bindings_page(bool of_pad);
+    void save_settings();
     fs::path slot(std::size_t index) const;
     std::string game_title() const;
 #endif
@@ -672,6 +676,7 @@ class Session {
     std::optional<jf2::third::Capture> third_capture;
     std::uint64_t scenes = 0, last_scene = 0, imprecise = 0;
     jf2::Gamepad scripted;
+    jf2::Controls scripted_controls;
     std::optional<jf2::PadState> pad;
     std::vector<std::int16_t> recording;
     Clock::time_point origin, began = Clock::now();
@@ -787,6 +792,13 @@ void Session::begin() {
     for (const std::string &name : {program, std::string("JF3X.EXE")})
         if (drive.exists(name))
             game_number = jf2::checksum(drive.load(name), game_number);
+    scripted_controls.rules = third ? jf2::Controls::Rules::third
+                              : machine.game() == jf2::Game::jetfighter1
+                                  ? jf2::Controls::Rules::first
+                                  : jf2::Controls::Rules::second;
+#ifdef JF2_SDL
+    settings.controls.rules = scripted_controls.rules;
+#endif
     if (!options.load_state.empty())
         load(options.load_state);
     // The machine's clock is coarser than a microsecond and may stop one short.
@@ -884,7 +896,7 @@ bool Session::step() {
     if (machine.exited() || machine.now_us() + 1 >= end)
         return false;
 #ifdef JF2_SDL
-    if (host && !host->poll(machine, menu))
+    if (host && !host->poll(machine, menu, settings.controls))
         return false;
     if (host)
         handle_headset();
@@ -923,7 +935,7 @@ bool Session::step() {
                 options.pads.erase(options.pads.begin());
             }
             if (pad)
-                scripted.update(machine, *pad, jf2::Vga::frame_us / 1e6);
+                scripted.update(machine, *pad, jf2::Vga::frame_us / 1e6, scripted_controls);
             for (auto &[at, path] : options.screenshots)
                 if (at <= now && !path.empty()) {
                     write_file(path, jf2::encode_png(unsigned(machine.width()),
@@ -1068,6 +1080,10 @@ void Session::choose_view(bool of_opengl) {
     else if (paused()) // else it is soon shown anyway
         present();
     settings.new_view = native;
+    save_settings();
+}
+
+void Session::save_settings() {
     try {
         settings.save(jf2::platform::config_directory() / "settings.conf");
     } catch (const std::exception &error) {
@@ -1099,6 +1115,7 @@ void Session::open_menu() {
     page.items.push_back({.text = "Load state", .select = [this] { open_slots(false); }});
     page.items.push_back({.text = "Save state", .select = [this] { open_slots(true); }});
     page.items.push_back({.text = "Graphics", .select = [this] { menu.push(graphics_page()); }});
+    page.items.push_back({.text = "Controls", .select = [this] { menu.push(controls_page()); }});
     page.items.push_back({.text = "Full screen",
                           .value = [this] { return host->fullscreen() ? "on" : "off"; },
                           .change = [this](int) { host->fullscreen(!host->fullscreen()); }});
@@ -1147,6 +1164,87 @@ jf2::MenuPage Session::graphics_page() {
                                       host->presenter()->recenter();
                                       menu.message = "The seat is where your head is now";
                                   }});
+    }
+    page.items.push_back({.text = "Back", .select = [this] { menu.pop(); }});
+    return page;
+}
+
+jf2::MenuPage Session::controls_page() {
+    jf2::Controls &controls = settings.controls;
+    jf2::MenuPage page{"CONTROLS", {}};
+    page.items.push_back({.text = "Gamepad", .select = [this] { menu.push(bindings_page(true)); }});
+    page.items.push_back(
+        {.text = "Keyboard", .select = [this] { menu.push(bindings_page(false)); }});
+    page.items.push_back({.text = "Invert the stick's up and down",
+                          .value = [&controls] { return controls.invert_pitch ? "on" : "off"; },
+                          .change =
+                              [this, &controls](int) {
+                                  controls.invert_pitch = !controls.invert_pitch;
+                                  save_settings();
+                              }});
+    page.items.push_back({.text = "Reset all controls", .select = [this, &controls] {
+                              const std::string question = "Select again to reset all controls.";
+                              if (menu.answered != question) {
+                                  menu.message = question;
+                                  return;
+                              }
+                              controls.reset();
+                              menu.message = "The controls are as at first";
+                              save_settings();
+                          }});
+    page.items.push_back({.text = "Back", .select = [this] { menu.pop(); }});
+    return page;
+}
+
+// The player's choices for a flight. They are the same for all games.
+jf2::MenuPage Session::bindings_page(bool of_pad) {
+    jf2::Controls &controls = settings.controls;
+    jf2::MenuPage page{of_pad ? "GAMEPAD" : "KEYBOARD", {}};
+    page.help = host->uses_gamepad()
+                    ? "{pad:a} change{gap}{pad:y} " + std::string(of_pad ? "none" : "reset") +
+                          "{gap}{pad:b} back"
+                    : "Enter: change{gap}Delete: " + std::string(of_pad ? "none" : "reset") +
+                          "{gap}Esc: back";
+    for (unsigned i = 0; i < unsigned(jf2::Action::count); ++i) {
+        const auto action = jf2::Action(i);
+        if (!controls.available(action))
+            continue;
+        const std::string label = jf2::Controls::label(action);
+        jf2::MenuItem item{.text = label};
+        if (of_pad) {
+            item.value = [&controls, action] { return jf2::pad_token(controls.button(action)); };
+            item.select = [this, &controls, action, label] {
+                if (!host->has_gamepad()) {
+                    menu.message = "There is no gamepad";
+                    return;
+                }
+                menu.message = label + ": press a button, or hold {pad:rb} and press one";
+                menu.on_button = [this, &controls, action](jf2::PadButton button) {
+                    controls.button(action, button);
+                    menu.message.clear();
+                    save_settings();
+                };
+            };
+            item.clear = [this, &controls, action] {
+                controls.button(action, {});
+                save_settings();
+            };
+        } else {
+            item.value = [&controls, action] { return jf2::key_token(controls.keys(action)); };
+            item.select = [this, &controls, action, label] {
+                menu.message = label + ": press a key, or Esc to leave it";
+                menu.on_key = [this, &controls, action](std::uint16_t code) {
+                    controls.key(action, code);
+                    menu.message.clear();
+                    save_settings();
+                };
+            };
+            item.clear = [this, &controls, action] {
+                controls.key(action, {});
+                save_settings();
+            };
+        }
+        page.items.push_back(std::move(item));
     }
     page.items.push_back({.text = "Back", .select = [this] { menu.pop(); }});
     return page;
@@ -1220,7 +1318,7 @@ void Session::open_slots(bool saving, std::size_t at) {
 }
 
 bool Session::pause() {
-    if (!host->poll(machine, menu) || quit)
+    if (!host->poll(machine, menu, settings.controls) || quit)
         return false;
     host->request(); // no second menu
     handle_headset();
@@ -1232,6 +1330,9 @@ bool Session::pause() {
         return true;
     }
     menu.help = host->menu_help();
+    menu.faces = host->faces();
+    menu.room = host->menu_room();
+    menu.boxes = jf2::menu_help(settings.controls, host->uses_gamepad(), menu.room);
     host->show_menu(menu.draw());
 #ifndef __EMSCRIPTEN__
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
