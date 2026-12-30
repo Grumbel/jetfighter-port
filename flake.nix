@@ -84,21 +84,35 @@
             text = builtins.readFile ./tools/unpack-jetfighter3.sh;
             meta.description = "Unpack the CD images of JetFighter III or Full Burn";
           };
+          version = "0.1.0";
+          # Only what the programs are made of, so that a change to the
+          # documentation builds none of them again.
+          source = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./CMakeLists.txt
+              ./mk/wasm/shell.html
+              ./mk/windows
+              ./src
+              ./tests
+              ./third_party
+            ];
+          };
+          notices = import ./nix/notices.nix { inherit pkgs; };
+          win = import ./nix/windows.nix { inherit pkgs version source notices; };
+          r36s = import ./nix/r36s.nix { inherit pkgs version source notices; };
+          wasm = import ./nix/wasm.nix {
+            inherit pkgs version source;
+            sdlSrc = pkgs.sdl3.src;
+            sdlVersion = pkgs.sdl3.version;
+          };
           # Runs the original JetFighter I, II and III program files on its own
           # CPU (with DPMI for JetFighter III), with SDL3 and OpenGL in place of DOS
           # and the PC hardware. Game files are a runtime argument.
           jetfighter123 = pkgs.stdenv.mkDerivation {
             pname = "jetfighter123";
-            version = "0.1.0";
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.unions [
-                ./CMakeLists.txt
-                ./src
-                ./tests
-                ./third_party
-              ];
-            };
+            inherit version;
+            src = source;
             nativeBuildInputs = [ pkgs.cmake ];
             buildInputs = [ pkgs.sdl3 pkgs.openxr-loader ];
             # SteamVR's runtime loads these by name and does not know the
@@ -121,6 +135,16 @@
           jf2-extract-shr = jf2ExtractShr;
           jf3-dosbox = jf3Dosbox;
           unpack-jetfighter3 = unpackJetfighter3;
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          # The builds for other systems.
+          jetfighter123-win64 = win.win64;
+          jetfighter123-win64-zip = win.win64Zip;
+          jetfighter123-win64-wine = win.wine;
+          jetfighter123-r36s = r36s.r36s;
+          jetfighter123-r36s-portmaster = r36s.portmaster;
+          jetfighter123-r36s-portmaster-zip = r36s.portmasterZip;
+          jetfighter123-wasm = wasm.gameWasm;
+          jetfighter123-wasm-serve = wasm.serve;
         });
 
       apps = eachSystem (system: {
@@ -158,6 +182,17 @@
           type = "app";
           program = "${self.packages.${system}.unpack-jetfighter3}/bin/unpack-jetfighter3";
           meta.description = "Unpack the CD images of JetFighter III or Full Burn";
+        };
+      } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        jetfighter123-win64 = {
+          type = "app";
+          program = nixpkgs.lib.getExe self.packages.${system}.jetfighter123-win64-wine;
+          meta.description = "Run the Windows build under Wine";
+        };
+        jetfighter123-wasm = {
+          type = "app";
+          program = nixpkgs.lib.getExe self.packages.${system}.jetfighter123-wasm-serve;
+          meta.description = "Serve the WebAssembly build and open it in a browser";
         };
       });
 
@@ -238,6 +273,9 @@
             fi
             touch "$out"
           '';
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          inherit (self.packages.${system}) jetfighter123-win64-zip jetfighter123-r36s-portmaster-zip
+            jetfighter123-wasm;
         });
 
       devShells = eachSystem (system:
@@ -247,6 +285,14 @@
           unicorn = pkgs.mkShell {
             packages = [ pkgs.pkg-config pkgs.unicorn ];
           };
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          # For tests/jit.sh, which compares src/jit.c with src/cpu.c.
+          arm = pkgs.mkShellNoCC {
+            packages = [ pkgs.qemu-user ];
+            CC = "${pkgs.pkgsCross.aarch64-multiplatform-musl.stdenv.cc}/bin/aarch64-unknown-linux-musl-cc";
+            RUN = "qemu-aarch64";
+          };
+        } // {
           default = pkgs.mkShell {
             inputsFrom = [ self.packages.${system}.jetfighter123 ];
             packages = [

@@ -7,11 +7,13 @@
 #include "jetfighter1.hpp"
 #include "jetfighter3.hpp"
 #include "machine.hpp"
+#include "platform.hpp"
 #include "png.hpp"
 #include "scene_capture.hpp"
 #include "third_scene.hpp"
 #include "vr_headset.hpp"
 #ifdef JF2_SDL
+#include "chooser.hpp"
 #include "gl_presenter.hpp"
 #include "sdl_host.hpp"
 #include <SDL3/SDL.h>
@@ -28,11 +30,14 @@
 #include <optional>
 #include <thread>
 #include <unistd.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace {
 
-constexpr const char *usage = R"(Usage: jetfighter123 [OPTION]... GAME_DIRECTORY
+constexpr const char *usage = R"(Usage: jetfighter123 [OPTION]... [GAME_DIRECTORY]
 
 Run the original JetFighter program files on an emulated CPU, with DOS,
 the BIOS and the PC hardware replaced by SDL3. A directory with JF2.EXE
@@ -41,7 +46,8 @@ JetFighter I skips its startup screens when their picture files are absent.
 One with JF3.EXE starts JetFighter III. It needs the files of the CD, either as
 GAME_DIRECTORY itself or, next to an installed game, with --cd.
 One with CD1 to CD4 starts JetFighter: Full Burn; what is said about JetFighter III
-below is also true for that.
+below is also true for that. Without a GAME_DIRECTORY the port looks for games in
+the current directory, then next to the program.
 
 Without one of the first four, the game starts with its title and menus:
 
@@ -66,10 +72,13 @@ Without one of the first four, the game starts with its title and menus:
   --flight-time HH:MM   time of day at which flights begin; Instant Flight by
                         itself takes 06:08 or 23:30, as chance has it
   --state-dir DIR       where the game's own writes go
-                        (default $XDG_STATE_HOME/jetfighter123)
+                        (default $XDG_STATE_HOME/jetfighter123, on Windows
+                        %LOCALAPPDATA%\jetfighter123)
   --native              draw the 3D view with OpenGL 3.3 at the window's
                         resolution instead of showing the original's
-  --gles                the same with OpenGL ES 2.0
+  --original            show the original's, where a build has --native as default
+  --gles                like --native with OpenGL ES 3.0, or 2.0 for the first two
+                        games
   --stereo              the same for two eyes, side by side
   --vr                  the same on a headset, through OpenXR; Ctrl+R makes the
                         head's place and direction the seat's
@@ -116,7 +125,12 @@ struct Options {
     int width = 0, height = 0; // of the window
     bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
     bool program_set = false, state_set = false, full_burn = false;
-    bool native = false, gles = false, stereo = false, scene_stats = false, vr = false;
+#ifdef JF2_GLES
+    bool native = true, gles = true;
+#else
+    bool native = false, gles = false;
+#endif
+    bool stereo = false, scene_stats = false, vr = false;
     std::optional<jf2::SimulatedHead> simulated_head;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
     struct Mouse {
@@ -258,6 +272,8 @@ Options parse(int argc, char **argv) {
             options.fullscreen = true;
         else if (arg == "--native")
             options.native = true;
+        else if (arg == "--original")
+            options.native = false;
         else if (arg == "--gles")
             options.native = options.gles = true;
         else if (arg == "--stereo")
@@ -322,7 +338,11 @@ Options parse(int argc, char **argv) {
         else
             throw UsageError("more than one game directory");
     }
+#ifdef JF2_SDL
+    if (options.game.empty() && options.headless)
+#else
     if (options.game.empty())
+#endif
         throw UsageError("missing GAME_DIRECTORY");
     if (!(options.sticks.empty() && options.pads.empty()) && !options.headless)
         throw UsageError("--stick and --pad need --headless");
@@ -350,12 +370,9 @@ Options parse(int argc, char **argv) {
     if (options.headless && !options.run_ms && !options.list_missions)
         throw UsageError("--headless needs --run-ms");
     if (options.state.empty()) {
-        if (const char *xdg = std::getenv("XDG_STATE_HOME"); xdg && *xdg)
-            options.state = fs::path(xdg) / "jetfighter123";
-        else if (const char *home = std::getenv("HOME"); home && *home)
-            options.state = fs::path(home) / ".local/state/jetfighter123";
-        else
-            throw UsageError("HOME is not set; use --state-dir");
+        options.state = jf2::platform::state_directory();
+        if (options.state.empty())
+            throw UsageError("the home directory is not known; use --state-dir");
     }
     return options;
 }
@@ -534,16 +551,83 @@ void default_third_settings(jf2::Drive &drive) {
     write_new(drive, "JF3.CFG", settings);
 }
 
-int run(Options options) {
-    find_third_game(options);
-    jf2::Drive drive = open_drive(options);
-    const bool third = drive.has_directories();
+// One start of a game, from the command line to its end.
+class Session {
+  public:
+    explicit Session(Options given)
+        : options(std::move(given)), drive(open_drive(options)), third(drive.has_directories()),
+          machine(drive, prepare())
+#ifdef JF2_SDL
+          ,
+          governor(options.cycles), slowest(options.cycles)
+#endif
+    {
+        open_windows();
+        begin();
+    }
+    Session(const Session &) = delete;
+    Session &operator=(const Session &) = delete;
+
+    // Runs the machine for one of its pictures. False when it has ended.
+    bool step();
+#ifdef JF2_SDL
+    void present(); // shows the last one
+    // Waits until it is due, or gives up on time that is lost. busy is how long the
+    // computer worked on so many steps.
+    void pace(std::chrono::duration<double, std::micro> busy, unsigned steps);
+    bool moves_smoothly() const { return third; } // also between two steps
+    bool behind() const { return starting || Clock::now() >= due(); }
+#endif
+    bool skipping() const { return starting; } // as fast as possible, without showing it
+    int finish();
+
+    using Clock = std::chrono::steady_clock;
+
+  private:
+    jf2::Machine::Config prepare();
+    void open_windows();
+    void begin();
+    const jf2::Scene *shown() const {
+        return third_capture ? third_capture->shown() : capture ? capture->shown() : nullptr;
+    }
+    Clock::time_point due() const { return origin + std::chrono::microseconds(machine.now_us()); }
+
+    Options options;
+    jf2::Drive drive;
+    const bool third;
+    std::optional<jf2::FlightStarter> starter;
+    jf2::Machine::Config config;
+    jf2::Machine machine;
+#ifdef JF2_SDL
+    std::unique_ptr<jf2::SdlHost> host;
+    struct Video { // for pictures without a window
+        Video() {
+            if (!SDL_Init(SDL_INIT_VIDEO))
+                throw std::runtime_error(SDL_GetError());
+        }
+        ~Video() { SDL_Quit(); }
+    };
+    std::optional<Video> video;
+    std::unique_ptr<jf2::GlPresenter> offscreen;
+    jf2::Governor governor;
+    unsigned slowest, late = 0;
+#endif
+    std::optional<jf2::SceneCapture> capture;
+    std::optional<jf2::third::Capture> third_capture;
+    std::uint64_t scenes = 0, last_scene = 0, imprecise = 0;
+    jf2::Gamepad scripted;
+    std::optional<jf2::PadState> pad;
+    std::vector<std::int16_t> recording;
+    Clock::time_point origin;
+    std::uint64_t end = 0, frame = 0;
+    bool starting = false;
+};
+
+jf2::Machine::Config Session::prepare() {
     if (!options.cycles)
         options.cycles = third ? 100000 : 12000;
     if (third) {
-        if (options.gles)
-            throw UsageError("--gles does not draw JetFighter III, which needs OpenGL 3.3");
-        if (options.flight || options.flight_time || options.list_missions)
+        if (options.flight || options.flight_time)
             throw UsageError("JetFighter III has no flight options; its missions are in its menu");
         if (!options.program_set)
             options.program = options.full_burn ? "FB.EXE" : "JF3.EXE";
@@ -557,13 +641,10 @@ int run(Options options) {
     if (options.arguments.empty() && drive.resolve(options.program) == "JF.EXE" &&
         !drive.exists("ELOGO6.PCC") && !drive.exists("EVEL2.PCC") && !drive.exists("SBOR.PCX"))
         options.arguments = " B";
-    if (options.list_missions)
-        return list_missions(drive);
     if (!third) {
         default_to_adlib(options, drive);
         default_to_joystick(options, drive);
     }
-    std::optional<jf2::FlightStarter> starter;
     if (options.flight && drive.resolve(options.program) == "JF.EXE") {
         auto &flight = *options.flight;
         if (flight.kind != jf2::FlightSetup::free_flight)
@@ -584,7 +665,6 @@ int run(Options options) {
         } else
             throw std::runtime_error("choosing the flight needs v1.05wp");
     }
-    jf2::Machine::Config config;
     config.cycles_per_ms = options.cycles;
     config.trace = options.trace;
     config.sound_blaster = third;
@@ -598,23 +678,16 @@ int run(Options options) {
         config.start_time = std::mktime(&noon);
     } else
         config.start_time = std::time(nullptr);
-    jf2::Machine machine(drive, config);
+    return config;
+}
+
+void Session::open_windows() {
 #ifdef JF2_SDL
-    std::unique_ptr<jf2::SdlHost> host;
     if (!options.headless)
         host = std::make_unique<jf2::SdlHost>(
             jf2::HostOptions{options.fullscreen, options.mute, options.square, options.native,
                              options.gles, options.stereo, options.vr, options.simulated_head,
                              options.width, options.height, options.joystick, third});
-    struct Video { // for pictures without a window
-        Video() {
-            if (!SDL_Init(SDL_INIT_VIDEO))
-                throw std::runtime_error(SDL_GetError());
-        }
-        ~Video() { SDL_Quit(); }
-    };
-    std::optional<Video> video;
-    std::unique_ptr<jf2::GlPresenter> offscreen;
     if (!options.native_shots.empty()) {
         if (!host)
             video.emplace();
@@ -634,16 +707,16 @@ int run(Options options) {
     if (!options.headless)
         throw std::runtime_error("built without SDL3; only --headless is available");
 #endif
+}
+
+void Session::begin() {
     machine.start(options.program, options.arguments);
     if (starter && drive.resolve(options.program) != "JF.EXE") {
-        std::tm now{};
-        ::localtime_r(&config.start_time, &now);
+        const std::tm now = jf2::platform::local_time(config.start_time);
         machine.poke16(0x500, jf2::start_mark(now.tm_hour));
         // The menu's exit code for a flight in VGA.
         machine.skip_program("JF2A.EXE", 0x93);
     }
-    std::optional<jf2::SceneCapture> capture;
-    std::optional<jf2::third::Capture> third_capture;
     if (options.native || options.scene_stats || !options.native_shots.empty() ||
         options.flight_time) {
         if (third)
@@ -654,140 +727,145 @@ int run(Options options) {
     }
     if (third_capture)
         third_capture->head_turns = options.vr;
-    const auto shown = [&]() -> const jf2::Scene * {
-        return third_capture ? third_capture->shown() : capture ? capture->shown() : nullptr;
-    };
     if (capture)
         capture->flight_time = options.flight_time, capture->head_turns = options.vr;
-    std::uint64_t scenes = 0, last_scene = 0, imprecise = 0;
-
-    jf2::Gamepad scripted;
-    std::optional<jf2::PadState> pad;
-    std::vector<std::int16_t> recording;
-    using Clock = std::chrono::steady_clock;
-    auto origin = Clock::now();
     // The machine's clock is coarser than a microsecond and may stop one short.
-    const std::uint64_t end = options.run_ms ? options.run_ms * 1000 - 1 : ~0ull;
-    std::uint64_t frame = 0;
-#ifdef JF2_SDL
-    jf2::Governor governor(options.cycles);
-    unsigned slowest = options.cycles, late = 0;
-#endif
-    while (!machine.exited() && machine.now_us() + 1 < end) {
-#ifdef JF2_SDL
-        const auto begin = Clock::now();
-        if (host && !host->poll(machine))
-            break;
-#endif
-        const auto now = machine.now_us();
-        const bool starting = starter && starter->update(machine);
-        while (!options.keys.empty() && options.keys.begin()->first <= now) {
-            const auto [code, down] = options.keys.begin()->second;
-            machine.key(code, down);
-            options.keys.erase(options.keys.begin());
-        }
-        while (!options.mouse.empty() && options.mouse.begin()->first <= now) {
-            const auto m = options.mouse.begin()->second;
-            machine.move_mouse((m.x + 0.5) / machine.width(), (m.y + 0.5) / machine.height());
-            machine.mouse_button(unsigned(m.button - 1), m.down);
-            options.mouse.erase(options.mouse.begin());
-        }
-        while (!options.sticks.empty() && options.sticks.begin()->first <= now) {
-            machine.joystick = options.sticks.begin()->second;
-            options.sticks.erase(options.sticks.begin());
-        }
-        while (!options.pads.empty() && options.pads.begin()->first <= now) {
-            pad = options.pads.begin()->second;
-            options.pads.erase(options.pads.begin());
-        }
-        if (pad)
-            scripted.update(machine, *pad, jf2::Vga::frame_us / 1e6);
-        for (auto &[at, path] : options.screenshots)
-            if (at <= now && !path.empty()) {
-                write_file(path, jf2::encode_png(unsigned(machine.width()),
-                                                 unsigned(machine.height()), machine.pixels()));
-                path.clear();
-            }
-#ifdef JF2_SDL
-        for (auto &[at, path] : options.native_shots)
-            if (at <= now && !path.empty()) {
-                int width = 0, height = 0;
-                offscreen->draw(machine, shown());
-                const auto picture = offscreen->pixels(width, height);
-                write_file(path, jf2::encode_png(unsigned(width), unsigned(height), picture));
-                path.clear();
-            }
-#endif
-        for (auto &[at, path] : options.dumps)
-            if (at <= now && !path.empty()) {
-                write_file(path, machine.memory());
-                std::cerr << "dump " << path << ": " << machine.describe_cpu() << '\n';
-                path.clear();
-            }
+    end = options.run_ms ? options.run_ms * 1000 - 1 : ~0ull;
+    origin = Clock::now();
+}
 
-        // Stop where the display ends and vertical blanking begins. That
-        // is when a frame is complete for guests that draw in the blank.
-        const auto target = ++frame * jf2::Vga::frame_us + jf2::Vga::frame_us * 400 / 449;
-        try {
-            machine.run_until(std::min<std::uint64_t>(target, end));
-        } catch (const std::exception &) {
-            for (const auto &[at, path] : options.dumps) // of the state it failed in
-                if (!path.empty())
-                    write_file(path, machine.memory());
-            throw;
-        }
-        if (capture)
-            capture->update();
-        if (third_capture)
-            third_capture->update();
-        const jf2::Scene *scene = shown();
-        if (options.scene_stats && scene && scene->number != last_scene) {
-            last_scene = scene->number;
-            imprecise += scene->stats.camera_error >= 0.03;
-            if (scenes++ % 50 == 0 && scene->third) {
-                std::size_t corners = 0;
-                std::set<std::uint32_t> textures;
-                const auto count = [&](const jf2::TexturedList &list) {
-                    for (const auto &[batch, vertices] : list.triangles) {
-                        corners += vertices.size();
-                        textures.insert(batch.texture);
-                    }
-                };
-                count(scene->third->list);
-                for (const auto &piece : scene->third->pieces)
-                    count(*piece.list);
-                std::cerr << "scene " << scene->number << " at " << machine.now_us() / 1000
-                          << " ms: " << corners / 3 << " triangles of " << textures.size()
-                          << " textures\n";
-            } else if (scenes % 50 == 1)
-                std::cerr << "scene " << scene->number << " at " << machine.now_us() / 1000
-                          << " ms: " << scene->stats.objects << " objects, " << scene->stats.terrain
-                          << " terrain polygons, " << scene->stats.other << " others, "
-                          << scene->list.primitives.size() << " primitives, camera error "
-                          << scene->stats.camera_error << '\n';
-        }
-        const auto audio = machine.take_audio();
-        if (!options.wav.empty())
-            recording.insert(recording.end(), audio.begin(), audio.end());
+bool Session::step() {
+    if (machine.exited() || machine.now_us() + 1 >= end)
+        return false;
 #ifdef JF2_SDL
-        if (host && starting) // as fast as possible, without showing it
-            origin = Clock::now() - std::chrono::microseconds(machine.now_us());
-        else if (host) {
-            host->play(audio);
-            const auto due = origin + std::chrono::microseconds(machine.now_us());
-            host->present(machine, scene, due);
-            const std::chrono::duration<double, std::micro> busy = Clock::now() - begin;
-            const unsigned speed = governor.update(busy.count() / jf2::Vga::frame_us);
-            machine.speed(speed);
-            slowest = std::min(slowest, speed);
-            late += Clock::now() > due + std::chrono::milliseconds(40); // of sound there are 60
-            if (Clock::now() < due)
-                std::this_thread::sleep_until(due);
-            else if (Clock::now() - due > std::chrono::milliseconds(200))
-                origin = Clock::now() - std::chrono::microseconds(machine.now_us());
-        }
+    if (host && !host->poll(machine))
+        return false;
 #endif
+            const auto now = machine.now_us();
+            starting = starter && starter->update(machine);
+            while (!options.keys.empty() && options.keys.begin()->first <= now) {
+                const auto [code, down] = options.keys.begin()->second;
+                machine.key(code, down);
+                options.keys.erase(options.keys.begin());
+            }
+            while (!options.mouse.empty() && options.mouse.begin()->first <= now) {
+                const auto m = options.mouse.begin()->second;
+                machine.move_mouse((m.x + 0.5) / machine.width(), (m.y + 0.5) / machine.height());
+                machine.mouse_button(unsigned(m.button - 1), m.down);
+                options.mouse.erase(options.mouse.begin());
+            }
+            while (!options.sticks.empty() && options.sticks.begin()->first <= now) {
+                machine.joystick = options.sticks.begin()->second;
+                options.sticks.erase(options.sticks.begin());
+            }
+            while (!options.pads.empty() && options.pads.begin()->first <= now) {
+                pad = options.pads.begin()->second;
+                options.pads.erase(options.pads.begin());
+            }
+            if (pad)
+                scripted.update(machine, *pad, jf2::Vga::frame_us / 1e6);
+            for (auto &[at, path] : options.screenshots)
+                if (at <= now && !path.empty()) {
+                    write_file(path, jf2::encode_png(unsigned(machine.width()),
+                                                     unsigned(machine.height()), machine.pixels()));
+                    path.clear();
+                }
+#ifdef JF2_SDL
+            for (auto &[at, path] : options.native_shots)
+                if (at <= now && !path.empty()) {
+                    int width = 0, height = 0;
+                    offscreen->draw(machine, shown());
+                    const auto picture = offscreen->pixels(width, height);
+                    write_file(path, jf2::encode_png(unsigned(width), unsigned(height), picture));
+                    path.clear();
+                }
+#endif
+            for (auto &[at, path] : options.dumps)
+                if (at <= now && !path.empty()) {
+                    write_file(path, machine.memory());
+                    std::cerr << "dump " << path << ": " << machine.describe_cpu() << '\n';
+                    path.clear();
+                }
+
+            // Stop where the display ends and vertical blanking begins. That
+            // is when a frame is complete for guests that draw in the blank.
+            const auto target = ++frame * jf2::Vga::frame_us + jf2::Vga::frame_us * 400 / 449;
+            try {
+                machine.run_until(std::min<std::uint64_t>(target, end));
+            } catch (const std::exception &) {
+                for (const auto &[at, path] : options.dumps) // of the state it failed in
+                    if (!path.empty())
+                        write_file(path, machine.memory());
+                throw;
+            }
+            if (capture)
+                capture->update();
+            if (third_capture)
+                third_capture->update();
+            const jf2::Scene *scene = shown();
+            if (options.scene_stats && scene && scene->number != last_scene) {
+                last_scene = scene->number;
+                imprecise += scene->stats.camera_error >= 0.03;
+                if (scenes++ % 50 == 0 && scene->third) {
+                    std::size_t corners = 0;
+                    std::set<std::uint32_t> textures;
+                    const auto count = [&](const jf2::TexturedList &list) {
+                        for (const auto &[batch, vertices] : list.triangles) {
+                            corners += vertices.size();
+                            textures.insert(batch.texture);
+                        }
+                    };
+                    count(scene->third->list);
+                    for (const auto &piece : scene->third->pieces)
+                        count(*piece.list);
+                    std::cerr << "scene " << scene->number << " at " << machine.now_us() / 1000
+                              << " ms: " << corners / 3 << " triangles of " << textures.size()
+                              << " textures\n";
+                } else if (scenes % 50 == 1)
+                    std::cerr << "scene " << scene->number << " at " << machine.now_us() / 1000
+                              << " ms: " << scene->stats.objects << " objects, " << scene->stats.terrain
+                              << " terrain polygons, " << scene->stats.other << " others, "
+                              << scene->list.primitives.size() << " primitives, camera error "
+                              << scene->stats.camera_error << '\n';
+            }
+    const auto audio = machine.take_audio();
+    if (!options.wav.empty())
+        recording.insert(recording.end(), audio.begin(), audio.end());
+#ifdef JF2_SDL
+    if (host && !starting)
+        host->play(audio);
+#endif
+    return true;
+}
+
+#ifdef JF2_SDL
+void Session::present() {
+    if (host && !starting)
+        host->present(machine, shown(), due());
+}
+
+void Session::pace(std::chrono::duration<double, std::micro> busy, unsigned steps) {
+    if (!host)
+        return;
+    if (starting) {
+        origin = Clock::now() - std::chrono::microseconds(machine.now_us());
+        return;
     }
+    const unsigned speed = governor.update(busy.count() / jf2::Vga::frame_us / steps);
+    machine.speed(speed);
+    slowest = std::min(slowest, speed);
+    const auto now = Clock::now();
+    late += now > due() + std::chrono::milliseconds(40); // of sound there are 60
+    if (now - due() > std::chrono::milliseconds(200))
+        origin = now - std::chrono::microseconds(machine.now_us());
+#ifndef __EMSCRIPTEN__ // The browser calls again.
+    else if (now < due())
+        std::this_thread::sleep_until(due());
+#endif
+}
+#endif
+
+int Session::finish() {
     if (options.scene_stats) {
 #ifdef JF2_SDL
         if (host)
@@ -808,6 +886,74 @@ int run(Options options) {
                   << '\n';
     }
     return machine.exited() ? int(machine.exit_code()) : 0;
+}
+
+#ifdef __EMSCRIPTEN__
+EM_JS(void, game_ended, (int code), { Module.gameEnded(code); })
+
+// Called for each picture of the display.
+void browser_turn(void *user) {
+    auto *const session = static_cast<Session *>(user);
+    int code = 1;
+    try {
+        const auto begin = Session::Clock::now();
+        const auto worked = [&] { return Session::Clock::now() - begin; };
+        // The machine shows 70 pictures a second, and one that is too slow for that
+        // must leave time to the page.
+        unsigned steps = 0;
+        bool running = true;
+        while (running && session->behind() && worked() < std::chrono::milliseconds(30)) {
+            running = session->step();
+            ++steps;
+        }
+        if (running) {
+            if (steps || session->moves_smoothly())
+                session->present();
+            if (steps)
+                session->pace(worked(), steps);
+            return;
+        }
+        code = session->finish();
+    } catch (const std::exception &error) {
+        std::cerr << "jetfighter123: " << error.what() << '\n';
+    }
+    emscripten_cancel_main_loop();
+    delete session;
+    game_ended(code);
+}
+#endif
+
+int run(Options options) {
+#ifdef JF2_SDL
+    if (options.game.empty())
+        options.game = jf2::choose_game(options.fullscreen);
+    if (options.game.empty())
+        return 1;
+#endif
+    find_third_game(options);
+    if (options.list_missions) {
+        const jf2::Drive drive = open_drive(options);
+        if (drive.has_directories())
+            throw UsageError("JetFighter III has no flight options; its missions are in its menu");
+        return list_missions(drive);
+    }
+#ifdef __EMSCRIPTEN__
+    // Does not return. The page is loaded again for another game.
+    emscripten_set_main_loop_arg(browser_turn, new Session(std::move(options)), 0, true);
+    return 0;
+#else
+    Session session(std::move(options));
+    for (;;) {
+        [[maybe_unused]] const auto begin = Session::Clock::now();
+        if (!session.step())
+            break;
+#ifdef JF2_SDL
+        session.present();
+        session.pace(Session::Clock::now() - begin, 1);
+#endif
+    }
+    return session.finish();
+#endif
 }
 
 } // namespace

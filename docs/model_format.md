@@ -513,7 +513,8 @@ dark blue to the horizon. The native view mixes terrain with 6F by the same band
   it. For VR one list, made for the point between the eyes, is drawn once
   for each eye. `--stereo` does this. It is also what the Interceptor port
   settled on.
-- `GlView` uses one shader source for OpenGL 3.3 core and OpenGL ES 2.0.
+- `GlView` uses one shader source for OpenGL 3.3 core and OpenGL ES 2.0,
+  which ES 3.0 takes as well.
   `projection` takes the tangents of four angles, as OpenXR gives them, with
   the far plane at infinity.
 - Drawing in list order without a depth buffer gives the original picture.

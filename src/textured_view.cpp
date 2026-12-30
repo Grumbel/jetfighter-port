@@ -14,7 +14,7 @@ namespace {
 // The world reaches from the instruments before the eyes to mountains 200 km away.
 // No usual depth buffer can tell things apart over all of that; the logarithm of the
 // distance can.
-const char *vertex_source = R"(#version 330 core
+const char *vertex_source = R"(
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec2 a_texel;
 layout(location = 2) in vec4 a_color;
@@ -36,7 +36,7 @@ void main() {
     gl_PointSize = max(1.5, 2.0 * a_texel.x * u_point / max(gl_Position.w, 0.001));
 }
 )";
-const char *fragment_source = R"(#version 330 core
+const char *fragment_source = R"(
 in vec4 v_color;
 in vec2 v_texel;
 in vec3 v_place;
@@ -78,7 +78,7 @@ void main() {
     gl_FragDepth = log2(max(v_depth * u_nearer, 0.0) * 16.0 + 1.0) / 32.0;
 }
 )";
-const char *sky_vertex_source = R"(#version 330 core
+const char *sky_vertex_source = R"(
 layout(location = 0) in vec2 a_position;
 uniform mat4 u_direction; // from clip space
 out vec3 v_direction;
@@ -88,7 +88,7 @@ void main() {
     gl_Position = vec4(a_position, 0.0, 1.0);
 }
 )";
-const char *sky_fragment_source = R"(#version 330 core
+const char *sky_fragment_source = R"(
 in vec3 v_direction;
 uniform vec3 u_haze_color;
 uniform vec3 u_ground;
@@ -106,7 +106,7 @@ void main() {
     COLOR = vec4(color * u_kept + u_added, 1.0);
 }
 )";
-const char *overlay_vertex_source = R"(#version 330 core
+const char *overlay_vertex_source = R"(
 layout(location = 0) in vec2 a_position;
 layout(location = 1) in vec4 a_color;
 uniform mat4 u_place;
@@ -116,14 +116,14 @@ void main() {
     v_color = a_color;
 }
 )";
-const char *overlay_fragment_source = R"(#version 330 core
+const char *overlay_fragment_source = R"(
 in vec4 v_color;
 out vec4 COLOR;
 void main() {
     COLOR = v_color;
 }
 )";
-const char *stroke_vertex_source = R"(#version 330 core
+const char *stroke_vertex_source = R"(
 layout(location = 0) in vec2 a_position;
 layout(location = 1) in vec2 a_local;
 layout(location = 2) in vec2 a_params;
@@ -139,7 +139,7 @@ void main() {
     v_color = a_color;
 }
 )";
-const char *stroke_fragment_source = R"(#version 330 core
+const char *stroke_fragment_source = R"(
 in vec2 v_local;
 in vec2 v_params;
 in vec4 v_color;
@@ -154,7 +154,7 @@ void main() {
     COLOR = vec4(v_color.rgb, v_color.a * cov);
 }
 )";
-const char *blit_vertex_source = R"(#version 330 core
+const char *blit_vertex_source = R"(
 layout(location = 0) in vec2 a_position;
 out vec2 v_texel;
 void main() {
@@ -162,7 +162,7 @@ void main() {
     gl_Position = vec4(a_position, 0.0, 1.0);
 }
 )";
-const char *blit_fragment_source = R"(#version 330 core
+const char *blit_fragment_source = R"(
 in vec2 v_texel;
 uniform sampler2D u_texture;
 out vec4 COLOR;
@@ -212,7 +212,9 @@ struct TexturedView::Impl {
     std::vector<TexturedVertex> vertices;
     bool smooth = true;
 
-    explicit Impl(GlLoader loader) : gl(loader, false) {
+    Impl(GlLoader loader, bool gles) : gl(loader, gles) {
+        if (!gl.GenVertexArrays || !gl.GenFramebuffers)
+            throw std::runtime_error("textures need OpenGL ES 3.0");
         program = link(vertex_source, fragment_source);
         sky_program = link(sky_vertex_source, sky_fragment_source);
         overlay_program = link(overlay_vertex_source, overlay_fragment_source);
@@ -226,7 +228,8 @@ struct TexturedView::Impl {
         gl.GenBuffers(1, &stroke_buffer);
         gl.GenFramebuffers(1, &fbo);
         gl.GenTextures(1, &base_texture);
-        gl.Enable(GL_PROGRAM_POINT_SIZE);
+        if (!gles)
+            gl.Enable(GL_PROGRAM_POINT_SIZE);
     }
     ~Impl() {
         forget();
@@ -252,8 +255,11 @@ struct TexturedView::Impl {
         textures.clear();
     }
     unsigned link(const char *vertex, const char *fragment) {
-        const unsigned v = gl.compile(GL_VERTEX_SHADER, vertex);
-        const unsigned f = gl.compile(GL_FRAGMENT_SHADER, fragment);
+        const std::string version = gl.gles ? "#version 300 es\nprecision highp float;\n"
+                                              "precision highp int;\n"
+                                            : "#version 330 core\n";
+        const unsigned v = gl.compile(GL_VERTEX_SHADER, version + vertex);
+        const unsigned f = gl.compile(GL_FRAGMENT_SHADER, version + fragment);
         const unsigned p = gl.CreateProgram();
         gl.AttachShader(p, v);
         gl.AttachShader(p, f);
@@ -352,7 +358,8 @@ struct TexturedView::Impl {
     }
 };
 
-TexturedView::TexturedView(GlLoader loader) : impl_(std::make_unique<Impl>(loader)) {}
+TexturedView::TexturedView(GlLoader loader, bool gles)
+    : impl_(std::make_unique<Impl>(loader, gles)) {}
 TexturedView::~TexturedView() = default;
 
 void TexturedView::textures(Source source) {
@@ -485,7 +492,8 @@ void TexturedView::draw(int x, int y, int width, int height, const Mat4 &project
     gl.DepthFunc(GL_LEQUAL);
     gl.Enable(GL_CULL_FACE);
     gl.FrontFace(GL_CW);
-    gl.PolygonMode(GL_FRONT_AND_BACK, options.wireframe ? GL_LINE : GL_FILL);
+    if (gl.PolygonMode)
+        gl.PolygonMode(GL_FRONT_AND_BACK, options.wireframe ? GL_LINE : GL_FILL);
     gl.UseProgram(s.program);
     gl.UniformMatrix4fv(s.uniform("u_projection"), 1, 0, projection.data());
     gl.Uniform1f(s.uniform("u_point"), projection[5] * float(height) / 2);
@@ -570,7 +578,8 @@ void TexturedView::draw(int x, int y, int width, int height, const Mat4 &project
             gl.DepthMask(1);
         }
     }
-    gl.PolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    if (gl.PolygonMode)
+        gl.PolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     gl.Disable(GL_CULL_FACE);
     gl.Disable(GL_DEPTH_TEST);
 }

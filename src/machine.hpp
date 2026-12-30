@@ -8,6 +8,7 @@
 #include "keyboard.hpp"
 #include "opl.hpp"
 #include "pit.hpp"
+#include "platform.hpp"
 #include "simulator.hpp"
 #include "soundblaster.hpp"
 #include "vga.hpp"
@@ -295,7 +296,8 @@ class Machine {
     std::unique_ptr<Watch> cd_check_; // stays when the others are cleared
     std::vector<std::unique_ptr<Watch>> watches_;
     uc_engine *uc_ = nullptr; // real mode
-    std::uint8_t *memory_ = nullptr;
+    platform::GuestMemory pages_;
+    std::uint8_t *const memory_;
     std::unique_ptr<Dpmi> dpmi_; // once a program asked for it
     Drive &drive_;
     Config config_;

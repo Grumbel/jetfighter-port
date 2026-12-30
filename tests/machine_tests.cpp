@@ -3,6 +3,7 @@
 
 // Runs small hand-assembled COM programs. No game data is involved.
 #include "flight_setup.hpp"
+#include "game_search.hpp"
 #include "gamepad.hpp"
 #include "governor.hpp"
 #include "jetfighter1.hpp"
@@ -646,12 +647,60 @@ void governor() {
 
 } // namespace
 
+// The CPU skips loops that wait for the vertical retrace, but not past its edges.
+void retrace() {
+    jf2::Vga vga;
+    bool same = true;
+    unsigned most = 0;
+    for (unsigned from = 0; from < jf2::Vga::frame_us; ++from) {
+        const unsigned stays = jf2::Vga::status_stays_us(from, 8);
+        most = std::max(most, stays);
+        for (unsigned t = 0; t <= stays; ++t)
+            same = same && (vga.in(0x3da, from + t) & 8) == (vga.in(0x3da, from) & 8);
+    }
+    expect(same && most > jf2::Vga::frame_us / 2, "how long the retrace bit stays");
+    expect(!jf2::Vga::status_stays_us(100, 9), "the horizontal blank does not stay");
+
+    // Waits for the end and then the begin of 20 retraces.
+    Sandbox box;
+    std::uint64_t end = 0;
+    box.file("test.exe", {0xb9, 20,   0,    0xba, 0xda, 0x03, 0xec, 0xa8, 0x08, 0x75, 0xfb, 0xec,
+                          0xa8, 0x08, 0x74, 0xfb, 0xe2, 0xf4, 0xb8, 0x07, 0x4c, 0xcd, 0x21});
+    jf2::Drive drive(box.game, box.state);
+    jf2::Machine machine(drive, {});
+    machine.start("TEST.EXE", "");
+    while (!machine.exited() && end < 1000000)
+        machine.run_until(end += 100);
+    const auto wanted = 19 * jf2::Vga::frame_us + 412 * jf2::Vga::frame_us / 449;
+    expect(machine.exited() && machine.exit_code() == 7 && machine.now_us() >= wanted &&
+               machine.now_us() < wanted + 300,
+           "waiting for 20 retraces took " + std::to_string(machine.now_us()) + " us");
+}
+
+void game_search() {
+    Sandbox box;
+    const auto put = [&](const char *name) {
+        fs::create_directories((box.game / name).parent_path());
+        std::ofstream(box.game / name) << "x";
+    };
+    for (const char *name : {"games/burn/CD1/JFFBX.DAT", "games/burn/CD2/OTHER.DAT", "games/one/jf.exe",
+                             "games/two/JF2.EXE", "games/two/JF.EXE", "three/JF3X.EXE", ".old/JF.EXE"})
+        put(name);
+    const auto found = jf2::find_games(box.game);
+    expect(found.size() == 4 && found[0].title == "JetFighter" && found[1].title == "JetFighter II" &&
+               found[1].directory == box.game / "games/two" && found[2].title == "JetFighter III" &&
+               found[3].directory == box.game / "games/burn",
+           "games in the folders below");
+    expect(jf2::find_games(box.game, 0).empty(), "nothing that deep");
+}
+
 int main() {
     for (auto test : {exit_code,       divide_fault,  timer_hook,   user_timer_hook, test_registers,
                       parse_file_name, keyboard,      joystick,     first_joystick,  third_joystick,
                       gamepad,         exec_child,    flight_setup, state_overlay,   video,
                       planar_write,    planar_layers, handle_count, prefetch_stub,   pit_rate,
-                      protected_mode,  drive_tree,    several_cds,  sound_blaster,   governor})
+                      protected_mode,  drive_tree,    several_cds,  sound_blaster,   governor,
+                      retrace,         game_search})
         try {
             test();
         } catch (const std::exception &error) {

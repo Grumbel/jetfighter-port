@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "jetfighter123.zip",
+  "items": ["JetFighter.sh", "jetfighter123"],
+  "items_opt": null,
+  "attr": {
+    "title": "JetFighter 1, 2, 3 and Full Burn",
+    "desc": "Runs JetFighter, JetFighter II, JetFighter III and JetFighter: Full Burn, the original DOS programs. The games are not included.",
+    "inst": "Copy the folder of each unpacked game into ports/jetfighter123/games/, then start the port. Version @version@.",
+    "genres": ["simulation", "action"],
+    "porter": ["Ingo Ruhnke"],
+    "image": {},
+    "rtr": false,
+    "runtime": null,
+    "reqs": [],
+    "arch": ["aarch64"]
+  }
+}

@@ -1,9 +1,10 @@
 /* SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com> */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* cpu_test MODE [ROUNDS] [SEED]: runs random instructions and prints the state
-   after each. cpu.sh compiles this for Unicorn and for the interpreter and
-   compares the two. The modes are flat (32-bit), real, and segments, which is
+/* cpu_test MODE [ROUNDS] [SEED] [LENGTH]: runs random instructions, or sequences of
+   LENGTH, and prints the state after each. cpu.sh compiles this for Unicorn and for the
+   interpreter and compares the two, and jit.sh does it for the interpreter and the
+   translator. The modes are flat (32-bit), real, and segments, which is
    16-bit protected mode. */
 
 #include <stdbool.h>
@@ -16,7 +17,11 @@
 #include <unicorn/unicorn.h>
 #else
 #include "cpu.h"
-#define uc_ctl_remove_cache(uc, begin, end) ((void)0)
+/* Writes the same again, but so that the CPU knows. */
+#define uc_ctl_remove_cache(uc, begin, end) uc_mem_write(uc, begin, memory + (begin), (end) - (begin))
+#endif
+#ifdef JF2_JIT
+#include <sys/mman.h>
 #endif
 
 enum {
@@ -163,7 +168,7 @@ static uint32_t next(void)
 }
 
 static uint8_t *memory;
-static uint8_t code[512];
+static uint8_t code[1024];
 static int length;
 
 static int digit(char c)
@@ -278,6 +283,50 @@ static bool adapt(const char *form, char *to)
     return true;
 }
 
+/* Adds more instructions. Returns the flags that are undefined after them. */
+static unsigned add_sequence(int count)
+{
+    const size_t form_count = sizeof forms / sizeof *forms, all = form_count + sizeof forms_16 / sizeof *forms_16;
+    unsigned undefined = 0;
+    while (count > 0) {
+        const size_t f = next() % (code_16 ? all : form_count);
+        const Form *form = f < form_count ? &forms[f] : &forms_16[f - form_count];
+        char bytes[64];
+        strcpy(bytes, form->bytes);
+        if (code_16 && f < form_count && !adapt(form->bytes, bytes))
+            continue;
+        const size_t size = strlen(bytes);
+        /* Those that go elsewhere or put the stack over the code. */
+        static const char *const others[] = { "C3", "CB", "C20600", "CB", "CF", "CA0800", "0E17", "CD21" };
+        bool leaves = strchr(bytes, 's') || strstr(bytes, "FF260001") || strstr(bytes, "FF160001");
+        for (size_t i = 0; i < sizeof others / sizeof *others; ++i)
+            leaves = leaves || (size >= strlen(others[i]) && !strcmp(bytes + size - strlen(others[i]), others[i]));
+        if (leaves || (f < form_count && bytes[0] == 'D' && bytes[1] > '7'))
+            continue;
+        /* The translator loses AF at jumps, so nothing may use it then. */
+        static const char *const users[] = { "27", "2F", "37", "3F", "9C", "669C", "9F", "68D7029D9C", "660EB80000506689E066669C" };
+        bool uses = false;
+        for (size_t i = 0; i < sizeof users / sizeof *users; ++i)
+            uses = uses || !strcmp(bytes, users[i]);
+        if (uses && undefined & A)
+            continue;
+        assemble(bytes);
+        undefined |= form->undefined;
+        /* These end what is translated together. */
+        if (strstr(bytes, "9D") || strstr(bytes, "0F0") || strstr(bytes, "0FFF") || !strcmp(bytes, "CE") || strstr(bytes, "E8") ||
+            strstr(bytes, "C41E") || strstr(bytes, "C436") || strstr(bytes, "C536") || strstr(bytes, "0FB4360") ||
+            strstr(bytes, "0FB2260") || strstr(bytes, "8ED") || strstr(bytes, "8EC"))
+            undefined |= A;
+        /* Jumps skip 4 bytes: inc eax, cmc, inc ebx, nop. */
+        if (strchr("7E0", bytes[0]) && (strstr(bytes, "04") == bytes + 2 || !strncmp(bytes, "0F8", 3))) {
+            assemble("40F54390");
+            undefined |= A;
+        }
+        --count;
+    }
+    return undefined;
+}
+
 static int vector;
 
 static void on_interrupt(uc_engine *uc, uint32_t number, void *user)
@@ -329,18 +378,32 @@ int main(int argc, char **argv)
     code_16 = strcmp(argv[1], "flat");
     const int rounds = argc > 2 ? atoi(argv[2]) : 100;
     seed = argc > 3 ? (uint32_t)atoi(argv[3]) : 1;
+    const int sequence = argc > 4 ? atoi(argv[4]) : 1;
     code_segment = real ? CODE_16 / 16 : 8;
     data_segment = real ? DATA_16 / 16 : 16;
     const uint16_t stack_segment = real ? STACK_16 / 16 : 24;
     const uint32_t start = (code_16 ? CODE_16 : CODE) + 128;
+#ifdef JF2_JIT
+    /* As in src/platform.cpp. */
+    memory = mmap(NULL, ((size_t)1 << 32) + 65536, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (memory == MAP_FAILED || mprotect(memory, SIZE, PROT_READ | PROT_WRITE))
+        return 1;
+#else
     if (posix_memalign((void **)&memory, 4096, SIZE))
         return 1;
+#endif
     memset(memory, 0, SIZE);
     uc_engine *uc;
     uc_hook hook;
     if (uc_open(UC_ARCH_X86, real ? UC_MODE_16 : UC_MODE_32, &uc) ||
         uc_mem_map_ptr(uc, 0, SIZE, UC_PROT_ALL, memory))
         return 1;
+#ifdef JF2_JIT
+    uint64_t cycles = 0;
+    uc_set_clock(uc, &cycles, NULL, NULL, NULL);
+    if (!uc_translate(uc) && !getenv("JETFIGHTER_NO_JIT"))
+        return 1;
+#endif
     uc_hook_add(uc, &hook, UC_HOOK_INTR, (void *)on_interrupt, NULL, 1, 0);
     uc_hook_add(uc, &hook, UC_HOOK_INSN_INVALID, (void *)on_invalid, NULL, 1, 0);
 
@@ -373,7 +436,15 @@ int main(int argc, char **argv)
             if (fpu)
                 memcpy(memory + DATA + 16, &number, 8);
             length = 0;
-            assemble(bytes);
+            unsigned undefined = form->undefined;
+            if (sequence > 1) {
+                undefined = add_sequence(sequence);
+                strcpy(bytes, "sequence");
+                if (!code_16) /* These write further away. */
+                    memset(memory, 0, SIZE);
+            } else {
+                assemble(bytes);
+            }
             /* The instruction before may have written anywhere. */
             memset(memory, 0, 0x10000);
             set_descriptor(8, code_16 ? CODE_16 : 0, true, code_16);
@@ -382,7 +453,7 @@ int main(int argc, char **argv)
             /* Wherever a jump goes, it ends at once. */
             memset(memory + start - 128, 0xcc, code_16 ? 0x10000 : 1024);
             memcpy(memory + start, code, (size_t)length);
-            uc_ctl_remove_cache(uc, 0, SIZE);
+            uc_ctl_remove_cache(uc, start - 128, start + (code_16 ? 0xff80 : 896));
             if (!real) {
                 /* CS of 32 bits first, for the size of the stack. */
                 uc_x86_mmr gdt = { .base = GDT, .limit = 0xff };
@@ -413,6 +484,9 @@ int main(int argc, char **argv)
             uc_reg_write(uc, UC_X86_REG_FPSW, &status);
             uc_reg_write(uc, UC_X86_REG_FPTAG, &tags);
             vector = -1;
+#ifdef JF2_JIT
+            cycles = 0;
+#endif
             uc_err error = uc_emu_start(uc, code_16 && !real ? 128 : start, 0xffffffff, 0, 0);
 
             printf("%s %d:", bytes, round);
@@ -443,9 +517,12 @@ int main(int argc, char **argv)
             uc_reg_read(uc, UC_X86_REG_EIP, &eip);
             uc_reg_read(uc, UC_X86_REG_EFLAGS, &flags);
             unsigned mask = C | P | A | Z | S | O | D | 0x7300;
-            uint64_t memory_sum = form->undefined & NO_MEMORY ? 0 : code_16 ? sum(DATA_16, 0x20000, 1)
+            uint64_t memory_sum = undefined & NO_MEMORY ? 0 : code_16 ? sum(DATA_16, 0x20000, 1)
                                           : sum(DATA - 256, 1024, sum(STACK - 512, 1024, 1));
-            printf(" ip %x flags %x memory %llx\n", eip, flags & mask & ~form->undefined,
+#ifdef JF2_JIT
+            printf(" cycles %llu", (unsigned long long)cycles);
+#endif
+            printf(" ip %x flags %x memory %llx\n", eip, flags & mask & ~undefined,
                    (unsigned long long)memory_sum);
         }
     }

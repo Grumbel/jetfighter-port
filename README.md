@@ -5,11 +5,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # JetFighter
 
-Linux port of Velocity's *JetFighter: The Adventure* (1992) and *JetFighter
+Port for Linux, Windows, the R36S handheld and web browsers of Velocity's *JetFighter: The Adventure* (1992) and *JetFighter
 II: Advanced Tactical Fighter*, and of Mission Studios' *JetFighter III*
 (1996) and *JetFighter: Full Burn* (1998). `jetfighter123` runs the original
-program files on an emulated CPU (`src/cpu.c`, an interpreter that comes from
-Papyrus Legends). DOS, the BIOS and the PC hardware are host code and SDL3.
+program files on an emulated CPU (`src/cpu.c`, an interpreter, and `src/jit.c`, a
+translator for 64-bit ARM; both come from Papyrus Legends). DOS, the BIOS and the PC hardware are host code and SDL3.
 The programs of the last two run in 32-bit protected mode, so the port is a DPMI
 host as well.
 
@@ -33,7 +33,9 @@ and [docs/jetfighter3.md](docs/jetfighter3.md).
 
 The port takes an unpacked game directory. `JF2.EXE` starts JetFighter II,
 `JF.EXE` without a `JF2.EXE` starts JetFighter I, and `JF3.EXE` starts
-JetFighter III. Unpack v1.05wp once, then start:
+JetFighter III. Without a directory it looks for games in the current one, then next
+to the program, and asks which one to play if there are several. Unpack v1.05wp once,
+then start:
 
 ```sh
 nix run .#jf2-dosbox -- --install-only
@@ -189,12 +191,43 @@ ctest --test-dir build
 ```
 
 `src/flight_setup.cpp` starts flights without the menu,
-`src/machine.cpp` is the CPU, ports and interrupts, `src/bios.cpp` and
+`src/machine.cpp` is the CPU's memory, ports and interrupts, `src/bios.cpp` and
 `src/dos.cpp` the services, `src/dpmi.cpp` the protected mode of
 JetFighter III, `src/prefetch.cpp` the 1991 decryptor, `src/vga.cpp` the
 display, `src/soundblaster.cpp` the sampled sound of JetFighter III,
 `src/gamepad.cpp` the gamepad layout, `src/sdl_host.cpp` the window, sound
 and input, `src/vr_headset.cpp` the headset.
+
+## Windows, R36S and web browsers
+
+These builds are made on x86-64 Linux:
+
+| Package | Result |
+| --- | --- |
+| `.#jetfighter123-win64-zip` | ZIP file for 64-bit Windows 10 and later, with `--vr` |
+| `.#jetfighter123-r36s-portmaster-zip` | [PortMaster](mk/r36s/README.md) ZIP file for the R36S and other ArkOS handhelds |
+| `.#jetfighter123-wasm` | A web page with the program as WebAssembly, for any web server |
+
+```sh
+nix build .#jetfighter123-win64-zip                    # result/ has the file
+nix run .#jetfighter123-win64 -- local/jf2-105         # under Wine, keeps nothing
+nix run .#jetfighter123-wasm                           # serves the page and opens it
+```
+
+On Windows and the R36S, copy the folders of the games next to the program. The
+Windows version keeps what the games write in `%LOCALAPPDATA%\jetfighter123`. The web
+page takes a folder or a ZIP file and keeps it, and what the game writes, in the
+browser. A game is in memory while it runs, 500 MB for JetFighter III and 2 GB for all
+CDs of Full Burn, of which the first is enough for a start.
+
+The R36S and web versions use the native view with OpenGL ES 3.0, unless
+`--original` or the page's other button asks for the original picture.
+
+`src/jit.c` runs the games with exactly the cycles, sound and pictures of the
+interpreter. `nix develop .#arm -c tests/jit.sh` compares the two with random
+instructions in QEMU. `JETFIGHTER_NO_JIT=1` in the environment turns the translator off.
+`src/platform.cpp` has what differs between the systems, `src/chooser.cpp` the list of
+games, and `nix/` and `mk/` make the packages.
 
 ## Native 3D view
 
@@ -205,8 +238,8 @@ window shows more to the sides, a high one more sky. The instruments keep their
 4:3 shape in the middle. So do menus and the map, which stay pictures.
 Unlike in the original, water fades into the haze like the land does. In
 v1.05wp a night flight is dark, with lit windows, and aircraft and buildings
-cast shadows. `--gles` uses OpenGL ES 2.0 for JetFighter I and II.
-JetFighter III needs OpenGL 3.3. `--stereo` draws both eyes side by side. The
+cast shadows. `--gles` uses OpenGL ES 3.0, or 2.0 for JetFighter I and II where there
+is nothing newer. `--stereo` draws both eyes side by side. The
 rebuilt worlds are those of v1.05wp in VGA and of JetFighter I. Other builds
 of those two show their own picture in that window.
 
@@ -234,7 +267,7 @@ Left and Right change the model, `T` the map tile, Up and Down the level of
 detail. Drag with the left mouse button to turn, with the right one to move,
 and use the wheel to zoom. `W` is wireframe, `D` a depth buffer instead of the
 original drawing order, `S` side-by-side stereo, `N` night, `G` the landing
-gear. `--gles` uses OpenGL ES 2.0 instead of OpenGL 3.3. `--obj FILE` and
+gear. `--gles` uses OpenGL ES instead of OpenGL 3.3. `--obj FILE` and
 `--screenshot FILE` write files; see `--help`.
 
 With the CD of JetFighter III in place of the game it shows that game's textured

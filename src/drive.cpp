@@ -2,14 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "drive.hpp"
+#include "platform.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <ctime>
-#include <fcntl.h>
 #include <fstream>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace fs = std::filesystem;
 namespace jf2 {
@@ -38,14 +36,14 @@ fs::path find_in(const fs::path &directory, const std::string &name) {
 }
 
 DirEntry describe(const fs::path &path) {
-    struct stat info{};
-    if (::stat(path.c_str(), &info))
-        fail();
-    std::tm when{};
-    ::localtime_r(&info.st_mtime, &when);
+    std::error_code error;
+    const auto size = fs::is_directory(path, error) ? 0 : fs::file_size(path, error);
+    if (error)
+        throw DosError(5, "host file operation failed");
+    const std::tm when = platform::local_time(platform::modified(path));
     DirEntry entry;
     entry.name = upper(path.filename().string());
-    entry.size = std::uint32_t(info.st_size);
+    entry.size = std::uint32_t(size);
     entry.time = (when.tm_hour << 11) | (when.tm_min << 5) | (when.tm_sec / 2);
     entry.date = (std::max(0, when.tm_year - 80) << 9) | ((when.tm_mon + 1) << 5) | when.tm_mday;
     return entry;
@@ -370,7 +368,7 @@ int Drive::open(std::string_view dos_path, unsigned access) {
             path = target;
         }
     }
-    const int fd = ::open(path.c_str(), (access ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+    const int fd = platform::open_file(path, access ? platform::Open::change : platform::Open::read);
     if (fd < 0)
         fail();
     return fd;
@@ -380,7 +378,7 @@ int Drive::create(std::string_view dos_path, bool exclusive) {
     const auto name = resolve(dos_path);
     if (exclusive && !find(name).empty())
         throw DosError(80, "file exists");
-    const int fd = ::open(writable(name).c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    const int fd = platform::open_file(writable(name), platform::Open::create);
     if (fd < 0)
         fail();
     return fd;

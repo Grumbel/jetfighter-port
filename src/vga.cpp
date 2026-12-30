@@ -3,7 +3,6 @@
 
 #include "vga.hpp"
 #include <algorithm>
-#include <new>
 #include <stdexcept>
 
 namespace jf2 {
@@ -41,10 +40,9 @@ std::array<std::array<std::uint8_t, 3>, 256> default_palette() {
 
 } // namespace
 
-Vga::Vga() : vram_(static_cast<std::uint8_t *>(std::aligned_alloc(4096, svga_memory_size))) {
-    if (!vram_)
-        throw std::bad_alloc();
-    std::fill_n(vram_.get(), svga_memory_size, 0);
+Vga::Vga(std::uint8_t *svga_memory)
+    : own_vram_(svga_memory ? 0 : svga_memory_size),
+      vram_(svga_memory ? svga_memory : own_vram_.data()) {
     set_mode(3);
 }
 
@@ -66,7 +64,7 @@ bool Vga::set_svga_mode(std::uint16_t number, bool clear) {
             mode_ = svga_number;
             svga_ = {number, m.width, m.height, m.width, 0, 0, 6};
             if (clear)
-                std::fill_n(vram_.get(), svga_memory_size, 0);
+                std::fill_n(vram_, svga_memory_size, 0);
             return true;
         }
     return false;
@@ -203,6 +201,16 @@ std::uint8_t Vga::in(std::uint16_t port, std::uint64_t now_us) {
     default:
         return 255;
     }
+}
+
+unsigned Vga::status_stays_us(std::uint64_t now_us, std::uint8_t bits) {
+    if (bits & ~8)
+        return 0; // Each line changes the others.
+    const unsigned phase = now_us % frame_us;
+    for (const unsigned line : {412u, 420u}) // The first microsecond of it.
+        if (const unsigned begin = (line * frame_us + 448) / 449; phase < begin)
+            return begin - phase - 1;
+    return frame_us - phase - 1; // The next frame may be the end of what is known.
 }
 
 void Vga::out(std::uint16_t port, std::uint8_t value) {

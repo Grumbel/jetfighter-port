@@ -277,7 +277,11 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     impl_->joystick_name = options.joystick;
     impl_->fullscreen = options.fullscreen;
     if (options.native) {
+#ifdef JF2_GLES // Such processors are slow, but have several cores.
+        impl_->threaded = true;
+#else
         impl_->threaded = options.threaded || options.vr;
+#endif
         GlPresenterOptions gl;
         gl.gles = options.gles;
         gl.stereo = options.stereo;

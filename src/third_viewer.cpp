@@ -309,7 +309,7 @@ int view(const ViewerOptions &o) {
     Window window(o);
     const GlLoader loader = [](const char *name) -> GlProc { return SDL_GL_GetProcAddress(name); };
     GlView base(loader, false);
-    TexturedView gl(loader);
+    TexturedView gl(loader, false);
     gl.textures([&](std::uint32_t number) { return assets.image(number, assets.palette); });
     TexturedView::Options look;
     look.wireframe = o.wireframe;

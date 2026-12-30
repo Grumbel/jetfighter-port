@@ -107,7 +107,7 @@ struct Overlay {
 // to several targets.
 class TexturedView {
   public:
-    explicit TexturedView(GlLoader loader);
+    TexturedView(GlLoader loader, bool gles); // OpenGL 3.3 or OpenGL ES 3.0
     ~TexturedView();
     TexturedView(const TexturedView &) = delete;
     TexturedView &operator=(const TexturedView &) = delete;

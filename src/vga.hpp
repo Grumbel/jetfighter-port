@@ -4,8 +4,6 @@
 #pragma once
 #include <array>
 #include <cstdint>
-#include <cstdlib>
-#include <memory>
 #include <span>
 #include <vector>
 
@@ -16,7 +14,8 @@ namespace jf2 {
 // pixels(). Time is supplied by the caller so retrace polling is exact.
 class Vga {
   public:
-    Vga();
+    // The memory for the VESA modes may be given, zeroed and with svga_memory_size bytes.
+    explicit Vga(std::uint8_t *svga_memory = nullptr);
     void set_mode(std::uint8_t mode, bool clear = true);
 
     // VESA modes with 256 colors. Their memory is linear; a 64K bank of it
@@ -36,7 +35,7 @@ class Vga {
         unsigned dac_bits = 6;
     };
     SvgaState &svga_state() { return svga_; }
-    std::span<std::uint8_t> svga_memory() { return {vram_.get(), svga_memory_size}; }
+    std::span<std::uint8_t> svga_memory() { return {vram_, svga_memory_size}; }
 
     static bool supported(std::uint8_t mode);
     std::uint8_t mode() const { return mode_; }
@@ -49,6 +48,8 @@ class Vga {
     unsigned cell_height() const;
     unsigned page_size() const;
 
+    // For how long the status (port 3DAh) keeps these bits, at least.
+    static unsigned status_stays_us(std::uint64_t now_us, std::uint8_t bits);
     bool handles_port(std::uint16_t port) const;
     std::uint8_t in(std::uint16_t port, std::uint64_t now_us);
     void out(std::uint16_t port, std::uint8_t value);
@@ -98,11 +99,8 @@ class Vga {
     bool chain4() const { return seq_[4] & 8; }
     std::uint8_t mode_ = 3;
     SvgaState svga_;
-    // On a page boundary, so that the linear frame buffer can map it.
-    struct Free {
-        void operator()(std::uint8_t *memory) const { std::free(memory); }
-    };
-    std::unique_ptr<std::uint8_t[], Free> vram_;
+    std::vector<std::uint8_t> own_vram_;
+    std::uint8_t *vram_;
     std::array<std::array<std::uint8_t, 65536>, 4> planes_{};
     // A layer for each byte in mode 13h. In planar modes the bits of a pixel are in
     // four bytes of one address, so there it is a plane of bits for each layer

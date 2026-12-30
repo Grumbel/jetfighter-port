@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <iostream>
 #include <stdexcept>
-#include <sys/mman.h>
 
 namespace jf2 {
 namespace {
@@ -25,26 +24,21 @@ std::string hex(unsigned value, int digits = 4) {
 } // namespace
 
 Machine::Machine(Drive &drive, Config config)
-    : drive_(drive), config_(config), opl_(config.sound_blaster) {
+    : pages_(Dpmi::memory_end, Dpmi::frame_buffer, Vga::svga_memory_size), memory_(pages_.main()),
+      drive_(drive), config_(config), vga_(pages_.frame()), opl_(config.sound_blaster) {
     if (!config_.cycles_per_ms)
         throw std::runtime_error("cycles must not be zero");
-    // Fresh pages are zero, and those never used cost nothing.
-    void *const pages = ::mmap(nullptr, Dpmi::memory_end, PROT_READ | PROT_WRITE,
-                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (pages == MAP_FAILED)
-        throw std::bad_alloc();
-    memory_ = static_cast<std::uint8_t *>(pages);
     if (config_.sound_blaster)
         blaster_.emplace(memory_);
     try {
         check(uc_open(UC_ARCH_X86, UC_MODE_16, &uc_));
         map_memory(uc_, memory_size);
+        uc_translate(uc_); // or not, where only the interpreter works
         add_hooks(uc_, false);
         install_rom();
     } catch (...) {
         if (uc_)
             uc_close(uc_);
-        ::munmap(memory_, Dpmi::memory_end);
         throw;
     }
 }
@@ -55,7 +49,6 @@ Machine::~Machine() {
     if (dpmi_)
         uc_close(dpmi_->uc);
     uc_close(uc_);
-    ::munmap(memory_, Dpmi::memory_end);
 }
 
 void Machine::map_memory(uc_engine *uc, std::uint32_t size) {
@@ -95,6 +88,15 @@ void Machine::add_hooks(uc_engine *uc, bool of_protected) {
         [](void *self) -> std::uint64_t {
             const auto &m = *static_cast<Machine *>(self);
             return m.clock_ * m.config_.cycles_per_ms * 1000 / Pit::frequency + m.cycles_;
+        },
+        this);
+    uc_set_steady(
+        uc,
+        [](void *self, std::uint32_t port, std::uint32_t bits) -> std::uint64_t {
+            const auto &m = *static_cast<Machine *>(self);
+            return port == 0x3da ? std::uint64_t(Vga::status_stays_us(m.now_us(), std::uint8_t(bits))) *
+                                       m.config_.cycles_per_ms / 1000
+                                 : 0;
         },
         this);
     check(uc_hook_add(uc, &hook, UC_HOOK_INSN_INVALID,

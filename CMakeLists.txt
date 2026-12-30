@@ -12,6 +12,27 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(JF2_WITH_SDL "Build the SDL3 window, sound and input" ON)
+if(EMSCRIPTEN)
+  set(_web ON)
+else()
+  set(_web OFF)
+endif()
+option(JF2_GLES "Draw with OpenGL ES unless told otherwise" ${_web})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+  set(_jit ON)
+else()
+  set(_jit OFF)
+endif()
+option(JF2_JIT "Translate the games to the code of 64-bit ARM" ${_jit})
+if(EMSCRIPTEN)
+  # Errors that the guest gets are C++ exceptions.
+  add_compile_options(-fwasm-exceptions)
+  add_link_options(-fwasm-exceptions)
+endif()
+if(WIN32)
+  add_compile_definitions(_WIN32_WINNT=0x0A00 __USE_MINGW_ANSI_STDIO=1 _FILE_OFFSET_BITS=64)
+  add_link_options(-static-libgcc -static-libstdc++)
+endif()
 include(CTest)
 include(GNUInstallDirs)
 
@@ -19,16 +40,20 @@ add_library(nuked_opl3 STATIC third_party/nuked-opl3/opl3.c)
 target_include_directories(nuked_opl3 SYSTEM PUBLIC third_party/nuked-opl3)
 
 # Compilers may not fuse the FPU's operations, so that it calculates the same everywhere.
-add_library(jf2_cpu STATIC src/cpu.c)
+add_library(jf2_cpu STATIC src/cpu.c src/jit.c)
+if(JF2_JIT)
+  target_compile_definitions(jf2_cpu PUBLIC JF2_JIT)
+endif()
 set_target_properties(jf2_cpu PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 target_compile_options(jf2_cpu PRIVATE -Wall -Wextra -ffp-contract=off)
 target_link_libraries(jf2_cpu PRIVATE m)
 target_include_directories(jf2_cpu PUBLIC src)
 
 add_library(jf2_machine STATIC
-  src/bios.cpp src/dos.cpp src/dpmi.cpp src/drive.cpp src/flight_setup.cpp src/gamepad.cpp
+  src/bios.cpp src/dos.cpp src/dpmi.cpp src/drive.cpp src/flight_setup.cpp src/game_search.cpp
+  src/gamepad.cpp
   src/jetfighter1.cpp src/jetfighter3.cpp src/keyboard.cpp src/machine.cpp
-  src/opl.cpp src/pit.cpp src/png.cpp src/prefetch.cpp src/simulator.cpp src/soundblaster.cpp
+  src/opl.cpp src/pit.cpp src/platform.cpp src/png.cpp src/prefetch.cpp src/simulator.cpp src/soundblaster.cpp
   src/vga.cpp)
 target_include_directories(jf2_machine PUBLIC src)
 target_include_directories(jf2_machine SYSTEM PRIVATE third_party/font8x8)
@@ -46,20 +71,28 @@ add_executable(jetfighter123 src/main.cpp)
 target_compile_options(jetfighter123 PRIVATE -Wall -Wextra)
 target_link_libraries(jetfighter123 PRIVATE jf2_models)
 if(JF2_WITH_SDL)
-  find_package(SDL3 REQUIRED CONFIG)
+  # Cross builds without packages pass the directory and the library (nix/).
+  if(NOT SDL3_LIBRARIES)
+    find_package(SDL3 REQUIRED CONFIG)
+    set(SDL3_LIBRARIES SDL3::SDL3)
+  endif()
   find_package(Threads REQUIRED)
-  target_sources(jetfighter123 PRIVATE src/sdl_host.cpp src/gl_presenter.cpp src/gl_view.cpp
+  target_sources(jetfighter123 PRIVATE src/chooser.cpp src/sdl_host.cpp src/gl_presenter.cpp src/gl_view.cpp
     src/textured_view.cpp
     src/vr_headset.cpp)
   target_compile_definitions(jetfighter123 PRIVATE JF2_SDL)
-  target_link_libraries(jetfighter123 PRIVATE SDL3::SDL3 Threads::Threads)
+  if(JF2_GLES)
+    target_compile_definitions(jetfighter123 PRIVATE JF2_GLES)
+  endif()
+  target_include_directories(jetfighter123 PRIVATE ${SDL3_INCLUDE_DIRS})
+  target_link_libraries(jetfighter123 PRIVATE ${SDL3_LIBRARIES} Threads::Threads)
   # OpenXR's structures begin with their type and are zero after that.
   set_source_files_properties(src/vr_headset.cpp PROPERTIES
     COMPILE_OPTIONS -Wno-missing-field-initializers)
   # Headsets (--vr), where the OpenXR loader is installed. Without it there is
   # only the simulated one.
   set(JF2_WITH_OPENXR_DEFAULT OFF)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(CMAKE_SYSTEM_NAME MATCHES "Linux|Windows")
     find_package(OpenXR CONFIG QUIET)
     if(OpenXR_FOUND)
       set(JF2_WITH_OPENXR_DEFAULT ON)
@@ -73,13 +106,41 @@ if(JF2_WITH_SDL)
   endif()
   message(STATUS "OpenXR (--vr): ${JF2_WITH_OPENXR}")
 endif()
-install(TARGETS jetfighter123 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(WIN32)
+  enable_language(RC)
+  target_sources(jetfighter123 PRIVATE mk/windows/jetfighter123.rc)
+  # Messages have to be readable in a terminal.
+  target_link_options(jetfighter123 PRIVATE -mconsole)
+endif()
+if(EMSCRIPTEN)
+  set_target_properties(jetfighter123 PROPERTIES SUFFIX ".html"
+    LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/mk/wasm/shell.html)
+  target_link_options(jetfighter123 PRIVATE
+    --shell-file ${CMAKE_CURRENT_SOURCE_DIR}/mk/wasm/shell.html
+    -sINITIAL_MEMORY=268435456
+    -sALLOW_MEMORY_GROWTH=1
+    # A resizable buffer, which TextDecoder rejects, is the default.
+    -sGROWABLE_ARRAYBUFFERS=0
+    -sFORCE_FILESYSTEM=1
+    -lidbfs.js
+    -sMIN_WEBGL_VERSION=2
+    -sMAX_WEBGL_VERSION=2
+    -sSTACK_SIZE=1048576
+    -sINVOKE_RUN=0
+    "-sEXPORTED_RUNTIME_METHODS=FS,ENV,callMain,addRunDependency,removeRunDependency"
+    -sENVIRONMENT=web)
+  set(_page ${CMAKE_CURRENT_BINARY_DIR}/jetfighter123)
+  install(FILES ${_page}.js ${_page}.wasm DESTINATION .)
+  install(FILES ${_page}.html DESTINATION . RENAME index.html)
+else()
+  install(TARGETS jetfighter123 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 
-if(JF2_WITH_SDL)
+if(JF2_WITH_SDL AND NOT JF2_GLES)
   add_executable(jetfighter-viewer src/viewer.cpp src/third_viewer.cpp src/gl_view.cpp
     src/textured_view.cpp)
   target_compile_options(jetfighter-viewer PRIVATE -Wall -Wextra)
-  target_link_libraries(jetfighter-viewer PRIVATE jf2_models SDL3::SDL3)
+  target_link_libraries(jetfighter-viewer PRIVATE jf2_models ${SDL3_LIBRARIES})
   install(TARGETS jetfighter-viewer RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 

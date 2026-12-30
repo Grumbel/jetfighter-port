@@ -6,9 +6,10 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 // The few functions used are the ones OpenGL 3.3 core and OpenGL ES 2.0
-// share, plus a few that only the core profile has.
+// share, plus a few that the core profile and OpenGL ES 3.0 have.
 // Declaring them here keeps the build free of a loader library.
 
 namespace jf2 {
@@ -31,6 +32,7 @@ inline constexpr unsigned GL_BLEND = 0xbe2, GL_SRC_ALPHA = 0x302, GL_ONE_MINUS_S
 inline constexpr unsigned GL_CULL_FACE = 0xb44, GL_CW = 0x900, GL_REPEAT = 0x2901;
 inline constexpr unsigned GL_LINEAR = 0x2601, GL_LINEAR_MIPMAP_LINEAR = 0x2703;
 inline constexpr unsigned GL_TEXTURE_MAX_ANISOTROPY = 0x84fe, GL_FRONT_AND_BACK = 0x408;
+inline constexpr unsigned GL_VERSION = 0x1f02;
 inline constexpr unsigned GL_LINE = 0x1b01, GL_FILL = 0x1b02;
 inline constexpr unsigned GL_FRAMEBUFFER = 0x8d40, GL_COLOR_ATTACHMENT0 = 0x8ce0;
 
@@ -69,6 +71,7 @@ struct GlFunctions {
     F(void, BlendFunc, unsigned, unsigned)                                                         \
     F(void, FrontFace, unsigned)                                                                   \
     F(void, GenerateMipmap, unsigned)                                                              \
+    F(const unsigned char *, GetString, unsigned)                                                  \
     F(unsigned, GetError)                                                                          \
     F(void, Uniform2fv, int, int, const float *)                                                   \
     F(void, Uniform3fv, int, int, const float *)                                                   \
@@ -91,7 +94,6 @@ struct GlFunctions {
     F(void, GenVertexArrays, int, unsigned *)                                                      \
     F(void, DeleteVertexArrays, int, const unsigned *)                                             \
     F(void, BindVertexArray, unsigned)                                                             \
-    F(void, PolygonMode, unsigned, unsigned)                                                       \
     F(void, GenFramebuffers, int, unsigned *)                                                      \
     F(void, DeleteFramebuffers, int, const unsigned *)                                             \
     F(void, BindFramebuffer, unsigned, unsigned)                                                   \
@@ -101,15 +103,23 @@ struct GlFunctions {
     JF2_GL_CORE_FUNCTIONS(JF2_GL_DECLARE)
 #undef JF2_GL_DECLARE
 
-    GlFunctions(GlLoader loader, bool gles) {
+    void (*PolygonMode)(unsigned, unsigned) = nullptr; // not in OpenGL ES
+    const bool gles;
+
+    // With OpenGL ES 2.0, those that need more are null.
+    GlFunctions(GlLoader loader, bool with_es) : gles(with_es) {
 #define JF2_GL_LOAD(result, name, ...)                                                             \
     name = reinterpret_cast<decltype(name)>(loader("gl" #name));                                   \
     if (!name)                                                                                     \
         throw std::runtime_error("OpenGL function gl" #name " is missing");
         JF2_GL_FUNCTIONS(JF2_GL_LOAD)
-        if (!gles) {
-            JF2_GL_CORE_FUNCTIONS(JF2_GL_LOAD)
-        }
+        // SDL may return functions that the context does not have.
+        const auto version = reinterpret_cast<const char *>(GetString(GL_VERSION));
+        if (gles && version && std::string_view(version).starts_with("OpenGL ES 2"))
+            return;
+        JF2_GL_CORE_FUNCTIONS(JF2_GL_LOAD)
+        if (!gles)
+            PolygonMode = reinterpret_cast<decltype(PolygonMode)>(loader("glPolygonMode"));
 #undef JF2_GL_LOAD
     }
 

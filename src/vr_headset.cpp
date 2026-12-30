@@ -14,6 +14,13 @@
 #include <vector>
 
 #ifdef JF2_OPENXR
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+// After it.
+#include <unknwn.h>
+#define XR_USE_PLATFORM_WIN32
+#else
 // What the graphics bindings need of the platforms' headers. The handles come
 // from the current context.
 struct _XDisplay;
@@ -27,11 +34,14 @@ using EGLContext = void *;
 using EGLenum = unsigned int;
 #define XR_USE_PLATFORM_XLIB
 #define XR_USE_PLATFORM_EGL
+#endif
 #define XR_USE_GRAPHICS_API_OPENGL
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #endif
 
 namespace jf2 {
@@ -82,6 +92,24 @@ struct Gl {
 };
 
 #ifdef JF2_OPENXR
+#ifdef _WIN32
+// SDL loads opengl32.dll, and so does the driver.
+template <typename F> F library_function(const char *name) {
+    const HMODULE library = GetModuleHandleA("opengl32.dll");
+    return library ? reinterpret_cast<F>(reinterpret_cast<void *>(GetProcAddress(library, name)))
+                   : nullptr;
+}
+
+bool current_wgl(XrGraphicsBindingOpenGLWin32KHR &b) {
+    const auto context = library_function<HGLRC(WINAPI *)()>("wglGetCurrentContext");
+    const auto device = library_function<HDC(WINAPI *)()>("wglGetCurrentDC");
+    if (!context || !device || !context())
+        return false;
+    b.hDC = device();
+    b.hGLRC = context();
+    return true;
+}
+#else
 // A function of the library that made the current context. SDL loads it for
 // itself, so it is not among the program's own symbols.
 template <typename F> F library_function(const char *name) {
@@ -147,6 +175,7 @@ bool current_egl(XrGraphicsBindingEGLMNDX &b) {
     }
     return true;
 }
+#endif
 
 Vec3 vec(const XrVector3f &v) { return {v.x, v.y, v.z}; }
 Quaternion quaternion(const XrQuaternionf &q) { return {q.x, q.y, q.z, q.w}; }
@@ -245,6 +274,13 @@ struct VrHeadset::Impl {
     }
 
     void connect() {
+#ifdef _WIN32
+        XrGraphicsBindingOpenGLWin32KHR wgl{XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR};
+        if (!current_wgl(wgl))
+            throw std::runtime_error("the window has no OpenGL context of Windows");
+        const void *const binding = &wgl;
+        const char *const platform = "WGL";
+#else
         XrGraphicsBindingOpenGLXlibKHR glx{XR_TYPE_GRAPHICS_BINDING_OPENGL_XLIB_KHR};
         XrGraphicsBindingEGLMNDX egl{XR_TYPE_GRAPHICS_BINDING_EGL_MNDX};
         const bool use_glx = current_glx(glx);
@@ -256,6 +292,9 @@ struct VrHeadset::Impl {
         // this program's search path. Elsewhere this does no harm.
         for (const char *library : {"libuuid.so.1", "libGL.so.1", "libEGL.so.1", "libvulkan.so.1"})
             dlopen(library, RTLD_NOW | RTLD_GLOBAL);
+        const void *const binding = use_glx ? static_cast<const void *>(&glx) : &egl;
+        const char *const platform = use_glx ? "GLX" : "EGL";
+#endif
 
         std::uint32_t count = 0;
         if (XR_FAILED(xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr)))
@@ -271,12 +310,14 @@ struct VrHeadset::Impl {
         std::vector<const char *> enabled{XR_KHR_OPENGL_ENABLE_EXTENSION_NAME};
         if (!has(enabled[0]))
             throw std::runtime_error("the OpenXR runtime does not support OpenGL");
+#ifndef _WIN32
         if (!use_glx) {
             enabled.push_back(XR_MNDX_EGL_ENABLE_EXTENSION_NAME);
             if (!has(enabled[1]))
                 throw std::runtime_error("the OpenXR runtime does not support EGL, which the "
                                          "window uses; try SDL_VIDEODRIVER=x11");
         }
+#endif
         XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
         std::snprintf(create.applicationInfo.applicationName, XR_MAX_APPLICATION_NAME_SIZE,
                       "JetFighter");
@@ -319,7 +360,7 @@ struct VrHeadset::Impl {
             blend = modes[0];
 
         XrSessionCreateInfo start{XR_TYPE_SESSION_CREATE_INFO};
-        start.next = use_glx ? static_cast<const void *>(&glx) : &egl;
+        start.next = binding;
         start.systemId = system;
         check(xrCreateSession(instance, &start, &session), "session");
         XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
@@ -361,7 +402,7 @@ struct VrHeadset::Impl {
         }
         description = std::string(runtime.runtimeName) + ", " + properties.systemName + ", " +
                       std::to_string(eyes[0].width) + "x" + std::to_string(eyes[0].height) +
-                      " per eye, " + (use_glx ? "GLX" : "EGL");
+                      " per eye, " + platform;
     }
 
     void poll() {

@@ -9,7 +9,6 @@
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
-#include <sys/mman.h>
 
 namespace jf2 {
 namespace {
@@ -193,6 +192,7 @@ void Machine::create_protected_cpu() {
     map_memory(uc, Dpmi::memory_end);
     check(uc_mem_map_ptr(uc, Dpmi::frame_buffer, Vga::svga_memory_size, UC_PROT_ALL,
                          vga_.svga_memory().data()));
+    uc_translate(uc);
     add_hooks(uc, true);
     install_protected_rom();
 

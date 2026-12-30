@@ -96,8 +96,18 @@ uc_err uc_hook_del(uc_engine *uc, uc_hook hook); /* Only for UC_HOOK_CODE. */
 void uc_set_clock(uc_engine *uc, uint64_t *cycles, const uint64_t *budget,
                   uint64_t (*time)(void *user), void *user);
 
+/* Not in Unicorn either: steady says for how many cycles from now, at least, these bits
+   of a port will stay as they are. Loops that only wait for one of them are skipped until
+   then. The program cannot tell: it gets the same values at the same cycles. */
+void uc_set_steady(uc_engine *uc, uint64_t (*steady)(void *user, uint32_t port, uint32_t bits),
+                   void *user);
+
 /* As in Unicorn, begin is a linear address in real mode, but EIP in protected
    mode. Only with a count does it stop at the linear address until. */
+/* Translates the program for this computer's processor from now on, if this was compiled
+   for one that src/jit.c knows. The memory has to be that of GuestMemory (platform.hpp),
+   and all of it has to be mapped already. */
+bool uc_translate(uc_engine *uc);
 uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until, uint64_t timeout, size_t count);
 /* From a hook: stops at the end of the block. */
 uc_err uc_emu_stop(uc_engine *uc);

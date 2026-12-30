@@ -111,11 +111,12 @@ GlView::GlView(GlLoader loader, bool gles) : gl_(new Gl(loader, gles)), gles_(gl
     u_haze_ = gl_->GetUniformLocation(program_, "u_haze");
     u_haze_color_ = gl_->GetUniformLocation(program_, "u_haze_color");
     u_place_ = gl_->GetUniformLocation(picture_program_, "u_place");
-    if (!gles_) {
+    if (gl_->GenVertexArrays) {
         gl_->GenVertexArrays(1, &array_);
         gl_->BindVertexArray(array_);
-        gl_->Enable(GL_PROGRAM_POINT_SIZE);
     }
+    if (!gles_)
+        gl_->Enable(GL_PROGRAM_POINT_SIZE);
     gl_->GenBuffers(1, &buffer_);
     gl_->GenBuffers(1, &corners_);
     gl_->GenTextures(1, &texture_);
@@ -129,7 +130,7 @@ GlView::GlView(GlLoader loader, bool gles) : gl_(new Gl(loader, gles)), gles_(gl
 GlView::~GlView() {
     gl_->DeleteBuffers(1, &buffer_);
     gl_->DeleteBuffers(1, &corners_);
-    if (!gles_)
+    if (array_)
         gl_->DeleteVertexArrays(1, &array_);
     gl_->DeleteProgram(program_);
     gl_->DeleteProgram(picture_program_);
@@ -269,7 +270,7 @@ void GlView::draw(int x, int y, int width, int height, const Mat4 &matrix, const
     gl_->Uniform2fv(u_haze_, int(haze_.size() / 2), haze_.data());
     gl_->Uniform3fv(u_haze_color_, 1, haze_color_.data());
     gl_->Uniform1f(u_bias_, options.depth_test ? 4e-7f : 0.0f);
-    if (!gles_)
+    if (array_)
         gl_->BindVertexArray(array_);
     gl_->BindBuffer(GL_ARRAY_BUFFER, buffer_);
     const auto attribute = [&](unsigned index, int size, unsigned type, bool normalized,
@@ -309,7 +310,7 @@ void GlView::draw_picture(int x, int y, int width, int height,
     gl_->BindTexture(GL_TEXTURE_2D, texture_);
     gl_->TexImage2D(GL_TEXTURE_2D, 0, int(GL_RGBA), columns, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                     texels_.data());
-    if (!gles_)
+    if (array_)
         gl_->BindVertexArray(array_);
     static constexpr float corners[] = {-1, -1, 1, -1, -1, 1, 1, 1};
     gl_->BindBuffer(GL_ARRAY_BUFFER, corners_);

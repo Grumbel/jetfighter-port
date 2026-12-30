@@ -1,0 +1,7 @@
+Copy the folder of each unpacked game here, with all of its files in it, for
+example:
+
+  games/jetfighter/JF.EXE
+  games/jetfighter2/JF2.EXE
+  games/jetfighter3/JF3.EXE        and the rest of the CD
+  games/fullburn/CD1/JFFBX.DAT     and CD2, CD3 and CD4 next to CD1

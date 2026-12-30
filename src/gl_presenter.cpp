@@ -132,6 +132,12 @@ struct GlPresenter::Impl {
     double refresh = usual_refresh; // of the display, per second
     std::exception_ptr failure;
 
+    // ---- the way between the scenes of JetFighter III, also of that thread ----
+    std::shared_ptr<const Frame> frame;
+    std::deque<std::shared_ptr<const Frame>> scenes; // the last frame of each
+    third::Timeline timeline;
+    bool moves = false; // the next picture will differ without a new frame
+
     ~Impl() {
         if (thread.joinable()) {
             {
@@ -167,7 +173,7 @@ struct GlPresenter::Impl {
             if (uploaded == picture)
                 return;
             if (!textured)
-                textured = std::make_unique<TexturedView>(loader);
+                textured = std::make_unique<TexturedView>(loader, options.gles);
             if (texture_palette != picture->palette) {
                 texture_palette = picture->palette;
                 live.clear();
@@ -355,6 +361,32 @@ struct GlPresenter::Impl {
         return newest.time + std::chrono::duration<double>(Clock::now() - newest.due).count();
     }
 
+    void take(std::shared_ptr<const Frame> latest) {
+        frame = std::move(latest);
+        if (!frame->scene || !frame->scene->third) {
+            scenes.clear();
+            timeline.clear();
+        } else if (!scenes.empty() && scenes.back()->scene->number == frame->scene->number)
+            scenes.back() = frame;
+        else {
+            scenes.push_back(frame);
+            timeline.add(frame->scene->third->time, machine_time(*frame));
+        }
+    }
+
+    void draw_now(int w, int h) {
+        if (scenes.empty()) {
+            moves = false;
+            draw(*frame, w, h);
+            return;
+        }
+        std::size_t forgotten = 0;
+        const auto choice = timeline.at(machine_time(*frame), forgotten);
+        scenes.erase(scenes.begin(), scenes.begin() + std::ptrdiff_t(forgotten));
+        moves = !choice.last;
+        draw(*scenes[choice.to], w, h, scenes[choice.from]->scene.get(), choice.part);
+    }
+
     // Draws as often as the headset or else the display wants while something moves
     // between two scenes, otherwise once per new frame. If GL falls behind, it picks
     // up the latest one without blocking the machine.
@@ -362,10 +394,6 @@ struct GlPresenter::Impl {
         try {
             if (!SDL_GL_MakeCurrent(window, context))
                 fail("OpenGL context");
-            std::shared_ptr<const Frame> frame;
-            std::deque<std::shared_ptr<const Frame>> scenes; // the last frame of each
-            third::Timeline timeline;
-            bool moves = false;
             Clock::time_point next = Clock::now();
             unsigned pictures = 0;
             Clock::duration worn{};
@@ -380,19 +408,8 @@ struct GlPresenter::Impl {
                         changed.wait(lock, [&] { return stop || newest != frame; });
                     if (stop)
                         break;
-                    if (frame != newest) {
-                        frame = newest;
-                        if (!frame->scene || !frame->scene->third) {
-                            scenes.clear();
-                            timeline.clear();
-                        } else if (!scenes.empty() &&
-                                   scenes.back()->scene->number == frame->scene->number)
-                            scenes.back() = frame;
-                        else {
-                            scenes.push_back(frame);
-                            timeline.add(frame->scene->third->time, machine_time(*frame));
-                        }
-                    }
+                    if (frame != newest)
+                        take(newest);
                     w = width;
                     h = height;
                     next = third::next_picture(next, Clock::now(),
@@ -400,16 +417,7 @@ struct GlPresenter::Impl {
                                                    std::chrono::duration<double>(1 / refresh)));
                 }
                 const auto start = Clock::now();
-                if (scenes.empty()) {
-                    moves = false;
-                    draw(*frame, w, h);
-                } else {
-                    std::size_t forgotten = 0;
-                    const auto choice = timeline.at(machine_time(*frame), forgotten);
-                    scenes.erase(scenes.begin(), scenes.begin() + std::ptrdiff_t(forgotten));
-                    moves = !choice.last;
-                    draw(*scenes[choice.to], w, h, scenes[choice.from]->scene.get(), choice.part);
-                }
+                draw_now(w, h);
                 SDL_GL_SwapWindow(window);
                 if (paced) {
                     ++pictures;
@@ -509,7 +517,7 @@ GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_un
         throw std::runtime_error("a headset needs desktop OpenGL");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
                         options.gles ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, options.gles ? 2 : 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, options.gles ? 0 : 3);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
@@ -521,9 +529,17 @@ GlPresenter::GlPresenter(const GlPresenterOptions &options) : impl_(std::make_un
     if (!s.window)
         fail("window");
     s.context = SDL_GL_CreateContext(s.window);
+    if (!s.context && options.gles) { // enough for the first two games
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+        s.context = SDL_GL_CreateContext(s.window);
+    }
     if (!s.context)
         fail("OpenGL context");
+#ifdef JF2_GLES
+    SDL_GL_SetSwapInterval(1); // the display paces them, and nothing else waits for that
+#else
     SDL_GL_SetSwapInterval(0); // the machine's clock paces the frames
+#endif
     const GlLoader loader = [](const char *name) -> GlProc { return SDL_GL_GetProcAddress(name); };
     s.loader = loader;
     s.view = std::make_unique<GlView>(loader, options.gles);
@@ -577,6 +593,13 @@ void GlPresenter::show(Machine &machine, const Scene *scene, Clock::time_point d
         s.size(s.width, s.height);
         s.refresh = mode && mode->refresh_rate > 0 ? mode->refresh_rate : usual_refresh;
     }
+#ifdef __EMSCRIPTEN__ // Without threads. This is called for each picture of the display.
+    if (s.frame != s.newest)
+        s.take(s.newest);
+    s.draw_now(s.width, s.height);
+    SDL_GL_SwapWindow(s.window);
+    return;
+#endif
     s.changed.notify_all();
     if (!s.thread.joinable()) {
         SDL_GL_MakeCurrent(s.window, nullptr);

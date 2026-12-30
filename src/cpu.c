@@ -7,88 +7,13 @@
    accesses, and calculates with 64 instead of 80 bits in the FPU. tests/cpu.sh
    compares it with Unicorn. */
 
-#include "cpu.h"
+#include "cpu_core.h"
+#include "jit.h"
 
 #include <math.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-
-enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
-enum { ES, CS, SS, DS, FS, GS };
-enum { FLAG_C = 1, FLAG_P = 4, FLAG_A = 0x10, FLAG_Z = 0x40, FLAG_S = 0x80, FLAG_T = 0x100,
-       FLAG_D = 0x400, FLAG_O = 0x800 };
-enum { FILTER_SIZE = 4096 };
-
-typedef struct {
-    double value;
-    /* Programs copy 64-bit integers through the FPU, which needs all bits. */
-    int64_t integer;
-    bool exact;
-} Real;
-
-typedef struct {
-    uint32_t address;
-    uc_hook id;
-    void (*callback)(uc_engine *, uint64_t, uint32_t, void *);
-    void *user;
-} CodeHook;
-
-struct uc_struct {
-    uint32_t r[8];
-    uint32_t base[6];
-    /* Flags are kept as the last result, sign-extended, and carries. Bit 31
-       of the carries is CF and bit 30 is CF ^ OF. Bit 3 is AF. Bit 0 inverts
-       SF and bits 8 to 15 change the byte whose parity is PF. */
-    uint32_t result, carries;
-    uint32_t other_flags; /* The rest, in place. */
-    uint8_t *memory;
-    /* Accesses within the main memory but outside of the hole for the graphics
-       memory are fast. The hole begins 7 bytes early, for the longest access. */
-    uint32_t size, hole, hole_size;
-    uint32_t fetch_limit;
-    uint32_t stack_mask; /* A stack segment has 16 or 32 bits. */
-    uint32_t eip;
-    uint16_t selector[6];
-    bool is_protected;
-    bool small; /* A 16-bit code segment. */
-    bool stop;
-    bool interrupted; /* The last instruction is not one to step after. */
-    uc_err error;
-    uint32_t gdt, gdt_limit, ldt, ldt_limit;
-    uint32_t debug[8];
-
-    uint64_t *cycles, own_cycles;
-    const uint64_t *budget;
-    uint64_t own_budget;
-    uint64_t (*time)(void *);
-    void *time_user;
-
-    Real st[8];
-    unsigned top;
-    uint8_t empty; /* A bit for each physical register. */
-    uint16_t control, status;
-
-    /* The piece of memory besides the main one. */
-    uint8_t *more;
-    uint32_t more_begin, more_size;
-    uint32_t graphics, graphics_size;
-    uc_cb_mmio_read_t graphics_read;
-    uc_cb_mmio_write_t graphics_write;
-
-    void (*on_interrupt)(uc_engine *, uint32_t, void *);
-    uint32_t (*on_in)(uc_engine *, uint32_t, int, void *);
-    void (*on_out)(uc_engine *, uint32_t, int, uint32_t, void *);
-    bool (*on_invalid)(uc_engine *, void *);
-    void (*on_write)(uc_engine *, uc_mem_type, uint64_t, int, int64_t, void *);
-    void *interrupt_user, *in_user, *out_user, *invalid_user, *write_user;
-    void *graphics_read_user, *graphics_write_user;
-    CodeHook *hooks;
-    size_t hook_count, last_hook;
-    uint8_t filter[FILTER_SIZE]; /* By the low bits of the address. */
-};
-
-typedef struct uc_struct Cpu;
 
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
@@ -96,6 +21,17 @@ typedef struct uc_struct Cpu;
 #define COLD static __attribute__((noinline, cold))
 
 /* Memory */
+
+/* After a write by the program. */
+INLINE void look_for_code(Cpu *c, uint32_t address, uint32_t size)
+{
+#ifdef JF2_JIT
+    if (c->code_map && UNLIKELY(c->code_map[address >> JIT_MAP_SHIFT]))
+        jit_written(c, address, size);
+#else
+    (void)c, (void)address, (void)size;
+#endif
+}
 
 /* The bytes at an address and how many follow, or NULL. */
 static uint8_t *find_memory(const Cpu *c, uint32_t address, uint32_t *available)
@@ -121,7 +57,7 @@ COLD void fail_access(Cpu *c)
 }
 
 /* Graphics memory, the other piece of memory and what is in neither. */
-static __attribute__((noinline)) uint64_t read_slowly(Cpu *c, uint32_t address, uint32_t size)
+__attribute__((noinline)) uint64_t cpu_read_slowly(Cpu *c, uint32_t address, uint32_t size)
 {
     uint32_t available, offset = address - c->graphics;
     if (offset < c->graphics_size && size <= c->graphics_size - offset)
@@ -132,7 +68,7 @@ static __attribute__((noinline)) uint64_t read_slowly(Cpu *c, uint32_t address, 
         memcpy(&value, from, size);
     else if (size > 1)
         for (uint32_t i = 0; i < size; ++i)
-            value |= read_slowly(c, address + i, 1) << (8 * i);
+            value |= cpu_read_slowly(c, address + i, 1) << (8 * i);
     else
         fail_access(c);
     return value;
@@ -146,17 +82,18 @@ static void store_slowly(Cpu *c, uint32_t address, uint64_t value, uint32_t size
         return;
     }
     uint8_t *to = find_memory(c, address, &available);
-    if (to && size <= available)
+    if (to && size <= available) {
         memcpy(to, &value, size);
-    else if (size > 1)
+        look_for_code(c, address, size);
+    } else if (size > 1)
         for (uint32_t i = 0; i < size; ++i)
             store_slowly(c, address + i, value >> (8 * i) & 0xff, 1);
     else
         fail_access(c);
 }
 
-static __attribute__((noinline)) void write_slowly(Cpu *c, uint32_t address, uint64_t value,
-                                                   uint32_t size)
+__attribute__((noinline)) void cpu_write_slowly(Cpu *c, uint32_t address, uint64_t value,
+                                                uint32_t size)
 {
     if (c->on_write)
         c->on_write(c, UC_MEM_WRITE, address, (int)size, (int64_t)value, c->write_user);
@@ -171,16 +108,18 @@ static __attribute__((noinline)) void write_slowly(Cpu *c, uint32_t address, uin
     { \
         type value; \
         if (!FAST(c, address, sizeof value)) \
-            return (type)read_slowly(c, address, sizeof value); \
+            return (type)cpu_read_slowly(c, address, sizeof value); \
         memcpy(&value, c->memory + address, sizeof value); \
         return value; \
     } \
     INLINE void write##bits(Cpu *c, uint32_t address, type value) \
     { \
         if (!FAST(c, address, sizeof value)) \
-            write_slowly(c, address, value, sizeof value); \
-        else \
+            cpu_write_slowly(c, address, value, sizeof value); \
+        else { \
             memcpy(c->memory + address, &value, sizeof value); \
+            look_for_code(c, address, sizeof value); \
+        } \
     }
 
 ACCESS(8, uint8_t)
@@ -1314,6 +1253,21 @@ static void string(Cpu *c, unsigned opcode, uint32_t size, int repeat, int segme
 #undef ADVANCE
 }
 
+/* Counts the cycles of a block that waits for bits of the port DX as often as it is sure
+   to run again. Returns whether it did. */
+COLD bool skip_waiting(Cpu *c, uint32_t bits)
+{
+    enum { CYCLES = 2 }; /* IN is one byte, TEST two. The jump makes it (3 + 5) / 3. */
+    const uint64_t steady = c->steady(c->steady_user, R(EDX) & 0xffff, bits);
+    if (*c->budget <= *c->cycles)
+        return false;
+    /* The last round is a real one, before the budget is used up. */
+    const uint64_t left = *c->budget - *c->cycles - 1;
+    const uint64_t rounds = (steady < left ? steady : left) / CYCLES;
+    *c->cycles += rounds * CYCLES;
+    return rounds;
+}
+
 /* If single is set, this returns after one instruction. */
 INLINE void execute(Cpu *c, const bool single)
 {
@@ -1358,12 +1312,15 @@ INLINE void execute(Cpu *c, const bool single)
     } while (0)
 
     uint32_t vector;
-    const uint8_t *start = pc; /* Of the block. */
+    const uint8_t *start = single ? pc - c->begun : pc; /* Of the block. */
     bool started = false;
+    if (single)
+        c->begun = 0;
 
     for (;;) {
-        if (single && started) {
+        if (single && started && !c->whole) {
             c->eip = EIP();
+            c->begun = (uint32_t)(pc - start);
             return;
         }
         started = true;
@@ -1793,7 +1750,15 @@ again:
         BOTH(0xe6): OUT(*pc, 1, get8(c, EAX)); ++pc; break;
         case 0xe7: OUT(*pc, 4, R(EAX)); ++pc; break;
         case W(0xe7): OUT(*pc, 2, get16(c, EAX)); ++pc; break;
-        BOTH(0xec): IN(get16(c, EDX), 1); set8(c, EAX, (uint8_t)value); break;
+        BOTH(0xec):
+            IN(get16(c, EDX), 1);
+            /* The rest of a block that waits: test al,n and a jump back to here. */
+            if (begin == start && pc[0] == 0xa8 && (pc[2] & 0xfe) == 0x74 && pc[3] == 0xfb && c->steady &&
+                !(value & pc[1]) == !(pc[2] & 1) && skip_waiting(c, pc[1])) {
+                IN(get16(c, EDX), 1);
+            }
+            set8(c, EAX, (uint8_t)value);
+            break;
         case 0xed: IN(get16(c, EDX), 4); R(EAX) = value; break;
         case W(0xed): IN(get16(c, EDX), 2); set16(c, EAX, (uint16_t)value); break;
         BOTH(0xee): OUT(get16(c, EDX), 1, get8(c, EAX)); break;
@@ -2348,6 +2313,11 @@ interrupt:
     }
 }
 
+void cpu_step(Cpu *c)
+{
+    execute(c, true);
+}
+
 /* The interface */
 
 uc_err uc_open(uc_arch arch, uc_mode mode, uc_engine **uc)
@@ -2369,10 +2339,24 @@ uc_err uc_open(uc_arch arch, uc_mode mode, uc_engine **uc)
 
 uc_err uc_close(uc_engine *uc)
 {
+#ifdef JF2_JIT
+    if (uc)
+        jit_close(uc);
+#endif
     if (uc)
         free(uc->hooks);
     free(uc);
     return UC_ERR_OK;
+}
+
+bool uc_translate(uc_engine *uc)
+{
+#ifdef JF2_JIT
+    return jit_open(uc);
+#else
+    (void)uc;
+    return false;
+#endif
 }
 
 const char *uc_strerror(uc_err error)
@@ -2451,9 +2435,12 @@ uc_err uc_mem_write(uc_engine *uc, uint64_t address, const void *bytes, size_t s
         if (address > UINT32_MAX || (!to && offset >= uc->graphics_size))
             return UC_ERR_MEMORY;
         const size_t count = available < size ? available : size;
-        if (to)
+        if (to) {
             memcpy(to, from, count);
-        else
+#ifdef JF2_JIT
+            jit_changed(uc, (uint32_t)address, (uint32_t)count);
+#endif
+        } else
             uc->graphics_write(uc, offset, 1, *from, uc->graphics_write_user);
         from += count;
         address += count;
@@ -2586,6 +2573,9 @@ uc_err uc_hook_add(uc_engine *uc, uc_hook *hook, int type, void *callback, void 
         *(void **)&added->callback = callback;
         added->user = user;
         uc->filter[begin % FILTER_SIZE] = 1;
+#ifdef JF2_JIT
+        jit_hooked(uc, (uint32_t)begin);
+#endif
         return UC_ERR_OK;
     }
     }
@@ -2601,6 +2591,10 @@ uc_err uc_hook_del(uc_engine *uc, uc_hook hook)
             uc->filter[uc->hooks[i].address % FILTER_SIZE] = 1;
             uc->hooks[kept++] = uc->hooks[i];
         }
+#ifdef JF2_JIT
+        else
+            jit_hooked(uc, uc->hooks[i].address);
+#endif
     const bool found = kept != uc->hook_count;
     uc->hook_count = kept;
     return found ? UC_ERR_OK : UC_ERR_ARG;
@@ -2616,6 +2610,13 @@ void uc_set_clock(uc_engine *uc, uint64_t *cycles, const uint64_t *budget,
     uc->time_user = user;
 }
 
+void uc_set_steady(uc_engine *uc, uint64_t (*steady)(void *user, uint32_t port, uint32_t bits),
+                   void *user)
+{
+    uc->steady = steady;
+    uc->steady_user = user;
+}
+
 uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until, uint64_t timeout, size_t count)
 {
     (void)timeout;
@@ -2624,12 +2625,19 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until, uint64_t time
     uc->stop = false;
     uc->error = UC_ERR_OK;
     while (!uc->stop && !uc->error) {
+#ifdef JF2_JIT
+        if (uc->jit && !counted && !(uc->other_flags & FLAG_T) && !uc->on_write) {
+            jit_run(uc);
+            continue;
+        }
+#endif
         if (!counted && !(uc->other_flags & FLAG_T)) {
             execute(uc, false);
             continue;
         }
         const bool step = uc->other_flags & FLAG_T;
         uc->interrupted = false;
+        uc->begun = 0; /* Each is a block of its own. */
         execute(uc, true);
         if (step && !uc->interrupted && !uc->error) {
             if (uc->on_interrupt)

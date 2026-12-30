@@ -408,9 +408,7 @@ void Machine::console(std::uint8_t character) {
 
 std::tm Machine::guest_time() const {
     const std::time_t now = config_.start_time + std::time_t(now_us() / 1000000);
-    std::tm result{};
-    ::localtime_r(&now, &result);
-    return result;
+    return platform::local_time(now);
 }
 
 void Machine::find_next() {
