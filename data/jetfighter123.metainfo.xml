@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> -->
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>jetfighter123</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>JetFighter</name>
+  <summary>Fly JetFighter I, II and III</summary>
+  <developer id="org.grumbel">
+    <name>Ingo Ruhnke</name>
+  </developer>
+  <description>
+    <p>Runs the DOS games JetFighter, JetFighter II, JetFighter III and Full Burn with new graphics, a 3D cockpit and virtual reality.</p>
+    <p>The games are not included.</p>
+  </description>
+  <launchable type="desktop-id">jetfighter123.desktop</launchable>
+  <url type="homepage">https://jetfighter123.github.io/</url>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-realistic">mild</content_attribute>
+  </content_rating>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>gamepad</control>
+  </supports>
+</component>

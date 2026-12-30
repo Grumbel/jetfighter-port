@@ -1,0 +1,31 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* The icon and the version of the program (INT-10, INT-11) */
+IDI_ICON1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/mk/windows/jetfighter123.ico"
+1 24 "@CMAKE_CURRENT_SOURCE_DIR@/mk/windows/jetfighter123.manifest"
+
+1 VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "JetFighter"
+      VALUE "FileVersion", "@PROJECT_VERSION_FULL@"
+      VALUE "InternalName", "jetfighter123"
+      VALUE "LegalCopyright", "Ingo Ruhnke, GPL-3.0-or-later"
+      VALUE "OriginalFilename", "jetfighter123.exe"
+      VALUE "ProductName", "JetFighter"
+      VALUE "ProductVersion", "@PROJECT_VERSION_FULL@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

@@ -121,6 +121,7 @@
           # Runs the original JetFighter I, II and III program files on its own
           # CPU (with DPMI for JetFighter III), with SDL3 and OpenGL in place of DOS
           # and the PC hardware. Game files are a runtime argument.
+          launcher = import ./nix/launcher.nix { inherit pkgs; game = "jetfighter123"; };
           jetfighter123 = pkgs.stdenv.mkDerivation {
             pname = "jetfighter123";
             inherit version;
@@ -130,6 +131,7 @@
             buildInputs = [ pkgs.sdl3 pkgs.zlib pkgs.openxr-loader pkgs.openvr ];
             # SteamVR's runtime loads these by name and does not know the
             # store; src/vr_headset.cpp loads them first.
+            postInstall = launcher.install;
             postFixup = ''
               patchelf --add-rpath ${pkgs.lib.makeLibraryPath vrLibraries.${system}} \
                 "$out/bin/jetfighter123"

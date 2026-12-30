@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "chooser.hpp"
+#include "app_icon.h"
 #include "game_search.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -22,6 +23,7 @@ struct Window {
     std::vector<SDL_Gamepad *> pads;
 
     explicit Window(bool fullscreen) {
+        SDL_SetAppMetadata("JetFighter", nullptr, "jetfighter123");
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) ||
             !SDL_CreateWindowAndRenderer("JetFighter", 960, 720,
                                          SDL_WINDOW_RESIZABLE |
@@ -31,6 +33,7 @@ struct Window {
             SDL_Quit();
             throw std::runtime_error(error);
         }
+        app_icon_set(window);
         SDL_SetRenderLogicalPresentation(renderer, columns * 8, columns * 6,
                                          SDL_LOGICAL_PRESENTATION_LETTERBOX);
     }

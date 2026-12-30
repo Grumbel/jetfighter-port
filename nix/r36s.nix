@@ -252,6 +252,7 @@ let
       mkdir $out/jetfighter123/games
       cp ${../mk/r36s}/games.txt $out/jetfighter123/games/README.txt
       install -m755 "${../mk/r36s}/JetFighter.sh" "$out/JetFighter.sh"
+      cp ${../data/icons/jetfighter123-256.png} $out/jetfighter123/cover.png
       substitute ${../mk/r36s}/port.json $out/port.json --subst-var-by version ${version}
       cp ${../mk/r36s}/README.md $out/README.md
     '';

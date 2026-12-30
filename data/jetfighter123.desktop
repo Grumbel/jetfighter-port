@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=JetFighter
+GenericName=Flight Simulator
+Comment=Fly JetFighter I, II and III
+Exec=jetfighter123
+Icon=jetfighter123
+Terminal=false
+Categories=Game;Simulation;
+Keywords=flight;jet;carrier;
+StartupWMClass=jetfighter123
+SingleMainWindow=true

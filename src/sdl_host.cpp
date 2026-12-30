@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "sdl_host.hpp"
+#include "app_icon.h"
 #include "gamepad.hpp"
 #include "keyboard.hpp"
 #include "machine.hpp"
@@ -537,6 +538,7 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
                                             SDL_WINDOW_RESIZABLE |
                                                 (options.fullscreen ? SDL_WINDOW_FULLSCREEN : 0),
                                             &impl_->window, &impl_->renderer));
+    app_icon_set(impl_->window);
     report_video(impl_->window);
     if (impl_->renderer)
         report_renderer(impl_->renderer);
