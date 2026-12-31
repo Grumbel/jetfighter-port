@@ -186,7 +186,12 @@ nix run .#jf4-wine -- --resolution 1600x1200 local/jf4
 
 The images need their `.cue` beside them. The second CD, with the high-resolution terrain,
 may be left out. No installer and no CD are needed; the Wine prefix, pilots and settings
-are in the same directory. To leave a flight, use **End Mission** in the `Esc` menu;
+are in the same directory.
+
+The game runs in [gamescope](https://github.com/ValveSoftware/gamescope), which scales the
+picture to the window: resize it as you like, or press `Super`+`F` for full screen
+(`--fullscreen` starts that way). Options for gamescope go after `--`, such as
+`-- --filter fsr`. `--no-gamescope` gives a plain window of Wine. To leave a flight, use **End Mission** in the `Esc` menu;
 **Exit JETFIGHTER IV** ends the whole game.
 [docs/jetfighter4.md](docs/jetfighter4.md) has the details.
 

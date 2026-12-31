@@ -105,7 +105,7 @@
           # A Windows game, which the port cannot run.
           jf4Wine = pkgs.writeShellApplication {
             name = "jf4-wine";
-            runtimeInputs = [ pkgs.wineWow64Packages.stable pkgs.coreutils pkgs.gnused ];
+            runtimeInputs = [ pkgs.wineWow64Packages.stable pkgs.gamescope pkgs.bash pkgs.coreutils pkgs.gnused pkgs.procps ];
             text = builtins.readFile ./tools/jf4-wine.sh;
             meta.description = "Run JetFighter IV in Wine";
           };

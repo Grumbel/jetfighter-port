@@ -56,9 +56,15 @@ full screen and push the rest down.
 * `cd` is drive X:, of the type `cdrom`. Wine gives D: to the computer's own drive
   and replaces a link of that name.
 * A virtual desktop in the resolution of the flights keeps the game from changing
-  the mode of the monitor. The menus are a window of 800x600 in it.
+  the mode of the monitor. `explorer /desktop=` finds programs only by their full path.
+* gamescope scales that desktop to its window and keeps the aspect ratio.
+* A new `jf4.ini` gets `winMode=1`, **Full Screen Main Menu**. The menus then switch the
+  virtual desktop to 800x600, and gamescope enlarges them as well. Otherwise they are a
+  small window in the middle.
+* Below `gamescopereaper`, a `winedevice.exe` of Wine 11.0 outlives its `wineserver`, and
+  gamescope would never end. The launcher stops that process after the game.
 * The mouse is read through DirectInput, as movements.
 
-Tried with Wine 11.0 and software rendering: menus, briefing, free flight, the start of a
+Tried with Wine 11.0 and gamescope 3.17.3, on X11: menus, briefing, free flight, the start of a
 mission, the high-resolution terrain and the way back to the menus. Not tried: a joystick,
 Glide, multiplayer and a whole campaign.
