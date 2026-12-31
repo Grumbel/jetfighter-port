@@ -31,6 +31,9 @@ flights of v1.05wp, of JetFighter I and of JetFighter III. The notes are in
 [docs/findings.md](docs/findings.md), [docs/jetfighter1.md](docs/jetfighter1.md)
 and [docs/jetfighter3.md](docs/jetfighter3.md).
 
+*JetFighter IV: Fortress America* (2000) is a Windows game and outside of the port, but
+[runs in Wine](#jetfighter-iv).
+
 ## Run the port
 
 The port takes an unpacked game directory. `JF2.EXE` starts JetFighter II,
@@ -170,6 +173,22 @@ American training missions and the first third of that campaign.
 
 What is said about JetFighter III above and below is true for Full Burn as well. Its
 state directory is `full-burn` in that of the others, unless `--state-dir` names one.
+
+### JetFighter IV
+
+The fourth game (2000) is a Windows program for DirectX 7, which the port cannot run.
+Wine does. Unpack the images of its two CDs once, then start (x86-64 only):
+
+```sh
+nix run .#unpack-jetfighter4 -- JF4_Disc1.img Jf4_Disc2.img local/jf4
+nix run .#jf4-wine -- --resolution 1600x1200 local/jf4
+```
+
+The images need their `.cue` beside them. The second CD, with the high-resolution terrain,
+may be left out. No installer and no CD are needed; the Wine prefix, pilots and settings
+are in the same directory. To leave a flight, use **End Mission** in the `Esc` menu;
+**Exit JETFIGHTER IV** ends the whole game.
+[docs/jetfighter4.md](docs/jetfighter4.md) has the details.
 
 ### Gamepad and joystick
 

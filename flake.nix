@@ -96,6 +96,19 @@
             text = builtins.readFile ./tools/unpack-jetfighter3.sh;
             meta.description = "Unpack the CD images of JetFighter III or Full Burn";
           };
+          unpackJetfighter4 = pkgs.writeShellApplication {
+            name = "unpack-jetfighter4";
+            runtimeInputs = [ pkgs._7zz pkgs.bchunk pkgs.coreutils pkgs.gnused pkgs.unshield ];
+            text = builtins.readFile ./tools/unpack-jetfighter4.sh;
+            meta.description = "Unpack the CD images of JetFighter IV";
+          };
+          # A Windows game, which the port cannot run.
+          jf4Wine = pkgs.writeShellApplication {
+            name = "jf4-wine";
+            runtimeInputs = [ pkgs.wineWow64Packages.stable pkgs.coreutils pkgs.gnused ];
+            text = builtins.readFile ./tools/jf4-wine.sh;
+            meta.description = "Run JetFighter IV in Wine";
+          };
           # Only what the programs are made of, so that a change to the
           # documentation builds none of them again.
           source = pkgs.lib.fileset.toSource {
@@ -150,7 +163,9 @@
           jf2-extract-shr = jf2ExtractShr;
           jf3-dosbox = jf3Dosbox;
           unpack-jetfighter3 = unpackJetfighter3;
+          unpack-jetfighter4 = unpackJetfighter4;
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          jf4-wine = jf4Wine;
           # The builds for other systems.
           jetfighter123-win64 = win.win64;
           jetfighter123-win64-zip = win.win64Zip;
@@ -198,7 +213,17 @@
           program = "${self.packages.${system}.unpack-jetfighter3}/bin/unpack-jetfighter3";
           meta.description = "Unpack the CD images of JetFighter III or Full Burn";
         };
+        unpack-jetfighter4 = {
+          type = "app";
+          program = "${self.packages.${system}.unpack-jetfighter4}/bin/unpack-jetfighter4";
+          meta.description = "Unpack the CD images of JetFighter IV";
+        };
       } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        jf4-wine = {
+          type = "app";
+          program = "${self.packages.${system}.jf4-wine}/bin/jf4-wine";
+          meta.description = "Run JetFighter IV in Wine";
+        };
         jetfighter123-win64 = {
           type = "app";
           program = nixpkgs.lib.getExe self.packages.${system}.jetfighter123-win64-wine;
@@ -292,6 +317,21 @@
             touch "$out"
           '';
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          jf4-help = pkgs.runCommand "jf4-wine-help" {
+            nativeBuildInputs = [ self.packages.${system}.jf4-wine ];
+          } ''
+            jf4-wine --help > "$out"
+            grep -q 'Run JetFighter IV: Fortress America in Wine' "$out"
+          '';
+          jf4-missing-dir = pkgs.runCommand "jf4-wine-missing-dir" {
+            nativeBuildInputs = [ self.packages.${system}.jf4-wine ];
+          } ''
+            if jf4-wine /no/such/jf4; then
+              echo 'expected a missing game directory to fail' >&2
+              exit 1
+            fi
+            touch "$out"
+          '';
           inherit (self.packages.${system}) jetfighter123-win64-zip jetfighter123-r36s-portmaster-zip
             jetfighter123-wasm;
         });
@@ -330,7 +370,8 @@
               self.packages.${system}.jf2-dosbox
               self.packages.${system}.jf3-dosbox
               self.packages.${system}.unpack-jetfighter3
-            ];
+              self.packages.${system}.unpack-jetfighter4
+            ] ++ pkgs.lib.optional (system == "x86_64-linux") self.packages.${system}.jf4-wine;
             shellHook = ''
               ${dev.shellHook}
               case $- in
@@ -348,6 +389,8 @@
                     '  jf2-dosbox --source floppy           JetFighter II 1991 disk images' \
                     '  jf3-dosbox                           JetFighter III in DOSBox-X' \
                     '  unpack-jetfighter3 IMAGE... DIR      Unpack JetFighter III, or the 4 CDs of Full Burn' \
+                    '  unpack-jetfighter4 IMAGE... DIR      Unpack JetFighter IV' \
+                    '  jf4-wine                             JetFighter IV in Wine (x86-64)' \
                     '  jf1-dosbox --help | jf2-dosbox --help | jf3-dosbox --help' \
                     'v1.05wp defaults to ../JetFighter-II-Advanced-Tactical-Fighter_DOS_EN/jetfighter-ii/_f2.shr' \
                     'and installs into ./local/jf2-105. Floppy images default to ../002753_jet_fighter_2' \
